@@ -1,0 +1,169 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Navigation: LSP → narrow Grep → sliced Read.
+
+# Standards
+
+## Communication Style
+
+Be terse. No preamble. No filler.
+
+## Code Navigation
+
+Prefer narrow queries over full-file reads:
+
+1. **LSP** for symbol questions — `goToDefinition`, `hover`, `documentSymbol`, `workspaceSymbol`. Use before `Read`.
+2. **Grep** with `-n` and a small `head_limit` (start at 20); raise only if inconclusive.
+3. **Read** with `offset`/`limit` for a slice around the hit. Full-file `Read` is fine under ~200 lines or when structure matters.
+
+Know the symbol → LSP. Know a string, not its location → Grep. Full-file Read is the last mile. Shelling out to `grep`/`rg` is fine when the built-in can't do the job; what matters is bounding output.
+
+Setup: install `clangd-lsp@claude-plugins-official` plus `clangd`. `.clangd` points at `build/compile_commands.json`, produced by `CMAKE_EXPORT_COMPILE_COMMANDS ON`.
+
+## C++
+
+- Target C++23. Use modern features (`std::expected`, concepts, ranges, `constexpr`).
+- Use `#pragma once`. Minimize header includes; forward-declare where possible.
+- **Formatting** is Google, via `.clang-format`. **Naming is not Google** — `.clang-tidy` enforces:
+
+  | Kind | Style | Example |
+  |---|---|---|
+  | Functions (free and member) | `lower_case` | `publish_solution`, `pull_bounds` |
+  | Locals, parameters, `const` locals | `lower_case` | `best_obj`, `worker_id` |
+  | Private members | **trailing** `_` | `pool_`, `seed_` |
+  | File-scope / static / class / `constexpr` constants | `k` + `CamelCase` | `kPoolCapacity` |
+  | Classes | `CamelCase` | `SolutionPool`, `BoundPool` |
+  | Namespaces | `lower_case` | `mip_concurrent` |
+  | Files | `snake_case.h` / `.cpp` | |
+
+  `.clang-format` and `.clang-tidy` are kept identical to mip-heuristics so code moves between the two repositories without a lint diff. Change them in both or neither.
+
+## Complexity
+
+When a complexity warning fires, don't extract methods mechanically. Ask what the independent responsibilities are and split along those boundaries. If the function is genuinely complex because the domain is, add a comment explaining why and suppress the warning.
+
+## CMake
+
+- `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy.
+- Use FetchContent for dependencies, pinned to a tag or commit.
+- A single root `CMakeLists.txt`; per-directory files would only add indirection.
+
+## Testing (Catch2 v3)
+
+- `TEST_CASE("name", "[tag]")` with `[tag]` filters, in `tests/`. Not GoogleTest.
+- `ctest --progress` collapses the running list. Don't remove it.
+- **`[serial]` is a reserved tag** and the *last* resort for a timing-dependent test: `CMakeLists.txt` registers `[serial]` cases with `RUN_SERIAL TRUE` and everything else (`~[serial]`) in parallel; the two specs must partition the suite exactly. Prefer, in order: take the clock out of the fixture; assert the mechanism with a one-sided bound; only then tag it. **Never widen a constant** to stop a flake.
+- Concurrency code is tested for its mechanism (versions, visibility, ordering of publish/pull), not for wall-clock outcomes.
+
+## Development Workflow
+
+```
+plan (non-trivial) → implement → test → /code-review → push to main
+```
+
+**Review is mandatory before every push that changes code.** Run `/code-review` on the pending diff, fix or explicitly dismiss each finding (say why in the commit message or the issue), then push. Docs-only pushes are exempt.
+
+Nothing formats on save. `pre-commit` formats the staged C++ with the venv's clang-format, applies safe `clang-tidy` fixes, re-stages the result, and runs the fast test loop. Don't hand-tune formatting:
+
+```
+.venv/bin/clang-format -i <files>                       # normalize in place
+.venv/bin/clang-format --dry-run --Werror <files>       # check only
+```
+
+**Use the venv's clang tools, not PATH.** The pinned 22.1.8 pair lives in `.venv/bin`, the exact path `cmake/Lint.cmake` searches; a different major version formats differently and fails the `clang_format` ctest gate.
+
+The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push`, `resolve-venv.sh`) and are this repo's local CI: there are no GitHub runners. `cmake -B build` points `core.hooksPath` at them (option `MIP_CONCURRENT_INSTALL_GIT_HOOKS`, ON); by hand: `git config core.hooksPath .githooks`. `pre-push` runs the `clean`/`build`/`test` blocks below from a clean tree, lint gates included. `.claude/` is gitignored.
+
+**Never `git push --no-verify` or `git commit --no-verify`** unless asked; a failing hook is a signal, so fix the root cause.
+
+**Do not `git push` while a benchmark is running**: `pre-push` runs `rm -rf build` and deletes the binary under every in-flight run. Commit freely; push when the machine is idle, or run benchmarks from a copy of the binary outside `build/`.
+
+## Git Workflow
+
+Trunk-based, linear history on main (enforced by a GitHub ruleset: no force push, linear history). Commit directly to main and push when local gates pass.
+
+Feature branches are optional for larger changes: always branch from main (`git checkout main && git pull` first), never from another feature branch, keep them short-lived, and rebase or squash merge — no merge commits on main.
+
+After a successful push:
+- **Close any gh issue the work resolved**: `gh issue close <num> -c "<one-line note>"`, for every issue the push covers.
+- **Delete the feature branch** if one was used: `git branch -d <branch>`, plus `git push origin --delete <branch>` if pushed.
+
+## Commit Messages
+
+Conventional Commits; the commit-msg hook enforces format.
+
+- `type: description` or `type(scope): description`
+- Types: `feat`, `fix`, `refactor`, `test`, `docs`, `style`, `perf`, `chore`, `build`, `ci`
+- Subject ≤72 chars. Focus on **why**, not what.
+
+## Issue Tracking
+
+GitHub Issues, via the `gh` CLI. Work is organised as one epic per build stage with sub-issues; read the epic before starting a sub-issue.
+
+- **Default to HTTPS** for GitHub remotes, not SSH.
+- **Read an issue** with `gh issue view <num> --json title,body,labels,state,comments`.
+- Don't defer work into a new issue unless it is substantial. Fix small follow-ups inline or leave them alone.
+
+Issues get picked up cold, in fresh sessions, often by an agent with no access to this machine. Keep the body **self-contained** (problem, motivation, acceptance criteria); use **no local paths**; prefer **stable external links** (GitHub permalinks, arXiv); **describe local code by concept, not path**.
+
+## Working Rules
+
+- **CLAUDE.md discipline.** When Claude gets something wrong, fix CLAUDE.md in the same commit. Keep it **forward-looking**: rules and current behaviour, not a change log.
+- **Follow the agreed plan.** If a plan should change, stop and discuss — don't silently diverge. Implement everything specified; no TODO placeholders or stubs unless asked.
+- **Match references exactly.** When implementing from a paper (ReXi, Local-MIP, FJ, LNS literature), no shortcuts that change behaviour. Where the reference is ambiguous, take a reading, implement it, and record the ambiguity in a comment beside the code.
+- **Don't invent APIs.** Verify functions, options and callbacks exist in the pinned HiGHS before using them.
+- **Don't ignore type errors.** If clang-tidy flags something, fix the root cause — don't suppress.
+- **Performance matters.** Profile before micro-optimizing, but don't sacrifice perf for "clean code". Exchange overhead must stay far below 1% of solve time.
+
+## Code Hygiene Bar
+
+- **Net LoC must go down** on a refactor.
+- **No new abstraction with exactly one implementor.**
+- **No O(n) scan** where an incremental structure already exists or is cheap to maintain.
+- **Hot loops use flat `std::vector` plus index arrays.** No node-based containers on a per-node or per-step path.
+- **`reserve()` known sizes.** No allocation inside a worker's inner loop.
+- **Pass by `const&` or `std::span`.**
+- **Delete dead code in the commit that orphans it.**
+- **Shared state is explicit.** Every cross-thread structure documents its owner, who writes, who reads, and the memory ordering; relaxed atomics only where a stale read is provably harmless.
+
+# Project: mip-concurrent
+
+## Project Overview
+
+Concurrent MIP solving: several diversified MIP solvers race the same model, exchange solutions and variable bounds through shared pools without a coordinator thread, and dedicated heuristic workers (local search, LNS) improve the shared solutions continuously. The design follows *Race, Exchange, Improve* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)).
+
+The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in. The engine is a dependency, not the project: nothing outside the worker adapter may depend on HiGHS types, so the engine can be replaced.
+
+## Boundaries
+
+- **mip-heuristics is a dependency, never copied.** Code needed from it is consumed through its library targets, pinned to a commit. Changes it needs are filed as issues in that repository, limited to its own heuristic and build code, and must leave mip-heuristics working on its own at the head of main.
+- **HiGHS is changed only through this repository's patch scripts**, applied after mip-heuristics' own patch. Never edit a fetched tree by hand.
+- **All exchanged state lives in the original model's space** (solutions, objective values, bounds). Mapping into a worker's presolved space is the worker adapter's job.
+
+## Build & Test
+
+**`.githooks/pre-push` parses these three fenced blocks by tag** (`clean`, `build`, `test`) and runs them as the push gate — keep them executable as written and keep the tags.
+
+```bash
+# Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
+# searches; without it the gates are unregistered and ctest is green having
+# linted nothing.
+python3 -m venv .venv
+.venv/bin/pip install clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
+```
+
+```clean
+rm -rf build
+```
+
+```build
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON && cmake --build build -j"$(nproc)"
+```
+
+```test
+ctest --test-dir build --output-on-failure -j"$(nproc)"
+```
+
+Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.

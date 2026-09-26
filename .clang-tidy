@@ -1,0 +1,195 @@
+# Check contract for the clang-tidy gate (see cmake/Lint.cmake).
+#
+# Copied from mip-heuristics.  The finding counts and issue numbers in the
+# comments below were measured and filed there; they explain why each check
+# is set the way it is, and the set is kept identical so code moves between
+# the two repositories without a lint diff.
+#
+# Owned by this repository, like its sibling `.clang-format`, so the gate's two
+# inputs move as a unit and neither changes from outside (see that file's
+# header).  It began as a shared house check set carried in a tooling
+# submodule.
+#
+# Every deviation from that shared set is marked NARROWED or WIDENED and
+# carries the measurement that justifies it.  Counts are unique first-party
+# findings (deduplicated by file/line/column/check across translation units)
+# from the full sweep in the commit that made the change.  Nothing here is
+# turned off to avoid work: each is a check whose premise does not hold
+# for a solver built against a fetched upstream tree.  Nothing is turned on
+# speculatively either — a family added at zero findings says so, and says
+# what it is armed against.
+#
+# `tests/.clang-tidy` narrows two further checks for the test tree only;
+# both stay enabled here so `src/` keeps their coverage.
+---
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  concurrency-*,
+  misc-use-internal-linkage,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -modernize-use-trailing-return-type,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -bugprone-easily-swappable-parameters,
+  -modernize-use-designated-initializers,
+  -modernize-use-std-print,
+  -performance-enum-size
+
+# WIDENED, in the order they appear in `Checks:` above.  Counts are unique
+# first-party findings over `src/` at the commit that added them, measured the
+# same way as the NARROWED counts below.  All three came in at a cost worth
+# recording: the gate went 13.04 s -> 13.22 s over `src/` for the two families
+# together, because wall time here is dominated by parsing the fetched HiGHS
+# headers, not by analysis.
+#
+# clang-analyzer-* (0 findings)
+#   Not a decision that was ever taken — the leading `-*` disables the
+#   analyzer, which clang-tidy otherwise runs by default, so it was switched
+#   off as a side effect of pinning the check list.  Zero findings today.
+#
+# concurrency-* (0 findings)
+#   The family worth having armed here even at zero findings: this codebase's
+#   central hazard is worker threads reading solver state (#98, #99), and
+#   `concurrency-mt-unsafe` is what catches a non-reentrant call reaching a
+#   worker later.  Verified non-inert against a file calling `std::system`
+#   rather than trusting the empty result.
+#
+# misc-use-internal-linkage (2 findings, both fixed rather than excluded)
+#   `FprWorker` and `LpFprWorker` were the only file-local classes outside an
+#   anonymous namespace.  The rest of `misc-*` stays off: 507
+#   non-private-member-variables-in-classes (the aggregates are deliberate),
+#   357 const-correctness and 144 include-cleaner.
+#
+# NOT widened, deliberately: portability-*.  `portability-avoid-pragma-once`
+#   fires 190 times against the `#pragma once` this project's standards
+#   mandate, so the family can never go on as a whole.  cppcoreguidelines-* is
+#   2244 findings, 1594 of them pro-bounds-avoid-unchecked-container-access,
+#   which is hostile to a solver's hot loops.
+#
+# NARROWED, in the order they appear in `Checks:` above.
+#
+# -readability-identifier-length (411 findings)
+#   The flagged set is 55 distinct names and every one is a conventional
+#   MIP or linear-algebra identifier: `i`/`j` for row/column, `lb`/`ub`
+#   for bounds, `lo`/`hi`, `w` for worker, `h` for heuristic, plus
+#   `a`/`b`/`c`/`E`/`R` matching the notation of the papers these
+#   heuristics implement.  The standards rank fidelity to the reference
+#   above generic naming, so renaming 411 index variables would make the
+#   code harder to check against its source, not easier.
+#
+# -bugprone-easily-swappable-parameters (40 findings)
+#   Fires on adjacent parameters of the same type, which in a numeric
+#   solver API means every `(HighsInt row, HighsInt col)` and every
+#   `(double lb, double ub)`.  Silencing it requires wrapper types over
+#   `HighsInt` and `double` across an interface shared with HiGHS.
+#
+# -modernize-use-designated-initializers (93 findings)
+#   Every site is a 2-to-4 field aggregate.  Most are the paper-derived
+#   strategy tables (`kInitialFprConfigs`, `kClass2Configs`, …) where the
+#   positional row plus an aligned trailing comment naming the strategy
+#   *is* the readable form and designators trade that for width; the rest
+#   are inner-loop temporaries such as LocalMIP's candidate selection.
+#   Google style does not require designated initializers.
+#
+# -modernize-use-std-print (4 findings)
+#   All four are `std::fprintf(stderr, …)` diagnostics emitted
+#   immediately before `std::abort()`.  `std::print` can throw, which is
+#   the wrong failure mode on a path whose entire job is to report why we
+#   are about to die.
+#
+# -performance-enum-size (5 findings)
+#   Suggests narrowing `VarStrategy`, `ValStrategy`, `FrameworkMode`,
+#   `Phase` and `FprStepResult` to `std::uint8_t`.  All five are stored
+#   in per-attempt config structs on the FPR hot path, so the change is a
+#   struct-layout change, and this project cannot validate a layout
+#   change without a benchmark run.  Leaving the code alone is the
+#   correct call under an unmeasurable-benefit, real-risk trade.
+#
+# NOT narrowed, deliberately: readability-function-cognitive-complexity.
+#   20 functions in `src/` exceed the threshold; each carries a
+#   per-function NOLINTNEXTLINE stating its measured complexity and its
+#   own reason for staying whole, so a *new* runaway function still fails
+#   the gate instead of sailing through a global off switch.  Most are
+#   algorithm cores on a worker's per-step path, where decomposition is
+#   an unmeasurable performance risk; two are not hot and say so — they
+#   are single-critical-section or shared-state arguments instead.  The
+#   twenty-first, `SolutionPool::get_restart`, was split into three
+#   strategy helpers rather than annotated, which is what the rest would
+#   get if their reasons ever stopped holding.
+
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 25
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  # NARROWED: the shared set ships camelBack.  This codebase is uniformly
+  # lower_case (`run_sequential`, `charge_presolve`, `now_s`,
+  # `make_problem`).  Google style permits either; a gate should encode
+  # the convention the project actually has.
+  - key: readability-identifier-naming.FunctionCase
+    value: lower_case
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  # NARROWED: the shared set ships one ConstantCase of UPPER_CASE, a spelling
+  # this codebase uses nowhere, and clang-tidy applies "constant" to
+  # every `const` local and `const` parameter as well as to file-scope
+  # tables.  Split by scope to match what the code does: file-scope,
+  # static and constexpr constants are k-prefixed CamelCase
+  # (`kNumLpArms`, `kMaxStaleRounds`); `const` locals and
+  # parameters are ordinary lower_case and carry no marker.
+  - key: readability-identifier-naming.LocalConstantCase
+    value: lower_case
+  - key: readability-identifier-naming.LocalConstantPointerCase
+    value: lower_case
+  - key: readability-identifier-naming.ConstantParameterCase
+    value: lower_case
+  - key: readability-identifier-naming.ConstantPointerParameterCase
+    value: lower_case
+  # ConstantMemberCase is deliberately left unset.  It takes precedence
+  # over PrivateMemberSuffix, so setting it to lower_case rejects a
+  # `const` private member spelled with this project's `_` suffix
+  # (`FjWorker::start_`, `FjWorker::seed_`), while setting it to
+  # lower_case-with-`_` would then demand the suffix on public `const`
+  # members that correctly have none.  Unset, const members fall through
+  # to the private/public member rules below, which is the intent.
+  - key: readability-identifier-naming.GlobalConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.GlobalConstantPrefix
+    value: k
+  - key: readability-identifier-naming.StaticConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.StaticConstantPrefix
+    value: k
+  - key: readability-identifier-naming.ClassConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.ClassConstantPrefix
+    value: k
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: CamelCase
+  - key: readability-identifier-naming.ConstexprVariablePrefix
+    value: k
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: _
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+
+WarningsAsErrors: ''
+# NARROWED: the shared set ships '.*', which matches every header reached through
+# an include — and this project compiles against a fetched, patched HiGHS
+# tree plus a fetched Catch2.  At '.*' one translation unit reports around
+# 5000 findings in upstream headers we do not own and must not touch.
+# Anchored on a literal `/src/` or `/tests/` path segment holding a
+# header directly, which cannot match `_deps/highs-src/highs/**` (the
+# segment there is `highs-src`, not `src`) or `_deps/catch2-src/src/**`
+# (those headers sit a directory deeper).  That single-directory
+# restriction is what keeps this value safe without knowing the checkout
+# path, and it is why the gate does not rely on it: `clang_tidy_gate.py`
+# passes its own `--header-filter` anchored on the absolute repository
+# root, which is both recursive and exact.  This value is the portable
+# approximation for clangd and ad-hoc `clang-tidy` runs.
+HeaderFilterRegex: '.*/(src|tests)/[^/]*\.(h|hpp)$'
+FormatStyle: file
