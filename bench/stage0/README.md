@@ -23,6 +23,8 @@ The reference every later stage is compared against (issues #3 and #4): two arms
 bench/stage0.py run --dry-run --jobs 8
 
 # #4: the functionality check (below), into a scratch tree; delete it afterwards.
+# On Simon's workstation, share the lock the other benchmark suites there use:
+export BENCH_LOCK=/tmp/lsndp-bench.lock
 bench/stage0.py run --output /tmp/stage0-func --instances bench/stage0/instances_functional.txt \
     --time-limit 60 --jobs 8
 bench/stage0.py report --output /tmp/stage0-func
@@ -91,7 +93,7 @@ Stage 0 scores with the benchmark script's formula, as `parse_highs_log.py` impl
 - p = 1 when z and z* have opposite signs;
 - otherwise p = max(0, round((z − z*) / max(\|z\|, \|z*\|, 1), 6)).
 
-P(T) integrates p over [0, T] and divides by T, so it lies in [0, 2]. The paper (§4) and #3 write the ratio as \|z − z*\| / max(\|z\|, \|z*\|), with p = 0 when both are below 1e-6. The script differs in three ways: the extra 1 in the denominator, the rounding to 6 decimals, and the floor at 0 for an incumbent better than z*. The first matters only when \|z*\| < 1, which holds for 16 of the 233 MIPFEAS instances (8 with z* = 0). On mip-heuristics' 16-worker tree the two formulas give different integrals on 8 instances, all among those 16 (for example `mad`, `s100`, `neos-5195221-niemur`), and move the SGMs from 0.0484 / 0.0637 (script) to 0.0500 / 0.0654 (paper). The `Scoring` test has cases that tell the formulas apart.
+P(T) integrates p over [0, T] and divides by T, so it lies in [0, 2]. The paper (§4) and #3 write the ratio as \|z − z*\| / max(\|z\|, \|z*\|), with p = 0 when both are below 1e-6. The script differs in three ways: the extra 1 in the denominator, the rounding to 6 decimals, and the floor at 0 for an incumbent better than z*. The first matters only when \|z*\| < 1, which holds for 16 of the 233 MIPFEAS instances (8 with z* = 0). On mip-heuristics' 16-worker tree the two formulas give different integrals on 8 instances, all among those 16 (for example `mad`, `s100`, `neos-5195221-niemur`), and move the SGMs from 0.0484 / 0.0637 (script) to 0.0500 / 0.0654 (paper). The `Scoring` test has three cases that tell the formulas apart.
 
 ### "opt. found" and "opt. proven"
 
@@ -110,7 +112,7 @@ The harness's `count_wins` compares the final primal bound from HiGHS's Solving 
 - `Resume`: a zero budget launches nothing; a resume with another time limit, another vanilla binary or a modified staged patched binary is refused; every invocation is recorded in the manifest.
 - `RunFailure`: a run whose harness exits 0 but leaves no log (a `.log.err` instead) is reported as FAILED, and the driver exits 1.
 - `Lock`: a run waits while another holds the lock; after the driver is killed with SIGKILL, its orphaned harness keeps the lock and a rerun waits for it rather than starting the same instance again.
-- `Scoring`: a hand-made results tree of fake HiGHS logs scored by `report`. It includes a no-solution case, an opposite-sign case, a killed run, a proof after the limit, incumbents inside and outside the feasibility grace, and four cases where the script's formula and the paper's differ (\|z\| and \|z*\| below 1, z* = 0, a near-zero incumbent against z* = 0, an incumbent better than z*). Per-run integrals, feasibility, opt. found, opt. proven and scored times, the harness's headline SGMs, and the Stage 0 table match values worked out by hand.
+- `Scoring`: a hand-made results tree of fake HiGHS logs scored by `report`. It includes a no-solution case, an opposite-sign case, a killed run, a log with neither a Solving report nor a kill marker, a time-limit stop reported just under the limit, a proof after the limit, and incumbents inside and outside the feasibility grace. Three cases score differently under the script's formula and the paper's: \|z\| and \|z*\| below 1, z* = 0 with z = 0.3, and an incumbent better than z*. A fourth, a near-zero incumbent against z* = 0, exercises the script's rounding; the paper's own rule for values below 1e-6 gives the same 0. Per-run integrals, feasibility, opt. found, opt. proven and scored times, the harness's headline SGMs, and the Stage 0 table match values worked out by hand.
 - `EndToEnd`: both arms on two of HiGHS's bundled models (`flugpl`, `egout`) at a 5 s limit into a temporary tree, then `report`. It is reported as skipped where no unpatched HiGHS 1.15.1 is at `$VANILLA_HIGHS` or `/usr/local/bin/highs`.
 
 No test solves a MIPLIB instance.
