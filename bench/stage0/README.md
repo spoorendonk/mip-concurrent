@@ -22,13 +22,10 @@ The reference every later stage is compared against (issues #3 and #4): two arms
 # Check the inputs and print the exact harness commands; stages and solves nothing.
 bench/stage0.py run --dry-run --jobs 8
 
-# #4, first step: a short pipeline check on an idle machine, into a scratch tree.
-# It shows that both arms run, the logs parse and the report has both rows; its
-# numbers are not a baseline.  Delete the tree afterwards.
-printf 'neos17\nmik-250-20-75-4\nbinkar10_1\n' > /tmp/stage0-check.txt
-bench/stage0.py run --output bench/results/stage0-check --instances /tmp/stage0-check.txt \
-    --time-limit 60 --jobs 3
-bench/stage0.py report --output bench/results/stage0-check
+# #4: the functionality check (below), into a scratch tree; delete it afterwards.
+bench/stage0.py run --output /tmp/stage0-func --instances bench/stage0/instances_functional.txt \
+    --time-limit 60 --jobs 8
+bench/stage0.py report --output /tmp/stage0-func
 
 # The baseline (#4): 233 instances, 600 s, seed 0, both arms.
 bench/stage0.py run --jobs 8
@@ -117,6 +114,19 @@ The harness's `count_wins` compares the final primal bound from HiGHS's Solving 
 - `EndToEnd`: both arms on two of HiGHS's bundled models (`flugpl`, `egout`) at a 5 s limit into a temporary tree, then `report`. It is reported as skipped where no unpatched HiGHS 1.15.1 is at `$VANILLA_HIGHS` or `/usr/local/bin/highs`.
 
 No test solves a MIPLIB instance.
+
+## Functionality check
+
+`instances_functional.txt` lists 8 MIPFEAS instances that both arms solved to proven optimality, at the reference objective, within seconds in mip-heuristics' 600 s run. Functionality check: these solve to proven optimality within seconds; results must match the reference objectives. Not a benchmark: machine load does not matter, and its times and integrals are not a baseline. It passes when:
+
+- every run completes, with no `.log.err`;
+- every `.opts` and log has `threads = 1`, and the patch marker appears in every patched log and no vanilla log;
+- every run is feasible, opt. found and opt. proven, with its primal bound at the reference objective (check `stage0_runs.csv`);
+- `report` parses all 16 runs, prints both rows, and writes the CSV;
+- the manifest has the fields listed under "What `run` does";
+- a second `run` launches nothing and touches no file in the tree, and `run --dry-run` reports `pending 0/8`.
+
+One instance, `ex9`, is solved by presolve, so its log has no branch-and-bound "Thread count" line; `Set option threads to 1` is still there.
 
 ## How #3's acceptance is met
 

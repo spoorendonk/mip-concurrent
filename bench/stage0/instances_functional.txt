@@ -1,0 +1,11 @@
+# Functionality check for bench/stage0.py (see bench/stage0/README.md).
+# MIPFEAS instances both arms solved to proven optimality, at the reference
+# objective, within seconds in mip-heuristics' 600 s run.  Not a benchmark.
+sp150x300d
+drayage-100-23
+p200x1188c
+drayage-25-23
+exp-1-500-5-5
+ex9
+neos8
+pg
