@@ -117,11 +117,24 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent PRIVATE -Werror=unused-result -Werror=switch)
 endif()
 
-# Compile-only guard for that boundary: the public headers, built with
+# Compile-only guard for that boundary: every public header, built with
 # `mip_concurrent`'s usage requirements alone.  The private link carries no
 # include directories, so a stray HiGHS or mip-heuristics include in a public
 # header fails here.  Built by default, so the push gate's build catches it.
-add_library(mip_concurrent_public_headers OBJECT tests/check_public_headers.cpp)
+# Every `src/*.h` is public except the worker adapter's, which are named
+# `highs_*.h` and may include HiGHS; the translation unit is generated from
+# that glob, so a new public header is covered without being listed.
+file(GLOB MIP_CONCURRENT_PUBLIC_HEADERS CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
+list(FILTER MIP_CONCURRENT_PUBLIC_HEADERS EXCLUDE REGEX "/highs_[^/]*\\.h$")
+set(_public_headers_tu "")
+foreach(_header IN LISTS MIP_CONCURRENT_PUBLIC_HEADERS)
+    string(APPEND _public_headers_tu "#include \"${_header}\"\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp"
+     CONTENT "${_public_headers_tu}" @ONLY)
+add_library(mip_concurrent_public_headers OBJECT
+    "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp")
 target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
 set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 

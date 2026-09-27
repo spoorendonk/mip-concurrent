@@ -67,8 +67,12 @@ TEST_CASE("the publisher-side check rejects infeasible vectors", "[pool]") {
     REQUIRE(pool.publish(0, std::vector<double>{1.0, 1.0}, 1.0) == PublishResult::kInvalid);
     REQUIRE(pool.publish(0, at(1.0), std::numeric_limits<double>::quiet_NaN()) ==
             PublishResult::kInvalid);
-    // The engine's objective does not exempt the vector from the check.
+    // The engine's objective does not exempt the vector from the check,
+    // and must agree with the objective the check computes: 3 is feasible
+    // with objective 3, so a wrong offset or sense is refused.
     REQUIRE(pool.publish(0, at(0.0), 0.0) == PublishResult::kInvalid);
+    REQUIRE(pool.publish(0, at(3.0), 3.0 + 1.0) == PublishResult::kInvalid);
+    REQUIRE(pool.publish(0, at(3.0), -3.0) == PublishResult::kInvalid);
 
     // None of them reached the pool.
     std::vector<double> out;

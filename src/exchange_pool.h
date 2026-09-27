@@ -100,6 +100,10 @@ public:
     // solution is still checked, because HiGHS reports one path unchecked:
     // when presolve solves the model, `HighsMipSolver::run` reports the
     // postsolved point through that callback without a feasibility guard.
+    // The caller's objective must also agree with the one the check
+    // computes, within 1e-6 relative to max(1, |objective|): one given in
+    // the wrong sense or without the offset would mis-rank the pool, so it
+    // is refused as `kInvalid` rather than pooled.
     [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x);
     [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x, double objective);
 

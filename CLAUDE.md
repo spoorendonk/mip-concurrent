@@ -142,7 +142,7 @@ Issues get picked up cold, in fresh sessions, often by an agent with no access t
 
 Concurrent MIP solving: several diversified MIP solvers race the same model, exchange solutions and variable bounds through shared pools without a coordinator thread, and dedicated heuristic workers (local search, LNS) improve the shared solutions continuously. The design follows *Race, Exchange, Improve* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)).
 
-The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in. The engine is a dependency, not the project: nothing outside the worker adapter may name a HiGHS type or include a HiGHS header, so the engine can be replaced. The one link-time exception is mip-heuristics' `SolutionPool`, which the exchange pool holds privately behind a pointer (see CMake); the `mip_concurrent_public_headers` build target fails if a `mip_concurrent` header reaches for a HiGHS or mip-heuristics header.
+The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in. The engine is a dependency, not the project: nothing outside the worker adapter may name a HiGHS type or include a HiGHS header, so the engine can be replaced. The one link-time exception is mip-heuristics' `SolutionPool`, which the exchange pool holds privately behind a pointer (see CMake); the `mip_concurrent_public_headers` build target fails if a `mip_concurrent` header reaches for a HiGHS or mip-heuristics header. Worker-adapter headers are named `highs_*.h`; every other `src/*.h` is public and that target compiles it.
 
 ## Boundaries
 
