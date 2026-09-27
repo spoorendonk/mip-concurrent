@@ -4,7 +4,7 @@ Concurrent MIP solving: diversified MIP solvers race one model, exchange solutio
 
 The design follows *Race, Exchange, Improve: Finding high-quality MIP solutions quickly* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). The branch-and-bound engine is [HiGHS](https://github.com/ERGO-Code/HiGHS) with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in.
 
-Status: Stage 1 in progress. The driver races single-threaded HiGHS workers; solution exchange is not in yet. The build stages are tracked as epics in the issue tracker.
+Status: Stage 1 in progress. The driver races single-threaded HiGHS workers that share their solutions through one pool: each worker publishes every new incumbent and imports the best one it did not find whenever HiGHS asks for a user solution. The build stages are tracked as epics in the issue tracker.
 
 ## Build
 
@@ -48,6 +48,10 @@ The built-in portfolio has eight seats. It follows the ten-setting SCIP portfoli
 | 7 | `fast-branching` | no strong branching, no symmetry detection | off |
 
 `--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats and `seed = n` setting a seat's offset (default: its index). Seat names are unique, and `seed` appears at most once per seat, inside it, with a value from 0 to 2^20 - 1. Seats in the file replace the built-in ones, and options before its first header are shared by its seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them in a config, as it refuses every option that makes HiGHS write a file.
+
+## Known limitations
+
+- **Imports into a worker that already has an incumbent** (HiGHS v1.15.1, [#32](https://github.com/spoorendonk/mip-concurrent/issues/32)). HiGHS screens a supplied solution by comparing its original-space objective p with its own upper bound in reduced minimisation form, without converting p first. Once a worker has an incumbent of value V, an improving import is therefore dropped when minimising if its improvement V − p is at most the offset f1 of the model after presolve (so never when that offset is zero or negative), and when maximising if p + V is at least −f1, which without presolve is the model's own offset. Imports before a worker's first incumbent are unaffected. Each worker's `import_rejected` count shows the drops. Fixing it needs a HiGHS patch, which Stage 2 brings.
 
 ## Benchmarks
 

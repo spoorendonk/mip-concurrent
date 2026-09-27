@@ -50,6 +50,19 @@ enum class WorkerStatus {
 
 std::string_view to_string(WorkerStatus status);
 
+// One worker's traffic through the race's solution exchange; all zero when
+// the race has none.  Publishes count what the pool admitted, imports what
+// the worker supplied to its engine, split by whether the engine adopted it.
+struct ExchangeCounts {
+    std::size_t published = 0;
+    // Of `published`, those that improved the pool's best objective.
+    std::size_t new_best = 0;
+    // Solutions the pool refused as failing its check.
+    std::size_t publish_refused = 0;
+    std::size_t imported = 0;
+    std::size_t import_rejected = 0;
+};
+
 // What one worker leaves behind.  Written by that worker's thread only, read
 // by the caller of `race` after every thread has joined.
 struct WorkerResult {
@@ -65,6 +78,7 @@ struct WorkerResult {
     // The best solution in the original model's space; empty without one.
     std::vector<double> solution;
     double run_time_s = 0.0;
+    ExchangeCounts exchange;
 };
 
 // Runs on worker `worker`'s own thread.  It must return soon after `stop` is

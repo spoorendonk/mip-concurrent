@@ -1,0 +1,371 @@
+// HiGHS workers exchanging solutions through the pool: a worker publishes
+// each incumbent from HiGHS's improving-solution callback, and another imports
+// it through the user-solution callback.  The two sides run one after the
+// other on the same pool, so what crosses is fixed by the mechanism, not by
+// thread timing: the importer's first user-solution query comes after setup,
+// before any heuristic of its own has run.
+
+#include "exchange_pool.h"
+#include "feasibility.h"
+#include "Highs.h"
+#include "highs_original_model.h"
+#include "highs_worker.h"
+#include "original_model.h"
+#include "race.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+using mip_concurrent::ExchangePool;
+using mip_concurrent::OptionSetting;
+using mip_concurrent::OriginalModel;
+using mip_concurrent::PublishResult;
+using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerResult;
+using mip_concurrent::WorkerStatus;
+
+namespace {
+
+const std::string kInstancesDir = INSTANCES_DIR;
+constexpr double kUnlimited = std::numeric_limits<double>::infinity();
+constexpr auto kNoDeadline = std::chrono::steady_clock::time_point::max();
+constexpr int kCapacity = 10;
+
+// flugpl's optimal objective (MIPLIB 3).
+constexpr double kFlugplOptimum = 1201500.0;
+
+HighsLp read(const std::string& path) {
+    auto model = mip_concurrent::read_model(path);
+    REQUIRE(model.has_value());
+    return *model;
+}
+
+OriginalModel original_of(const HighsLp& model) {
+    auto original = mip_concurrent::to_original_model(model, kFeasTol);
+    REQUIRE(original.has_value());
+    return *original;
+}
+
+// One worker exchanging through `pool` as `worker`, on a thread of its own
+// as the race runs it (see `run_highs_worker` on thread-local schedulers).
+WorkerResult run_on_pool(const HighsLp& model, ExchangePool& pool, int worker,
+                         const WorkerConfig& config) {
+    WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_highs_worker(model, config, std::stop_token{}, kNoDeadline,
+                                                  &pool, worker);
+    }).join();
+    return result;
+}
+
+// Presolve off: the MIP solver runs, and asks for a user solution after its
+// setup, on the model as given.
+WorkerConfig importer_config(std::vector<OptionSetting> extra = {}) {
+    WorkerConfig config;
+    config.options = {{.name = "presolve", .value = "off"}};
+    config.options.insert(config.options.end(), extra.begin(), extra.end());
+    return config;
+}
+
+// min x + y  s.t.  x + y >= 1,  x, y integer in [0, 10].  Optimum 1.
+HighsLp tiny_mip() {
+    HighsLp model;
+    model.num_col_ = 2;
+    model.num_row_ = 1;
+    model.sense_ = ObjSense::kMinimize;
+    model.col_cost_ = {1.0, 1.0};
+    model.col_lower_ = {0.0, 0.0};
+    model.col_upper_ = {10.0, 10.0};
+    model.row_lower_ = {1.0};
+    model.row_upper_ = {kUnlimited};
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_col_ = 2;
+    model.a_matrix_.num_row_ = 1;
+    model.a_matrix_.start_ = {0, 1, 2};
+    model.a_matrix_.index_ = {0, 0};
+    model.a_matrix_.value_ = {1.0, 1.0};
+    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
+    return model;
+}
+
+// A MIP start for `model`, in HiGHS's raw solution-file format (column
+// values only; HiGHS computes the rows).  A worker reads it through the
+// `read_solution_file` option before its run and makes it the incumbent
+// during setup, reporting it through the improving-solution callback.
+// Named per test and process.
+std::string write_start(const HighsLp& model, const std::vector<double>& x,
+                        const std::string& name) {
+    REQUIRE(x.size() == static_cast<std::size_t>(model.num_col_));
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              std::format("mip_concurrent_start_{}_{}.sol", name, ::getpid()))
+                                 .string();
+    std::ofstream file(path);
+    file << "Model status\nNot Set\n\n# Primal solution values\nFeasible\nObjective 0\n";
+    file << std::format("# Columns {}\n", model.num_col_);
+    const bool named = model.col_names_.size() == x.size();
+    for (std::size_t j = 0; j < x.size(); ++j) {
+        file << std::format("{} {:.17g}\n", named ? model.col_names_[j] : std::format("c{}", j),
+                            x[j]);
+    }
+    REQUIRE(file.good());
+    return path;
+}
+
+// flugpl's first incumbent and its optimum, from plain single-threaded HiGHS
+// runs on a thread of their own (see `run_on_pool`).  Empty on a failure,
+// which the caller's REQUIRE reports: Catch2 must not throw on that thread.
+struct FlugplPoints {
+    std::vector<double> first;
+    std::vector<double> optimum;
+};
+
+FlugplPoints flugpl_points(const HighsLp& model) {
+    FlugplPoints points;
+    std::jthread([&] {
+        for (const bool first : {true, false}) {
+            Highs highs;
+            highs.setOptionValue("output_flag", false);
+            highs.setOptionValue("threads", HighsInt{1});
+            if (first) {
+                highs.setOptionValue("mip_max_improving_sols", HighsInt{1});
+            }
+            if (highs.passModel(model) == HighsStatus::kError ||
+                highs.run() == HighsStatus::kError || !highs.getSolution().value_valid) {
+                return;
+            }
+            (first ? points.first : points.optimum) = highs.getSolution().col_value;
+        }
+    }).join();
+    REQUIRE(points.first.size() == static_cast<std::size_t>(model.num_col_));
+    REQUIRE(points.optimum.size() == static_cast<std::size_t>(model.num_col_));
+    return points;
+}
+
+}  // namespace
+
+TEST_CASE("a published solution becomes another worker's primal bound by import",
+          "[highs][exchange]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+
+    // Worker 1 solves flugpl and publishes every incumbent HiGHS reports.
+    const WorkerResult finder = run_on_pool(model, pool, 1, WorkerConfig{.seed = 1});
+    INFO(finder.detail);
+    REQUIRE(finder.status == WorkerStatus::kOptimal);
+    REQUIRE(finder.exchange.published >= 1);
+    REQUIRE(finder.exchange.new_best >= 1);
+    REQUIRE(finder.exchange.publish_refused == 0);
+    // Nothing else was in the pool, so it imported nothing.
+    REQUIRE(finder.exchange.imported == 0);
+    REQUIRE(pool.best_objective() == Catch::Approx(kFlugplOptimum));
+    // The pooled objective is HiGHS's own, unchanged.
+    REQUIRE(pool.best_objective() == finder.primal_bound);
+
+    // Worker 0's first chance at a solution is the user-solution query after
+    // setup, where it takes worker 1's optimum.
+    const WorkerResult importer = run_on_pool(model, pool, 0, importer_config());
+    INFO(importer.detail);
+    REQUIRE(importer.status == WorkerStatus::kOptimal);
+    REQUIRE(importer.exchange.imported == 1);
+    REQUIRE(importer.exchange.import_rejected == 0);
+    REQUIRE(importer.primal_bound == Catch::Approx(pool.best_objective()));
+    REQUIRE(is_feasible(model, importer.solution));
+    // Pins the import to that first query: from then on HiGHS reports only
+    // incumbents strictly below the imported optimum (at most rounding
+    // below it), each of which lowers the pool's best.  Had the worker
+    // started without it, its own first, worse incumbents would have been
+    // admitted without being the best.
+    REQUIRE(importer.exchange.published == importer.exchange.new_best);
+}
+
+TEST_CASE("an import the worker's engine refuses counts as rejected", "[highs][exchange]") {
+    // (1 - 5e-7, 0) is within the pool's tolerance of 1e-6 on the row and on
+    // integrality, and outside a worker's 1e-9.  Its objective, 1 - 5e-7, is
+    // below the optimum, so no solution the worker finds itself can settle
+    // the import as adopted.
+    const HighsLp model = tiny_mip();
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(1, {1.0 - 5e-7, 0.0}) == PublishResult::kNewBest);
+
+    const WorkerResult strict = run_on_pool(
+        model, pool, 0, importer_config({{.name = "mip_feasibility_tolerance", .value = "1e-9"}}));
+    INFO(strict.detail);
+    REQUIRE(strict.status == WorkerStatus::kOptimal);
+    REQUIRE(strict.primal_bound == 1.0);
+    REQUIRE(strict.exchange.imported == 0);
+    // Refused after setup, and offered again whenever the pool changes, here
+    // by the worker's own publishes: a pool entry carries no memory of which
+    // workers refused it.
+    REQUIRE(strict.exchange.import_rejected >= 1);
+}
+
+TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs(4);
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        configs[i].seed = static_cast<int>(i);
+    }
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    REQUIRE(results.size() == 4);
+    std::size_t published = 0;
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
+        CHECK(is_feasible(model, result.solution));
+        CHECK(result.exchange.publish_refused == 0);
+        published += result.exchange.published;
+    }
+    // Which worker publishes first is the scheduler's business; that someone
+    // does is not.
+    CHECK(published >= 1);
+}
+
+TEST_CASE("a race without exchange leaves every count at zero", "[highs][race][exchange]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, std::vector<WorkerConfig>(2), kUnlimited, {},
+                                   /*exchange=*/false);
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK(result.exchange.published == 0);
+        CHECK(result.exchange.imported == 0);
+        CHECK(result.exchange.import_rejected == 0);
+    }
+}
+
+TEST_CASE("a race refuses a model it cannot exchange", "[highs][exchange]") {
+    HighsLp model = tiny_mip();
+    model.integrality_[1] = HighsVarType::kSemiContinuous;
+    REQUIRE_THROWS_AS(
+        mip_concurrent::race_highs(model, std::vector<WorkerConfig>(1), kUnlimited, {}),
+        std::invalid_argument);
+}
+
+TEST_CASE("the pool checks at the loosest tolerance any worker runs with", "[highs][exchange]") {
+    const double default_tolerance = mip_concurrent::exchange_tolerance({});
+    REQUIRE(default_tolerance == kFeasTol);
+
+    std::vector<WorkerConfig> configs(3);
+    configs[1].options = {{.name = "mip_feasibility_tolerance", .value = "1e-4"},
+                          {.name = "mip_feasibility_tolerance", .value = "1e-5"}};
+    configs[2].options = {{.name = "mip_feasibility_tolerance", .value = "1e-8"}};
+    // The last setting of a config wins, and the loosest config sets the pool's.
+    REQUIRE(mip_concurrent::exchange_tolerance(configs) == 1e-5);
+
+    // What a worker at 1e-5 accepts, a pool at HiGHS's default would refuse;
+    // a pool at the loosest tolerance admits it.
+    const HighsLp model = tiny_mip();
+    const std::vector<double> slightly_off = {1.0 - 5e-6, 0.0};
+    const OriginalModel at_default = original_of(model);
+    ExchangePool default_pool(at_default, kCapacity);
+    REQUIRE(default_pool.publish(1, slightly_off) == PublishResult::kInvalid);
+    auto at_loosest =
+        mip_concurrent::to_original_model(model, mip_concurrent::exchange_tolerance(configs));
+    REQUIRE(at_loosest.has_value());
+    ExchangePool loosest_pool(*at_loosest, kCapacity);
+    REQUIRE(loosest_pool.publish(1, slightly_off) == PublishResult::kNewBest);
+
+    // And a race with such a mix runs, every worker to the optimum.
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs, kUnlimited, {});
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK(result.exchange.publish_refused == 0);
+    }
+}
+
+// Imports into a worker that already has an incumbent: the MIP start at
+// flugpl's first incumbent, with the optimum in the pool.  HiGHS v1.15.1
+// screens a supplied solution by comparing its original-space objective with
+// its reduced upper bound (mip-concurrent #32), so whether the import lands
+// depends on the model's offset and sense.  The dropped cases below pin that
+// defect: when the Stage 2 patch lands they flip to imported == 1, and these
+// expectations change with it.
+TEST_CASE("an import into a worker with an incumbent, by offset and sense", "[highs][exchange]") {
+    const HighsLp flugpl = read(kInstancesDir + "/flugpl.mps");
+    const FlugplPoints points = flugpl_points(flugpl);
+
+    struct Case {
+        const char* name;
+        ObjSense sense;
+        double offset;
+        bool dropped;  // by HiGHS's screen, #32
+    };
+    // Maximisations negate the costs, so the optimum stays the same point.
+    const Case c = GENERATE(Case{"min_offset0", ObjSense::kMinimize, 0.0, false},
+                            Case{"max_negative", ObjSense::kMaximize, 0.0, false},
+                            Case{"min_offset_positive", ObjSense::kMinimize, 1e7, true},
+                            Case{"max_positive", ObjSense::kMaximize, 1e7, true});
+    INFO(c.name);
+    HighsLp model = flugpl;
+    model.sense_ = c.sense;
+    model.offset_ = c.offset;
+    if (c.sense == ObjSense::kMaximize) {
+        for (double& cost : model.col_cost_) {
+            cost = -cost;
+        }
+    }
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(1, points.optimum) == PublishResult::kNewBest);
+
+    const std::string start = write_start(model, points.first, c.name);
+    const WorkerResult importer = run_on_pool(
+        model, pool, 0, importer_config({{.name = "read_solution_file", .value = start}}));
+    std::filesystem::remove(start);
+    INFO(importer.detail);
+    REQUIRE(importer.status == WorkerStatus::kOptimal);
+    // The start was the worker's incumbent, and it published it.
+    REQUIRE(importer.exchange.published >= 1);
+    if (c.dropped) {
+        // Pinned HiGHS defect (#32): the optimum is supplied and dropped, and
+        // the worker reaches the optimum by its own search.
+        REQUIRE(importer.exchange.imported == 0);
+        REQUIRE(importer.exchange.import_rejected >= 1);
+    } else {
+        REQUIRE(importer.exchange.imported == 1);
+        REQUIRE(importer.exchange.import_rejected == 0);
+    }
+    REQUIRE(importer.primal_bound == Catch::Approx(pool.best_objective()));
+}
+
+TEST_CASE("a race's pool admits what its loosest worker accepts", "[highs][race][exchange]") {
+    // A MIP start 5e-5 off integrality: a worker at 1e-4 takes it as its
+    // incumbent and publishes it, which a pool at HiGHS's default 1e-6 would
+    // refuse.  Presolve off, or HiGHS maps the start through presolve and
+    // reports the rounded point instead.
+    const HighsLp model = tiny_mip();
+    const std::string start = write_start(model, {1.0 + 5e-5, 0.0}, "loose");
+    WorkerConfig loose;
+    loose.options = {{.name = "mip_feasibility_tolerance", .value = "1e-4"},
+                     {.name = "presolve", .value = "off"},
+                     {.name = "read_solution_file", .value = start}};
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, std::vector<WorkerConfig>{loose}, kUnlimited, {});
+    std::filesystem::remove(start);
+    REQUIRE(results.size() == 1);
+    INFO(results[0].detail);
+    REQUIRE(results[0].status == WorkerStatus::kOptimal);
+    REQUIRE(results[0].exchange.published >= 1);
+    REQUIRE(results[0].exchange.publish_refused == 0);
+}

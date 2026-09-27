@@ -20,6 +20,8 @@ class HighsLp;
 
 namespace mip_concurrent {
 
+class ExchangePool;
+
 // Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
@@ -69,12 +71,31 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // The calling thread must not have run HiGHS with a `threads` value other
 // than 1: HiGHS's scheduler is thread-local and keeps the size of the first
 // run on its thread, and the run then fails.  A fresh thread is always safe.
+//
+// With a `pool`, the worker exchanges solutions through it as `worker`: it
+// publishes each new incumbent HiGHS reports and imports the best pooled
+// solution it did not publish whenever HiGHS asks for a user solution.  The
+// pool must outlive the call.  Without one it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
-                              std::stop_token stop, std::chrono::steady_clock::time_point deadline);
+                              std::stop_token stop, std::chrono::steady_clock::time_point deadline,
+                              ExchangePool* pool = nullptr, int worker = 0);
+
+// The feasibility tolerance the race's exchange pool checks solutions with:
+// the loosest `mip_feasibility_tolerance` any of `configs` runs with, HiGHS's
+// default where a config does not set it.  At the loosest one, every
+// incumbent a worker's HiGHS accepts is admitted, so no worker's solutions
+// are kept from the others; a worker configured tighter refuses the imports
+// its own HiGHS judges infeasible, which its `import_rejected` count shows.
+double exchange_tolerance(std::span<const WorkerConfig> configs);
 
 // Races one HiGHS worker per entry of `configs` on `model` (see `race`).
 // `model` must outlive the call; every worker copies it on its own thread.
+// With `exchange`, the workers share solutions through one pool the race
+// owns, worker i publishing as i; without it, which is the ablation, each
+// races alone.  Throws `std::invalid_argument` when `model` cannot be
+// exchanged (see `to_original_model`).
 std::vector<WorkerResult> race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
-                                     double time_limit_s, std::stop_source stop);
+                                     double time_limit_s, std::stop_source stop,
+                                     bool exchange = true);
 
 }  // namespace mip_concurrent

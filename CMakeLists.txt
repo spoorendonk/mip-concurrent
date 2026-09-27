@@ -158,6 +158,8 @@ set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ON
 
 # The worker adapter: the one library that links HiGHS.
 add_library(mip_concurrent_highs STATIC
+    src/highs_exchange.cpp
+    src/highs_exchange.h
     src/highs_portfolio.h
     src/highs_worker.cpp
     src/highs_worker.h
@@ -188,7 +190,9 @@ include(Catch)
 add_executable(mip_concurrent_tests
     tests/test_cli.cpp
     tests/test_exchange_pool.cpp
+    tests/test_exchange_side.cpp
     tests/test_heuristics_core.cpp
+    tests/test_highs_exchange.cpp
     tests/test_highs_link.cpp
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp

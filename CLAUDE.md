@@ -74,7 +74,7 @@ plan (non-trivial) → implement → test → /code-review → push to main
 
 **Review is mandatory before every push that changes code.** Run `/code-review` on the pending diff, fix or explicitly dismiss each finding (say why in the commit message or the issue), then push. Docs-only pushes are exempt.
 
-Nothing formats on save. `pre-commit` formats the staged C++ with the venv's clang-format, applies safe `clang-tidy` fixes, re-stages the result, and runs the fast test loop. Don't hand-tune formatting:
+Nothing formats on save. `pre-commit` formats the staged C++ with the venv's clang-format, applies safe `clang-tidy` fixes, re-stages the result, and runs the fast test loop. It re-stages each staged file whole, so a partially staged file (`git apply --cached` of some hunks) is committed with all its changes: split commits by file, not by hunk. Don't hand-tune formatting:
 
 ```
 .venv/bin/clang-format -i <files>                       # normalize in place

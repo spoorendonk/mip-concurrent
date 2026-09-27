@@ -207,6 +207,8 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
         const std::size_t first = log.find(banner);
         CHECK(first != std::string::npos);
         CHECK(log.find(banner, first + 1) == std::string::npos);
+        // The worker's exchange counts close its log.
+        CHECK(log.contains(std::format("mip-concurrent worker {} exchange: published", i)));
     }
     std::filesystem::remove_all(dir);
 }
