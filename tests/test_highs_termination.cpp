@@ -165,6 +165,10 @@ TEST_CASE("a worker at a tighter tolerance proves no infeasibility", "[highs][ra
     const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
     INFO(race.workers[0].detail << " / " << race.workers[1].detail);
     CHECK(race.workers[1].status == WorkerStatus::kInfeasible);
+    // The result records which worker ran at the race's tolerance, which
+    // `summarize` takes bounds and proofs from.
+    CHECK(race.workers[0].at_race_tolerance);
+    CHECK_FALSE(race.workers[1].at_race_tolerance);
     CHECK(race.reason != StopReason::kInfeasible);
     CHECK(race.status != RaceStatus::kInfeasible);
 }

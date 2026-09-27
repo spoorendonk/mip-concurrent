@@ -404,11 +404,12 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                      return run_heuristic_worker(*heuristics, config, token, *shared,
                                                  static_cast<int>(worker), check_gap);
                  }
-                 WorkerResult result = run_highs_worker(model, config, std::move(token), deadline,
-                                                        shared, static_cast<int>(worker), &board,
-                                                        tolerances[worker] == loosest);
-                 board.worker_done(result.status, result.exchange.imported > 0,
-                                   tolerances[worker] == loosest);
+                 const bool at_race_tolerance = tolerances[worker] == loosest;
+                 WorkerResult result =
+                     run_highs_worker(model, config, std::move(token), deadline, shared,
+                                      static_cast<int>(worker), &board, at_race_tolerance);
+                 result.at_race_tolerance = at_race_tolerance;
+                 board.worker_done(result.status, result.exchange.imported > 0, at_race_tolerance);
                  return result;
              });
     const bool time_limit_reached =

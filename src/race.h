@@ -103,6 +103,11 @@ struct WorkerResult {
     std::vector<double> solution;
     double run_time_s = 0.0;
     ExchangeCounts exchange;
+    // Whether a MIP worker ran at the race's feasibility tolerance, the
+    // loosest any MIP worker runs with.  One below it proves bounds that
+    // hold only at its own tolerance, which a looser solution can beat, so
+    // the race takes neither its dual bound nor its optimality from it.
+    bool at_race_tolerance = true;
 };
 
 // Whether every MIP worker among `configs` ended in `kError`, `results`

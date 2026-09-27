@@ -359,6 +359,55 @@ TEST_CASE("the proof raises the dual only when the reported solution is the prov
     }
 }
 
+TEST_CASE("a worker below the race's tolerance adds no bound and no proof to the result",
+          "[board][summary]") {
+    // Worker 0 runs tighter than the race: its bounds hold only at its own
+    // tolerance.  Worker 1, at the race's, bounds the pool's 7 by 6.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+    const auto tight = [](WorkerResult result) {
+        result.at_race_tolerance = false;
+        return result;
+    };
+
+    SECTION("its dual bound") {
+        // 6.9998 is consistent with 7 and would pass for a near-proof; the
+        // race's own bound is 6.
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        std::vector<WorkerResult> workers;
+        workers.push_back(tight(worker(WorkerStatus::kOptimal, 7.0, 6.9998, at(7.0))));
+        workers.push_back(worker(WorkerStatus::kStopped, 7.0, 6.0, at(7.0)));
+        for (const WorkerResult& w : workers) {
+            board.worker_done(w.status, false, w.at_race_tolerance);
+        }
+        const RaceResult result =
+            mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+        CHECK(result.reason == StopReason::kWorkersDone);
+        CHECK(result.status == RaceStatus::kInterrupted);
+        CHECK(result.dual_bound == 6.0);
+    }
+    SECTION("its optimum") {
+        // Worker 1 proved 7; worker 0 "proved" 6.9996 with a solution the
+        // check refuses.  The proved objective is worker 1's alone.
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        std::vector<WorkerResult> workers;
+        workers.push_back(tight(worker(WorkerStatus::kOptimal, 6.9996, 6.9, at(0.0))));
+        workers.push_back(worker(WorkerStatus::kOptimal, 7.0, 6.9, at(7.0)));
+        for (const WorkerResult& w : workers) {
+            board.worker_done(w.status, false, w.at_race_tolerance);
+        }
+        const RaceResult result =
+            mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+        CHECK(result.reason == StopReason::kOptimal);
+        CHECK(result.status == RaceStatus::kOptimal);
+        CHECK(result.dual_bound == 7.0);
+        CHECK(result.gap == 0.0);
+    }
+}
+
 TEST_CASE("a dual bound just past the objective is capped at it", "[board][summary]") {
     // 10.0005 is within the slack of 10 (1e-4 relative), so it counts, and
     // is reported as 10: no bound lies past the solution it bounds.

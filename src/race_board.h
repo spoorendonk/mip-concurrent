@@ -179,8 +179,9 @@ struct RaceResult {
 // solution, each only if it passes `model`'s check (the pool's on a tie);
 // `winner` is its publisher.
 //
-// Dual bound: the best of the board's and the workers' final ones that are
-// finite and consistent with the objective, capped at it; a worker whose
+// Dual bound: the best of the board's and the MIP workers' final ones that
+// are finite and consistent with the objective, capped at it, taking only
+// workers at the race's tolerance, as the board does; a worker whose
 // tree emptied under an imported cutoff reports +inf (when minimising),
 // which is not.  When the board stopped on a proof of optimality it is
 // raised to the proved objective, as SCIP sets the dual bound to the primal:
