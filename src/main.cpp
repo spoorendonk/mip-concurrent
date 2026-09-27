@@ -51,15 +51,20 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
 }
 
 // One line per worker, with its exchange counts, then the race's result.
+// A worker's seat is named from `configs`; a worker the race added beyond
+// them, as heuristic workers will be, prints without one.
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs) {
+    const auto seat = [&](std::size_t i) -> std::string_view {
+        return i < configs.size() ? std::string_view(configs[i].name) : std::string_view("-");
+    };
     std::println("{:>6}  {:<18}  {:<24}  {:>16}  {:>16}  {:>9}  {:>9}  {:>8}  {:>8}", "worker",
                  "seat", "status", "primal bound", "dual bound", "time (s)", "published",
                  "imported", "rejected");
     for (std::size_t i = 0; i < race.workers.size(); ++i) {
         const mip_concurrent::WorkerResult& r = race.workers[i];
         std::println("{:>6}  {:<18}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}  {:>9}  {:>8}  {:>8}",
-                     i, configs[i].name, mip_concurrent::to_string(r.status), r.primal_bound,
-                     r.dual_bound, r.run_time_s, r.exchange.published, r.exchange.imported,
+                     i, seat(i), mip_concurrent::to_string(r.status), r.primal_bound, r.dual_bound,
+                     r.run_time_s, r.exchange.published, r.exchange.imported,
                      r.exchange.import_rejected);
         if (r.status == mip_concurrent::WorkerStatus::kError) {
             std::println(stderr, "worker {}: {}", i, r.detail);
@@ -70,9 +75,10 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
                  mip_concurrent::to_string(race.reason));
     std::println("objective   {:.10g}", race.objective);
     std::println("dual bound  {:.10g}", race.dual_bound);
-    std::println("gap         {:.4g}%", 100.0 * race.gap);
+    // A gap below 1e-9 is rounding, printed as none.
+    std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
     if (race.winner) {
-        std::println("winner      worker {} ({})", *race.winner, configs[*race.winner].name);
+        std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
     } else {
         std::println("winner      none");
     }
