@@ -138,6 +138,19 @@ TEST_CASE("the board keeps only finite, consistent dual bounds, and only raises 
     }
 }
 
+TEST_CASE("a dual bound taken before any solution cannot stop past one", "[board]") {
+    // 5 was consistent with nothing; the first solution, 3, shows it is not a
+    // bound.  Without the check the gap would read 3 - 5 < 0: "met".
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 1);
+    board.report_dual(5.0);
+    REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kNewBest);
+    board.check_gap();
+    CHECK_FALSE(stop.stop_requested());
+}
+
 TEST_CASE("a board without a pool never stops on the gap", "[board]") {
     std::stop_source stop;
     RaceBoard board(nullptr, Sense::kMinimize, stop, GapLimits{.relative = 1.0}, 1);

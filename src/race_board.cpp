@@ -121,8 +121,12 @@ double RaceBoard::best_dual() const {
 }
 
 void RaceBoard::check_gap() {
+    // A dual bound taken before the pool had a solution was checked against
+    // nothing; one past the pool's best is not a proof of anything, so it
+    // stops nothing either.
     const double dual_key = -dual_key_.load(std::memory_order_acquire);
-    if (within_gap(pool_key(), dual_key, gaps_)) {
+    const double primal_key = pool_key();
+    if (consistent(dual_key, primal_key, gaps_) && within_gap(primal_key, dual_key, gaps_)) {
         stop(StopReason::kGapLimit);
     }
 }
