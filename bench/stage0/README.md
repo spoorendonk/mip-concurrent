@@ -22,6 +22,14 @@ The reference every later stage is compared against (issues #3 and #4): two arms
 # Check the inputs and print the exact harness commands; stages and solves nothing.
 bench/stage0.py run --dry-run --jobs 8
 
+# #4, first step: a short pipeline check on an idle machine, into a scratch tree.
+# It shows that both arms run, the logs parse and the report has both rows; its
+# numbers are not a baseline.  Delete the tree afterwards.
+printf 'neos17\nmik-250-20-75-4\nbinkar10_1\n' > /tmp/stage0-check.txt
+bench/stage0.py run --output bench/results/stage0-check --instances /tmp/stage0-check.txt \
+    --time-limit 60 --jobs 3
+bench/stage0.py report --output bench/results/stage0-check
+
 # The baseline (#4): 233 instances, 600 s, seed 0, both arms.
 bench/stage0.py run --jobs 8
 bench/stage0.py run --jobs 8 --wall-time-budget 28800   # or in 8-hour windows; rerun to resume
@@ -36,12 +44,13 @@ Defaults: `--output bench/results/stage0`, `--time-limit 600` (for an existing t
 ## What `run` does
 
 0. **Checks** both binaries, the MIPLIB directory and the instance list, using the harness's own `check_binary`, `resolve_data_dir` and `find_instance_file`, before anything is staged. `--dry-run` stops here and prints one harness command per pending instance.
-1. **Stages** the patched binary and the harness at the pinned commit (`git archive` of its `bench/` and `cmake/FetchHiGHS.cmake`) into `<output>/_harness/`. It also writes `manifest.json` with the mip-concurrent and mip-heuristics commits, SHA-256 of both binaries, the time limit, `threads=1` and the machine. All runs use the staged copies. `pre-push` runs `rm -rf build`, and without the staged copies a push during a campaign would delete the binary and scripts under the running jobs.
-2. **Refuses to resume** into a tree measured differently: another mip-heuristics pin, another vanilla binary, or another time limit. Start a new `--output` for those.
-3. **Runs** each pending instance as one `run_benchmark.py` process with `--configs all vanilla --threads 1 --skip-existing --interleave`, `--jobs` processes at a time. An instance is pending while any (arm, seed) lacks a non-empty log, which is the harness's own resume rule. Each process's output goes to `<output>/_harness/runner/<instance>.out`. A failed solve leaves the harness's `<instance>.log.err`, and the next run retries it.
-4. **Holds an exclusive `flock`** on `$BENCH_LOCK` (default `/tmp/bench.lock`) for the whole run, so two timed runs never overlap. Point `BENCH_LOCK` at the lock file other benchmark sessions on the machine use. `--lock ''` turns the lock off.
+1. **Stages** the patched binary and the harness at the pinned commit (`git archive` of its `bench/` and `cmake/FetchHiGHS.cmake`) into `<output>/_harness/`. All runs use the staged copies. `pre-push` runs `rm -rf build`, and without the staged copies a push during a campaign would delete the binary and scripts under the running jobs.
+2. **Keeps a manifest**, `<output>/_harness/manifest.json`. Written once: the mip-heuristics pin, SHA-256 of both binaries, the vanilla path, the time limit, `threads=1`, the machine, and the mip-concurrent commit and whether its tracked files were dirty. Appended by every `run` (not a dry run) under `invocations`: the start time, `--jobs`, seeds, the instance list's path and SHA-256, the MIPLIB directory, and the mip-concurrent commit and dirty flag at that moment.
+3. **Refuses to resume** into a tree measured differently. What decides a run's numbers must match: the mip-heuristics pin, the staged patched binary and the vanilla binary byte for byte, and the time limit. Start a new `--output` for any of those. What only selects or schedules work may change and is recorded per invocation: seeds (adding seeds is how a campaign grows), the instance list, the MIPLIB directory, `--jobs` and the checkout state. Keep `--jobs` constant within a campaign anyway, since it changes the load every run sees.
+4. **Runs** each pending instance as one `run_benchmark.py` process with `--configs all vanilla --threads 1 --skip-existing --interleave`, `--jobs` processes at a time. An instance is pending while any (arm, seed) lacks a non-empty log, which is the harness's own resume rule. Each process's output goes to `<output>/_harness/runner/<instance>.out`. A failed solve leaves the harness's `<instance>.log.err`, and the next run retries it.
+5. **Holds an exclusive `flock`** on `$BENCH_LOCK` (default `/tmp/bench.lock`) for the whole run, so two timed runs never overlap. Every harness process inherits the locked descriptor, and a flock is released only when the last holder of the open file exits. A driver killed even with SIGKILL therefore leaves the lock held by its running harness processes, and a rerun waits for them instead of starting a second process on their instances. To coordinate with other benchmark suites on a machine, set `BENCH_LOCK` to the lock file they use, in every suite. `--lock ''` turns the lock off, and with it that protection.
 
-`--wall-time-budget SECONDS` stops *launching* instances once the budget has passed. Instances already running finish both arms, so a window can overrun by up to 2 × seeds × the time limit (20 minutes at one seed). Size the budget as the window minus that. Ctrl-C loses only the runs in flight, and the next run repeats them.
+`--wall-time-budget SECONDS` stops *launching* instances once the budget has passed. Instances already running finish both arms. Normally that is 2 × seeds × the time limit (20 min at one seed and 600 s), but the harness kills a solve only at 1.5 × the limit + 120 s, so the worst case is 2 × seeds × 1020 s (34 min at one seed). Size the budget as the window minus that. Ctrl-C loses only the runs in flight, and the next run repeats them.
 
 ### Parallelism
 
@@ -51,7 +60,7 @@ Each job is one solver thread. The primal integral is measured in wall-clock tim
 
 ## Campaign time
 
-An upper bound for one seed is 233 × 600 s × 2 arms = 77.7 h of solver time. Many instances finish early. In mip-heuristics' own 600 s run of the same two arms (16-thread default, same HiGHS tag), vanilla used 25.5 h and patched 25.6 h, 51.1 h together. 132 vanilla and 135 patched runs hit the limit, 22 h of each arm's total, so the estimate depends little on how fast the other runs are. The branch-and-bound in both arms already ran one worker there (`max_workers = 1` in the logs); in the patched arm, `threads=1` also reduces each heuristic to one worker. With dynamic scheduling the wall time is about solver time / jobs, plus one instance pair of tail (at most 20 min):
+An upper bound for one seed is 233 × 600 s × 2 arms = 77.7 h of solver time. Many instances finish early. In mip-heuristics' own 600 s run of the same two arms (16-thread default, same HiGHS tag), vanilla used 25.5 h and patched 25.6 h, 51.1 h together. 132 vanilla and 135 patched runs hit the limit, 22 h of each arm's total, so the estimate depends little on how fast the other runs are. The branch-and-bound in both arms already ran one worker there (`max_workers = 1` in the logs); in the patched arm, `threads=1` also reduces each heuristic to one worker. With dynamic scheduling the wall time is about solver time / jobs, plus one instance pair of tail (normally at most 20 min, 34 min if a solve overruns its limit):
 
 | jobs | one seed | three seeds |
 |---|---|---|
@@ -68,22 +77,43 @@ These are estimates from another configuration's times, not measurements. The fi
 
 | column | definition |
 |---|---|
-| PI SGM | primal integral, the benchmark's own formula as `parse_highs_log.py` implements it: penalty 2 before the first incumbent, 1 on a sign flip, else \|z − z*\| / max(\|z\|, \|z*\|, 1) rounded to 6 decimals; integrated over [0, T] and divided by T; shifted geometric mean, shift 0.001. z* is the benchmark's `mipfeas_optimal_objective.csv` |
-| feasible | an incumbent by the limit |
-| opt. found | reference objective reached: benchmark penalty 0 at the limit |
-| opt. proven | HiGHS status `Optimal` within the limit |
-| time SGM | solve time capped at the limit (the CSV's `solve_time`), shifted geometric mean, shift 1 s |
-| wins | strictly better final objective than the other arm (the harness's `count_wins`) |
+| PI SGM | primal integral, shifted geometric mean, shift 0.001 (see the formula below). z* is the benchmark's `mipfeas_optimal_objective.csv` |
+| feasible | an incumbent by the limit, with the harness's 1 s grace for the node running when the clock ran out |
+| opt. found | the reference objective was reached: the benchmark penalty of the last incumbent by the limit is 0 after rounding to 6 decimals |
+| opt. proven | HiGHS closed its own gap: status `Optimal` within the limit |
+| time SGM | solve time, shifted geometric mean, shift 1 s. Capped at the limit. A run that did not finish cleanly (time limit reached, killed by the harness, no Solving report) counts at the limit: the parser leaves a killed run's solve time at 0 |
+| wins | strictly better final objective than the other arm (the harness's `count_wins`; see the caveat below) |
 
 With several seeds, each instance is represented by the harness's seed-median run. The machine-readable table is one row per (arm, seed, instance) in `<output>/stage0_runs.csv`. `--instances FILE` restricts both tables. The extra columns are computed by functions imported from the staged harness (its parser, reference objectives, seed aggregation, win count), so they follow the harness's parsing.
 
+### The primal-integral formula
+
+Stage 0 scores with the benchmark script's formula, as `parse_highs_log.py` implements it (`create_primalintegral.py` in the MIPFEAS results archive), because the published MIPFEAS numbers come from that script. Per incumbent z against the reference z* (every instance is a minimisation):
+
+- p = 2 before the first incumbent;
+- p = 1 when z and z* have opposite signs;
+- otherwise p = max(0, round((z − z*) / max(\|z\|, \|z*\|, 1), 6)).
+
+P(T) integrates p over [0, T] and divides by T, so it lies in [0, 2]. The paper (§4) and #3 write the ratio as \|z − z*\| / max(\|z\|, \|z*\|), with p = 0 when both are below 1e-6. The script differs in three ways: the extra 1 in the denominator, the rounding to 6 decimals, and the floor at 0 for an incumbent better than z*. The first matters only when \|z*\| < 1, which holds for 16 of the 233 MIPFEAS instances (8 with z* = 0). On mip-heuristics' 16-worker tree the two formulas give different integrals on 8 instances, all among those 16 (for example `mad`, `s100`, `neos-5195221-niemur`), and move the SGMs from 0.0484 / 0.0637 (script) to 0.0500 / 0.0654 (paper). The `Scoring` test has cases that tell the formulas apart.
+
+### "opt. found" and "opt. proven"
+
+These follow the paper's §4 wording. "opt. found" counts runs whose reference objective was reached: zero rounded penalty against z*. "opt. proven" counts runs on which the solver closed its own primal–dual gap, which for HiGHS means stopping within `mip_rel_gap` (default 1e-4). A run can therefore be proven but not found: HiGHS stops once its incumbent is within 1e-4 of its own bound, and that incumbent can still sit above z* by more than the 6-decimal rounding. On `tr12-30`, both arms stop with 130599 against z* = 130596, a relative gap of 2.3e-5. In mip-heuristics' 16-worker tree that happens on 9 patched and 8 vanilla runs. The reverse, found but not proven, is the ordinary case of reaching z* before the limit without closing the gap.
+
+### Caveat: killed runs and wins
+
+The harness's `count_wins` compares the final primal bound from HiGHS's Solving report. A run the harness killed has no report, so its bound is infinite, and the win or tie its last incumbent deserves goes to the other arm. In mip-heuristics' 16-worker tree this affects `neos-5114902-kasavu`: both arms were killed, the patched arm's last incumbent was 753 against vanilla's 2172, and no win is counted, so the patched arm's 49 wins would be 50. The Stage 0 table uses the harness's count, so it matches the harness's own tables. An issue for mip-heuristics is proposed.
+
 ## Tests
 
-`bench/test_stage0.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stage0_*` (label `bench`, about 2 s), so the push gate covers it:
+`bench/test_stage0.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stage0_*` (label `bench`, a few seconds), so the push gate covers it. Where a test needs a solve it uses a fake vanilla binary (a shell script that prints the banner) and at most the patched binary on a bundled model. The lock tests are event-driven: the fake solve blocks until the test releases it, so no step depends on timing.
 
 - `DryRun`: both arms get the right binaries, `threads=1`, and the configured time limit, seeds, instance list, output tree, MIPLIB directory and job count; finished instances are not rerun; a dry run creates nothing.
 - `Failures`: a missing build, a missing or wrongly pinned mip-heuristics source, a missing patched binary, a missing vanilla binary, a patched or wrong-version vanilla binary, a missing MIPLIB directory, and an instance not in it each stop with a clear message.
-- `Scoring`: a hand-made results tree of fake HiGHS logs, with a no-solution case and an opposite-sign case, scored by `report`. Per-run integrals, the harness's headline SGMs and the Stage 0 table match values worked out by hand from the MIPFEAS formula.
+- `Resume`: a zero budget launches nothing; a resume with another time limit, another vanilla binary or a modified staged patched binary is refused; every invocation is recorded in the manifest.
+- `RunFailure`: a run whose harness exits 0 but leaves no log (a `.log.err` instead) is reported as FAILED, and the driver exits 1.
+- `Lock`: a run waits while another holds the lock; after the driver is killed with SIGKILL, its orphaned harness keeps the lock and a rerun waits for it rather than starting the same instance again.
+- `Scoring`: a hand-made results tree of fake HiGHS logs scored by `report`. It includes a no-solution case, an opposite-sign case, a killed run, a proof after the limit, incumbents inside and outside the feasibility grace, and four cases where the script's formula and the paper's differ (\|z\| and \|z*\| below 1, z* = 0, a near-zero incumbent against z* = 0, an incumbent better than z*). Per-run integrals, feasibility, opt. found, opt. proven and scored times, the harness's headline SGMs, and the Stage 0 table match values worked out by hand.
 - `EndToEnd`: both arms on two of HiGHS's bundled models (`flugpl`, `egout`) at a 5 s limit into a temporary tree, then `report`. It is reported as skipped where no unpatched HiGHS 1.15.1 is at `$VANILLA_HIGHS` or `/usr/local/bin/highs`.
 
 No test solves a MIPLIB instance.
@@ -92,7 +122,7 @@ No test solves a MIPLIB instance.
 
 #3 asks that the harness reproduce a known vanilla-HiGHS primal integral. No benchmark is run for this. Two checks replace it:
 
-- The `Scoring` test runs `report` on a hand-made results tree. The per-run integrals, the harness's headline SGMs and the Stage 0 table match values worked out by hand from the MIPFEAS formula, including a no-solution case and an opposite-sign case.
+- The `Scoring` test runs `report` on a hand-made results tree. The per-run integrals, the harness's headline SGMs and the Stage 0 table match values worked out by hand from the benchmark script's formula, including no-solution, opposite-sign and killed runs.
 - `report` on mip-heuristics' own results tree (next section) reproduces that project's published headline exactly.
 
 Together they show that `stage0.py` runs the harness's scoring unchanged, and that the scoring gives the published numbers from real logs.
@@ -109,7 +139,7 @@ A tree that `run` did not create has no manifest, so its time limit defaults to 
 
 | arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] | wins |
 |---|---|---|---|---|---|---|
-| all | 0.0484 | 214 | 114 | 98 | 188.1 | 49 |
-| vanilla | 0.0637 | 211 | 114 | 101 | 198.9 | 36 |
+| all | 0.0484 | 214 | 114 | 98 | 204.3 | 49 |
+| vanilla | 0.0637 | 211 | 114 | 101 | 204.5 | 36 |
 
-These match that README's full-set row (PI 0.0484 and 0.0637, feasible 214 and 211, wins 49 and 36).
+PI, feasible and wins match that README's full-set row (PI 0.0484 and 0.0637, feasible 214 and 211, wins 49 and 36). Its README reports no opt. found, opt. proven or time columns. Four runs in the tree were killed by the harness (three patched, one vanilla) and count at 600 s in the time SGM.
