@@ -58,6 +58,16 @@ if(MIP_CONCURRENT_CCACHE)
     endif()
 endif()
 
+# ThreadSanitizer build, for the race's concurrency tests.  Set before any
+# dependency is fetched, so HiGHS, mip-heuristics and Catch2 are instrumented
+# too: an uninstrumented library hides the accesses TSan needs to see.  Use a
+# build directory of its own (CLAUDE.md, Build & Test).
+option(MIP_CONCURRENT_TSAN "Build every target with ThreadSanitizer" OFF)
+if(MIP_CONCURRENT_TSAN)
+    add_compile_options(-fsanitize=thread -g)
+    add_link_options(-fsanitize=thread)
+endif()
+
 # --- mip-heuristics: HiGHS with the heuristics compiled in ---
 # Pinned to a full commit SHA, never a branch: a moving ref would change the
 # engine under every benchmark without a diff here.  Bump it by replacing the
@@ -191,6 +201,16 @@ target_link_libraries(mip_concurrent_tests PRIVATE
 # A name that is not a target is an error at generate time, not a `-l` flag
 # the linker rejects after the HiGHS compile.
 set_target_properties(mip_concurrent_tests PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+
+# TSan's runtime aborts ("unexpected memory mapping") under the address-space
+# randomisation of recent Linux kernels, so a TSan test binary runs with it
+# turned off: Catch2's test discovery and ctest both run it through this
+# emulator.
+if(MIP_CONCURRENT_TSAN)
+    find_program(SETARCH_EXE setarch REQUIRED)
+    set_target_properties(mip_concurrent_tests PROPERTIES
+        CROSSCOMPILING_EMULATOR "${SETARCH_EXE};${CMAKE_HOST_SYSTEM_PROCESSOR};-R")
+endif()
 
 # Two registrations partitioning the suite on the reserved `[serial]` tag (see
 # CLAUDE.md, Testing): timing-dependent cases run alone, everything else in

@@ -64,6 +64,7 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 - `ctest --progress` collapses the running list. Don't remove it.
 - **`[serial]` is a reserved tag** and the *last* resort for a timing-dependent test: `CMakeLists.txt` registers `[serial]` cases with `RUN_SERIAL TRUE` and everything else (`~[serial]`) in parallel; the two specs must partition the suite exactly. Prefer, in order: take the clock out of the fixture; assert the mechanism with a one-sided bound; only then tag it. **Never widen a constant** to stop a flake.
 - Concurrency code is tested for its mechanism (versions, visibility, ordering of publish/pull), not for wall-clock outcomes.
+- Concurrency tests carry `[race]` and must pass under ThreadSanitizer (Build & Test).
 
 ## Development Workflow
 
@@ -177,6 +178,16 @@ ctest --test-dir build --output-on-failure -j"$(nproc)"
 The first configure clones mip-heuristics, HiGHS (depth 1) and Catch2, and the first build compiles the whole HiGHS tree: about 85 s configure plus build on 32 threads (Ryzen 3950X, under other load) with no cache, about 15 s for a clean rebuild with a warm ccache, most of it the clones. Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CONCURRENT_CCACHE` (ON) routes every target, HiGHS's included, through it when it is on PATH. ccache hashes the absolute include paths, so it only hits for the same checkout path: a second worktree or clone starts cold unless ccache's `base_dir` is set to a directory above both.
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
+
+ThreadSanitizer: `MIP_CONCURRENT_TSAN=ON` instruments every target, HiGHS included, so it needs a build directory of its own. Run the `[race]` tests there after any change to shared state; the push gate does not.
+
+```bash
+cmake -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMIP_CONCURRENT_TSAN=ON
+cmake --build build-tsan -j"$(nproc)" --target mip_concurrent_tests
+setarch "$(uname -m)" -R build-tsan/mip_concurrent_tests "[race]"
+```
+
+`setarch -R` turns off address-space randomisation, without which TSan's runtime aborts with "unexpected memory mapping" on recent kernels; the TSan build's test discovery runs the binary the same way.
 
 ## Benchmarks
 
