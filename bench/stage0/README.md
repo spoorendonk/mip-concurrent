@@ -1,6 +1,6 @@
-# Stage 0: vanilla and patched HiGHS baselines
+# Stage 0: vanilla and patched HiGHS through the MIPFEAS harness
 
-The reference every later stage is compared against (issues #3 and #4): two arms, single-thread, 600 s, on the MIPFEAS set (the MIPLIB 2017 benchmark set minus the known-infeasible instances, 233 instances).
+The Stage 0 measurement pipeline (issues #3 and #4): two arms, single-thread, scored the way the MIPFEAS benchmark scores them. #4's current scope is the [functionality check](#functionality-check), which shows on eight quick instances that the pipeline runs and scores correctly. The full baseline, the 233 instances of the MIPFEAS set (the MIPLIB 2017 benchmark set minus the known-infeasible instances) at 600 s that later stages would be compared against, is deferred to a later evaluation.
 
 | arm | binary | options |
 |---|---|---|
@@ -25,11 +25,12 @@ bench/stage0.py run --dry-run --jobs 8
 # #4: the functionality check (below), into a scratch tree; delete it afterwards.
 # On Simon's workstation, share the lock the other benchmark suites there use:
 export BENCH_LOCK=/tmp/lsndp-bench.lock
-bench/stage0.py run --output /tmp/stage0-func --instances bench/stage0/instances_functional.txt \
-    --time-limit 60 --jobs 8
-bench/stage0.py report --output /tmp/stage0-func
+bench/stage0.py run --output bench/results/stage0-func \
+    --instances bench/stage0/instances_functional.txt --time-limit 60 --jobs 8
+bench/stage0.py report --output bench/results/stage0-func
 
-# The baseline (#4): 233 instances, 600 s, seed 0, both arms.
+# Deferred to the later evaluation, not part of #4 now: the full baseline,
+# 233 instances, 600 s, seed 0, both arms.
 bench/stage0.py run --jobs 8
 bench/stage0.py run --jobs 8 --wall-time-budget 28800   # or in 8-hour windows; rerun to resume
 bench/stage0.py report                                  # the table, plus bench/results/stage0/stage0_runs.csv
@@ -58,6 +59,8 @@ The harness runs its solves one after another. `stage0.py` gets parallelism by r
 Each job is one solver thread. The primal integral is measured in wall-clock time, so load from other jobs slows every run: jobs share L3 cache and memory bandwidth, and SMT siblings share a core. Keep `--jobs` at or below half the physical cores on an otherwise idle machine. The default, a quarter of the hardware threads, is 8 on a 16-core SMT-2 machine. Both arms run under the same load, so the paired comparison holds up better than the absolute numbers. Absolute scores from different machines or job counts are not comparable. This slowdown has not been measured.
 
 ## Campaign time
+
+For the deferred full evaluation; the functionality check takes a few minutes.
 
 An upper bound for one seed is 233 × 600 s × 2 arms = 77.7 h of solver time. Many instances finish early. In mip-heuristics' own 600 s run of the same two arms (16-thread default, same HiGHS tag), vanilla used 25.5 h and patched 25.6 h, 51.1 h together. 132 vanilla and 135 patched runs hit the limit, 22 h of each arm's total, so the estimate depends little on how fast the other runs are. The branch-and-bound in both arms already ran one worker there (`max_workers = 1` in the logs); in the patched arm, `threads=1` also reduces each heuristic to one worker. With dynamic scheduling the wall time is about solver time / jobs, plus one instance pair of tail (normally at most 20 min, 34 min if a solve overruns its limit):
 
@@ -119,14 +122,14 @@ No test solves a MIPLIB instance.
 
 ## Functionality check
 
-`instances_functional.txt` lists 8 MIPFEAS instances that both arms solved to proven optimality, at the reference objective, within seconds in mip-heuristics' 600 s run. Functionality check: these solve to proven optimality within seconds; results must match the reference objectives. Not a benchmark: machine load does not matter, and its times and integrals are not a baseline. It passes when:
+`instances_functional.txt` lists 8 MIPFEAS instances that both arms solved to proven optimality within seconds in mip-heuristics' 600 s run; results must match the reference objectives. Not a benchmark: machine load does not matter, and its times and integrals are not a baseline. It passes when:
 
 - every run completes, with no `.log.err`;
 - every `.opts` and log has `threads = 1`, and the patch marker appears in every patched log and no vanilla log;
 - every run is feasible, opt. found and opt. proven, with its primal bound at the reference objective (check `stage0_runs.csv`);
 - `report` parses all 16 runs, prints both rows, and writes the CSV;
 - the manifest has the fields listed under "What `run` does";
-- a second `run` launches nothing and touches no file in the tree, and `run --dry-run` reports `pending 0/8`.
+- a second `run` launches nothing and changes no file except `_harness/manifest.json`, which gains one invocation; `run --dry-run` reports `pending 0/8`.
 
 One instance, `ex9`, is solved by presolve, so its log has no branch-and-bound "Thread count" line; `Set option threads to 1` is still there.
 

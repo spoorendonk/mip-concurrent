@@ -24,4 +24,4 @@ To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` 
 
 ## Benchmarks
 
-`bench/stage0.py` runs and scores the Stage 0 baselines, vanilla and patched HiGHS single-threaded on the MIPFEAS set. It uses mip-heuristics' benchmark harness from the pinned dependency and needs Python 3.10.12 or later with nothing installed beyond the standard library. See [`bench/stage0/README.md`](bench/stage0/README.md) for the commands.
+`bench/stage0.py` runs and scores Stage 0's two arms, vanilla and patched HiGHS single-threaded, the way the MIPFEAS benchmark scores them. Its current use is a functionality check on eight quick MIPFEAS instances; the full 233-instance baseline is deferred to a later evaluation. It uses mip-heuristics' benchmark harness from the pinned dependency and needs Python 3.10.12 or later with nothing installed beyond the standard library. See [`bench/stage0/README.md`](bench/stage0/README.md) for the commands.

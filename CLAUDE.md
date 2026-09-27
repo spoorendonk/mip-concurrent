@@ -180,7 +180,7 @@ Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --o
 
 ## Benchmarks
 
-- `bench/stage0.py` runs and scores the Stage 0 baselines with mip-heuristics' harness from the pinned dependency (`build/_deps/mip_heuristics-src/bench`). It never copies the harness into this repository; `bench/stage0/README.md` has the commands, the parallelism and the campaign time.
+- `bench/stage0.py` runs and scores Stage 0's vanilla and patched arms with mip-heuristics' harness from the pinned dependency (`build/_deps/mip_heuristics-src/bench`). It never copies the harness into this repository; `bench/stage0/README.md` has the commands, the functionality check that is #4's current scope, the parallelism, and the time a deferred full evaluation would take.
 - The harness and `bench/stage0.py` need Python 3.10.12 or later and the standard library only. The venv holds only the lint tools; `pyproject.toml` stays tool config.
 - `bench/test_stage0.py` runs in ctest (label `bench`, `ctest --test-dir build -L bench`). Keep it to seconds: dry runs, refusals, hand-made logs, and at most HiGHS's bundled models at a few seconds' limit. Never solve a MIPLIB instance in a test.
 - Results trees go under the gitignored `bench/results/`. Committed baselines are tables, not trees.
