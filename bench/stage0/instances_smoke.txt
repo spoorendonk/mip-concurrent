@@ -1,0 +1,10 @@
+# Six MIPFEAS instances for an end-to-end check of bench/stage0.py at 60 s.
+# Picked from mip-heuristics' 600 s vanilla run: each solves in 5-40 s, all but
+# piperout-08 find several incumbents, and piperout-08 finds its first at ~23 s,
+# so the no-incumbent penalty is exercised.
+neos17
+neos-911970
+mik-250-20-75-4
+binkar10_1
+n5-3
+piperout-08

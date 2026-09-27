@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Stage 0: vanilla vs patched HiGHS, single-thread, on the MIPFEAS set.
+
+A thin driver over mip-heuristics' benchmark harness, taken from the pinned
+dependency (never copied into this repository):
+
+    bench/stage0.py run      run both arms into a results tree (resumable)
+    bench/stage0.py report   score a results tree
+
+`run` stages the patched binary and the harness at the pinned commit into
+`<output>/_harness/` before the first solve.  `pre-push` runs `rm -rf build`,
+and a campaign that ran the binary and the scripts out of `build/` would lose
+both mid-run; the staged copy also pins which binary a tree was measured with,
+and a resume refuses a build at another pin or another vanilla binary.
+
+The harness runs its jobs serially.  Parallelism is one harness process per
+instance, `--jobs` at a time, into one results tree: every run writes only
+`<config>/seed<N>/<instance>.{log,opts}`, so processes on different instances
+never touch the same file.  Both arms of an instance run back to back in the
+same process, so a wall-time budget never leaves an instance half-paired.
+See bench/stage0/README.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import contextlib
+import csv
+import fcntl
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_OUTPUT = os.path.join(REPO, "bench", "results", "stage0")
+DEFAULT_VANILLA = "/usr/local/bin/highs"
+DEFAULT_LOCK = "/tmp/bench.lock"
+# Harness config names: `vanilla` is the unpatched binary, `all` sets no
+# option on the patched one and so runs its shipped defaults.
+CONFIGS = ("all", "vanilla")
+# What `run` stages from the pinned mip-heuristics tree: the harness, and the
+# HiGHS tag file `run_benchmark.py` checks the vanilla binary's version against.
+HARNESS_PATHS = ("bench", "cmake/FetchHiGHS.cmake")
+PIN_RE = re.compile(
+    r"FetchContent_Declare\(\s*mip_heuristics\b[^)]*?GIT_TAG\s+([0-9a-f]{40})\b"
+)
+
+
+def die(msg: str) -> None:
+    sys.exit(f"stage0: {msg}")
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def pinned_sha() -> str:
+    with open(os.path.join(REPO, "CMakeLists.txt")) as f:
+        m = PIN_RE.search(f.read())
+    if not m:
+        die("no 40-character GIT_TAG for mip_heuristics in CMakeLists.txt")
+    return m.group(1)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def build_inputs(build_dir: str, pin: str) -> tuple[str, str]:
+    """The fetched mip-heuristics tree and the patched binary of a configured build."""
+    src = os.path.join(build_dir, "_deps", "mip_heuristics-src")
+    binary = os.path.join(build_dir, "bin", "highs")
+    if not os.path.isdir(src):
+        die(f"no fetched mip-heuristics at {src}; configure first: cmake -B build ...")
+    if not os.access(binary, os.X_OK):
+        die(f"no patched binary at {binary}; build first: cmake --build build")
+    head = git("-C", src, "rev-parse", "HEAD")
+    if head != pin:
+        die(
+            f"{src} is at {head}, CMakeLists.txt pins {pin}; "
+            "reconfigure and rebuild so the build matches the pin"
+        )
+    return src, binary
+
+
+def machine() -> dict[str, object]:
+    model = ""
+    with contextlib.suppress(OSError), open("/proc/cpuinfo") as f:
+        model = next(
+            (ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), ""
+        )
+    return {"host": platform.node(), "cpu": model, "hw_threads": os.cpu_count()}
+
+
+def read_manifest(output: str) -> dict | None:
+    path = os.path.join(output, "_harness", "manifest.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def stage(args: argparse.Namespace, harness: str) -> dict:
+    """Create `<output>/_harness/` on first use; on resume, check it still applies."""
+    vanilla = os.path.abspath(args.vanilla)
+    if not os.access(vanilla, os.X_OK):
+        die(f"no vanilla binary at {vanilla} (set VANILLA_HIGHS)")
+    pin = pinned_sha()
+    manifest = read_manifest(os.path.dirname(harness))
+    if manifest is not None:
+        mismatches = [
+            f"{key}: tree has {manifest[key]!r}, this run has {value!r}"
+            for key, value in (
+                ("mip_heuristics", pin),
+                ("vanilla_sha256", sha256(vanilla)),
+                ("time_limit", args.time_limit),
+                ("threads", 1),
+            )
+            if manifest[key] != value
+        ]
+        if mismatches:
+            die(
+                "refusing to resume into a tree measured differently:\n  "
+                + "\n  ".join(mismatches)
+            )
+        return manifest
+    # The manifest is written last, so a staging that failed halfway is redone.
+    src, binary = build_inputs(args.build_dir, pin)
+    os.makedirs(harness, exist_ok=True)
+    shutil.copy2(binary, os.path.join(harness, "highs"))
+    archive = subprocess.run(
+        ["git", "-C", src, "archive", "--format=tar", pin, *HARNESS_PATHS],
+        check=True,
+        capture_output=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(os.path.join(harness, "mip-heuristics"), filter="data")
+    manifest = {
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "mip_concurrent": git("-C", REPO, "rev-parse", "HEAD"),
+        "mip_heuristics": pin,
+        "patched_sha256": sha256(binary),
+        "vanilla": vanilla,
+        "vanilla_sha256": sha256(vanilla),
+        "configs": list(CONFIGS),
+        "time_limit": args.time_limit,
+        "threads": 1,
+        "machine": machine(),
+    }
+    with open(os.path.join(harness, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    return manifest
+
+
+def load_instances(path: str) -> list[str]:
+    """The harness's list format: one name per line, `#` starts a comment."""
+    with open(path) as f:
+        return [n for n in (ln.split("#", 1)[0].strip() for ln in f) if n]
+
+
+def pending(output: str, name: str, seeds: list[int]) -> bool:
+    """Whether any (arm, seed) of `name` lacks a non-empty log: the harness's resume rule."""
+    logs = (
+        os.path.join(output, c, f"seed{s}", f"{name}.log")
+        for c in CONFIGS
+        for s in seeds
+    )
+    return not all(os.path.exists(p) and os.path.getsize(p) > 0 for p in logs)
+
+
+@contextlib.contextmanager
+def bench_lock(path: str | None):
+    """Hold an exclusive flock for the whole run, so timed runs do not overlap."""
+    if not path:
+        yield
+        return
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                f"stage0: waiting for {path} (another timed run holds it)", flush=True
+            )
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def resolve_time_limit(args: argparse.Namespace, output: str) -> None:
+    """An explicit --time-limit, else the tree's own, else the benchmark's 600 s."""
+    if args.time_limit is None:
+        manifest = read_manifest(output)
+        args.time_limit = manifest["time_limit"] if manifest else 600.0
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    output = os.path.abspath(args.output)
+    resolve_time_limit(args, output)
+    harness = os.path.join(output, "_harness")
+    manifest = stage(args, harness)
+    bench = os.path.join(harness, "mip-heuristics", "bench")
+    instances = load_instances(
+        args.instances or os.path.join(bench, "instances_mipfeas.txt")
+    )
+    todo = [n for n in instances if pending(output, n, args.seeds)]
+    print(
+        f"stage0: {len(todo)}/{len(instances)} instances pending, seeds {args.seeds}, "
+        f"{args.time_limit:g} s, {args.jobs} jobs -> {output}\n"
+        f"        mip-heuristics {manifest['mip_heuristics'][:12]}, vanilla {manifest['vanilla']}",
+        flush=True,
+    )
+    runner_dir = os.path.join(harness, "runner")
+    os.makedirs(runner_dir, exist_ok=True)
+    common = [
+        sys.executable,
+        os.path.join(bench, "run_benchmark.py"),
+        "--binary",
+        os.path.join(harness, "highs"),
+        "--vanilla-binary",
+        manifest["vanilla"],
+        "--time-limit",
+        f"{args.time_limit:g}",
+        "--output",
+        output,
+        "--configs",
+        *CONFIGS,
+        "--seeds",
+        *map(str, args.seeds),
+        "--threads",
+        "1",
+        "--skip-existing",
+        "--interleave",
+    ]
+    deadline = (
+        None if args.wall_time_budget is None else time.time() + args.wall_time_budget
+    )
+    progress = {"done": 0, "failed": 0}
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def one(name: str) -> None:
+        # The budget stops launching, as the harness's own does; an instance
+        # already launched runs both arms to the end.
+        if stop.is_set() or (deadline is not None and time.time() >= deadline):
+            return
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", dir=runner_dir) as lst:
+            lst.write(name + "\n")
+            lst.flush()
+            with open(os.path.join(runner_dir, f"{name}.out"), "w") as out:
+                rc = subprocess.run(
+                    [*common, "--instances", lst.name],
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    check=False,
+                ).returncode
+        with lock:
+            progress["done"] += 1
+            ok = rc == 0 and not pending(output, name, args.seeds)
+            progress["failed"] += not ok
+            print(
+                f"[{progress['done']}/{len(todo)}] {name}: {'ok' if ok else 'FAILED'}"
+                + ("" if ok else f" (see {runner_dir}/{name}.out and any .log.err)"),
+                flush=True,
+            )
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        try:
+            list(pool.map(one, todo))
+        except KeyboardInterrupt:
+            # The running solves got the SIGINT too; launch nothing more.
+            stop.set()
+            raise
+    left = sum(pending(output, n, args.seeds) for n in instances)
+    print(
+        f"stage0: {left}/{len(instances)} instances pending"
+        + ("; rerun the same command to resume" if left else "")
+    )
+    if progress["failed"]:
+        sys.exit(1)
+
+
+def harness_bench(output: str, build_dir: str) -> str:
+    staged = os.path.join(output, "_harness", "mip-heuristics", "bench")
+    if os.path.isdir(staged):
+        return staged
+    return os.path.join(build_inputs(build_dir, pinned_sha())[0], "bench")
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    """The harness's own summary, then the Stage 0 table and a per-run CSV."""
+    output = os.path.abspath(args.output)
+    resolve_time_limit(args, output)
+    bench = harness_bench(output, args.build_dir)
+    selection = ["--instances", args.instances] if args.instances else []
+    subprocess.run(
+        [
+            sys.executable,
+            os.path.join(bench, "analyze_results.py"),
+            output,
+            "--configs",
+            *CONFIGS,
+            "--time-limit",
+            f"{args.time_limit:g}",
+            "--summary",
+            *selection,
+        ],
+        check=True,
+    )
+    sys.path.insert(0, bench)
+    # The pinned harness, found at run time: its parser, reference objectives,
+    # seed aggregation and win count, so these columns cannot drift from its own.
+    import analyze_results as ar
+    from parse_highs_log import MIPFEAS_LIMIT_GRACE_S
+
+    tl = args.time_limit
+    configs = list(CONFIGS)
+    results = ar.load_results(output, configs)
+    if args.instances:
+        results, _ = ar.filter_results(
+            results, ar.read_instance_list(args.instances), None
+        )
+    instances = ar.get_common_instances(results, configs)
+    z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
+    agg = ar.aggregate_results(results, configs)
+    wins = ar.count_wins(agg, configs, instances)
+
+    def metrics(r: ar.SolveResult, ref: float | None) -> dict[str, object]:
+        # Counted at `tl`, so a tree run at a longer limit scores as if cut
+        # there.  "opt. found" is the paper's "reference objective reached":
+        # zero benchmark penalty at the limit, i.e. z* within the script's
+        # six-decimal rounding.  "opt. proven" is HiGHS closing its gap.
+        t1 = r.time_to_first_feasible
+        return {
+            "feasible": t1 is not None and t1 < tl + MIPFEAS_LIMIT_GRACE_S,
+            "t_first": t1,
+            "primal_bound": r.primal_bound,
+            "reference": ref,
+            "primal_integral": round(r.mipfeas_integral(tl, ref), 6),
+            "opt_found": r.mipfeas_gap_at(tl, ref) == 0.0,
+            "opt_proven": r.status == "Optimal" and r.solve_time <= tl,
+            "solve_time": min(r.solve_time, tl),
+            "status": r.status,
+            "killed": r.killed,
+        }
+
+    print(f"\n## Stage 0 ({len(instances)} instances, {tl:g} s, seed-median run)\n")
+    print(
+        "| arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] | wins |"
+    )
+    print("|---|---|---|---|---|---|---|")
+    for c in configs:
+        ms = [metrics(agg[c][i], z.get(i)) for i in instances]
+        pi = ar.shifted_geomean([m["primal_integral"] for m in ms], ar.MIPFEAS_SHIFT)
+        t = ar.shifted_geomean([m["solve_time"] for m in ms], 1.0)
+        counts = [
+            sum(bool(m[k]) for m in ms) for k in ("feasible", "opt_found", "opt_proven")
+        ]
+        print(
+            f"| {c} | {pi:.4f} | {' | '.join(map(str, counts))} | {t:.1f} | {wins[c]} |"
+        )
+    print(
+        "\nPI SGM shift 0.001, time SGM shift 1 s; wins: strictly better final objective."
+    )
+
+    # The machine-readable per-run table lands in the tree only when the tree
+    # is one `run` made; any other tree (e.g. mip-heuristics' own) needs --csv.
+    csv_path = args.csv
+    if csv_path is None and read_manifest(output) is not None:
+        csv_path = os.path.join(output, "stage0_runs.csv")
+    if csv_path is None:
+        print("per-run table: not written (not a stage0 tree; pass --csv PATH)")
+        return
+    with open(csv_path, "w", newline="") as f:
+        w = None
+        for c in configs:
+            for seed, runs in sorted(results.get(c, {}).items()):
+                for i in instances:
+                    if i not in runs:
+                        continue
+                    row = {"config": c, "seed": seed, "instance": i}
+                    row |= metrics(runs[i], z.get(i))
+                    if w is None:
+                        w = csv.DictWriter(f, fieldnames=list(row))
+                        w.writeheader()
+                    w.writerow(row)
+    print(f"per-run table: {csv_path}")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "report"):
+        s = sub.add_parser(name)
+        s.add_argument(
+            "--output",
+            default=DEFAULT_OUTPUT,
+            help="results tree (default: %(default)s)",
+        )
+        s.add_argument(
+            "--time-limit",
+            type=float,
+            help="seconds per solve (default: the tree's, else 600)",
+        )
+        s.add_argument(
+            "--instances",
+            help="instance list (default: the harness's instances_mipfeas.txt)",
+        )
+        s.add_argument(
+            "--build-dir",
+            default=os.path.join(REPO, "build"),
+            help="configured build (default: %(default)s)",
+        )
+    run, report = sub.choices["run"], sub.choices["report"]
+    run.add_argument("--seeds", type=int, nargs="+", default=[0], help="default: 0")
+    run.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 4) // 4),
+        help="instances in parallel, one thread each (default: a quarter of the hardware threads, %(default)s)",
+    )
+    run.add_argument(
+        "--wall-time-budget",
+        type=float,
+        metavar="SECONDS",
+        help="stop launching new instances after this",
+    )
+    run.add_argument(
+        "--lock",
+        default=os.environ.get("BENCH_LOCK", DEFAULT_LOCK),
+        help="flock held for the whole run; '' for none (default: $BENCH_LOCK or %(default)s)",
+    )
+    run.add_argument(
+        "--vanilla",
+        default=os.environ.get("VANILLA_HIGHS", DEFAULT_VANILLA),
+        help="unpatched HiGHS of the pinned tag (default: $VANILLA_HIGHS or %(default)s)",
+    )
+    report.add_argument(
+        "--csv",
+        help="per-run CSV (default: <output>/stage0_runs.csv for a stage0 tree)",
+    )
+    args = p.parse_args()
+    if args.cmd == "run":
+        # Taken before anything is read from the tree, so a run that waited
+        # sees what the previous holder finished.
+        with bench_lock(args.lock):
+            cmd_run(args)
+    else:
+        cmd_report(args)
+
+
+if __name__ == "__main__":
+    main()
