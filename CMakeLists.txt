@@ -101,8 +101,15 @@ if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
         "the tests read them from there.")
 endif()
 
-add_library(mip_concurrent INTERFACE)
-target_include_directories(mip_concurrent INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_library(mip_concurrent STATIC
+    src/original_model.cpp
+    src/original_model.h
+    src/version.h
+)
+target_include_directories(mip_concurrent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mip_concurrent PRIVATE -Werror=unused-result -Werror=switch)
+endif()
 
 # --- Tests ---
 FetchContent_Declare(Catch2
@@ -118,6 +125,7 @@ include(Catch)
 add_executable(mip_concurrent_tests
     tests/test_heuristics_core.cpp
     tests/test_highs_link.cpp
+    tests/test_original_model.cpp
     tests/test_version.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
