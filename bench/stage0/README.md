@@ -12,17 +12,15 @@ The reference every later stage is compared against (issues #3 and #4): two arms
 ## Requirements
 
 - A configured and built tree (`cmake -B build ... && cmake --build build`, see the top-level README). It provides the patched binary and the fetched mip-heuristics source at the pinned commit. `run` fails if either is missing, or if the fetched tree is not at the pin in `CMakeLists.txt`.
-- An unpatched HiGHS of the same tag. The harness probes it before the first solve and refuses a patched binary or another version.
-- The MIPLIB 2017 collection as `.mps.gz`. The harness looks in `$MIPLIB_DIR`, then `~/data/miplib`, then `/tmp/miplib`. mip-heuristics' `bench/download_miplib.sh` fetches it (3.5 GB).
+- An unpatched HiGHS of the same tag. `run` probes both binaries with the harness's own check and refuses a patched vanilla binary, an unpatched patched one, or another version.
+- The MIPLIB 2017 collection as `.mps.gz`. `--data-dir` names it; otherwise the harness's search applies: `$MIPLIB_DIR`, then `~/data/miplib`, then `/tmp/miplib`. mip-heuristics' `bench/download_miplib.sh` fetches it (3.5 GB). `run` refuses a missing directory, or an instance list with names not found in it.
 - Python 3.10.12 or later, standard library only. Nothing to install.
 
 ## Commands
 
 ```bash
-# Check the pipeline end to end (6 instances, 60 s; 92 s wall at 6 jobs on a loaded 3950X).
-bench/stage0.py run --output bench/results/stage0-smoke --time-limit 60 \
-    --instances bench/stage0/instances_smoke.txt --jobs 6
-bench/stage0.py report --output bench/results/stage0-smoke
+# Check the inputs and print the exact harness commands; stages and solves nothing.
+bench/stage0.py run --dry-run --jobs 8
 
 # The baseline (#4): 233 instances, 600 s, seed 0, both arms.
 bench/stage0.py run --jobs 8
@@ -37,6 +35,7 @@ Defaults: `--output bench/results/stage0`, `--time-limit 600` (for an existing t
 
 ## What `run` does
 
+0. **Checks** both binaries, the MIPLIB directory and the instance list, using the harness's own `check_binary`, `resolve_data_dir` and `find_instance_file`, before anything is staged. `--dry-run` stops here and prints one harness command per pending instance.
 1. **Stages** the patched binary and the harness at the pinned commit (`git archive` of its `bench/` and `cmake/FetchHiGHS.cmake`) into `<output>/_harness/`. It also writes `manifest.json` with the mip-concurrent and mip-heuristics commits, SHA-256 of both binaries, the time limit, `threads=1` and the machine. All runs use the staged copies. `pre-push` runs `rm -rf build`, and without the staged copies a push during a campaign would delete the binary and scripts under the running jobs.
 2. **Refuses to resume** into a tree measured differently: another mip-heuristics pin, another vanilla binary, or another time limit. Start a new `--output` for those.
 3. **Runs** each pending instance as one `run_benchmark.py` process with `--configs all vanilla --threads 1 --skip-existing --interleave`, `--jobs` processes at a time. An instance is pending while any (arm, seed) lacks a non-empty log, which is the harness's own resume rule. Each process's output goes to `<output>/_harness/runner/<instance>.out`. A failed solve leaves the harness's `<instance>.log.err`, and the next run retries it.
@@ -78,9 +77,20 @@ These are estimates from another configuration's times, not measurements. The fi
 
 With several seeds, each instance is represented by the harness's seed-median run. The machine-readable table is one row per (arm, seed, instance) in `<output>/stage0_runs.csv`. `--instances FILE` restricts both tables. The extra columns are computed by functions imported from the staged harness (its parser, reference objectives, seed aggregation, win count), so they follow the harness's parsing.
 
+## Tests
+
+`bench/test_stage0.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stage0_*` (label `bench`, about 2 s), so the push gate covers it:
+
+- `DryRun`: both arms get the right binaries, `threads=1`, and the configured time limit, seeds, instance list, output tree, MIPLIB directory and job count; finished instances are not rerun; a dry run creates nothing.
+- `Failures`: a missing build, a missing or wrongly pinned mip-heuristics source, a missing patched binary, a missing vanilla binary, a patched or wrong-version vanilla binary, a missing MIPLIB directory, and an instance not in it each stop with a clear message.
+- `Scoring`: a hand-made results tree of fake HiGHS logs, with a no-solution case and an opposite-sign case, scored by `report`. Per-run integrals, the harness's headline SGMs and the Stage 0 table match values worked out by hand from the MIPFEAS formula.
+- `EndToEnd`: both arms on two of HiGHS's bundled models (`flugpl`, `egout`) at a 5 s limit into a temporary tree, then `report`. It is reported as skipped where no unpatched HiGHS 1.15.1 is at `$VANILLA_HIGHS` or `/usr/local/bin/highs`.
+
+No test solves a MIPLIB instance.
+
 ## Checking the harness against a known result
 
-The smoke list's vanilla arm can be compared with the same six instances cut at 60 s from mip-heuristics' 600 s run (next section). HiGHS's branch-and-bound uses one worker in both, so `threads=1` should not change it, and on an idle machine the two PI SGMs should agree within run-to-run noise. On 2026-09-27 this check could not be run on an idle machine. On the 3950X at load 60 to 88 (32 hardware threads), the smoke run gave vanilla PI SGM 0.0227 against the reference's 0.0153, with every solve 1.3 to 1.8 times slower. A vanilla run at HiGHS's default thread count under the same load gave 0.0243. The gap therefore comes from machine load, not from `threads=1` or the pipeline. Repeat the check on an idle machine before the campaign:
+Before the campaign, on an idle machine, compare the vanilla arm on `instances_smoke.txt` at 60 s with the same six instances cut at 60 s from mip-heuristics' 600 s run (next section). HiGHS's branch-and-bound uses one worker in both, so `threads=1` should not change the result, and the two PI SGMs should agree within run-to-run noise. The reference gives 0.0153. A run made on 2026-09-27 on a heavily loaded machine (load 60 to 88 on 32 hardware threads) gave 0.0227, with every solve 1.3 to 1.8 times slower. A default-thread vanilla run under the same load gave 0.0243, which points to machine load rather than `threads=1` or the pipeline.
 
 ```bash
 bench/stage0.py run --output bench/results/stage0-smoke-idle --time-limit 60 \
