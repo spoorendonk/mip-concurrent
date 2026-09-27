@@ -260,7 +260,7 @@ RaceStatus decide_status(const RaceResult& result, bool time_limit_reached, bool
 
 // Whether `worker`'s final bounds and optimality count, as the board's gate
 // has them: a MIP worker at the race's tolerance.
-bool bounds_count(const WorkerResult& worker) {
+bool takes_bounds_from(const WorkerResult& worker) {
     return worker.kind == WorkerKind::kMip && worker.at_race_tolerance;
 }
 
@@ -278,7 +278,7 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
     };
     take(board.best_dual());
     for (const WorkerResult& worker : result.workers) {
-        if (bounds_count(worker) && worker.status != WorkerStatus::kError) {
+        if (takes_bounds_from(worker) && worker.status != WorkerStatus::kError) {
             take(worker.dual_bound);
         }
     }
@@ -291,7 +291,7 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
         // optimal.
         double proved_key = kInf;
         for (const WorkerResult& worker : result.workers) {
-            if (bounds_count(worker) && worker.status == WorkerStatus::kOptimal) {
+            if (takes_bounds_from(worker) && worker.status == WorkerStatus::kOptimal) {
                 proved_key = std::min(proved_key, sense * worker.primal_bound);
             }
         }

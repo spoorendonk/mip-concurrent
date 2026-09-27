@@ -107,6 +107,8 @@ struct WorkerResult {
     // loosest any MIP worker runs with.  One below it proves bounds that
     // hold only at its own tolerance, which a looser solution can beat, so
     // the race takes neither its dual bound nor its optimality from it.
+    // The default, true, means nothing for a heuristic worker, which `kind`
+    // already rules out, or for a worker run outside a race.
     bool at_race_tolerance = true;
 };
 

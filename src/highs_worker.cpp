@@ -207,6 +207,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               ExchangePool* pool, int worker, RaceBoard* board,
                               bool at_race_tolerance) {
     WorkerResult result;
+    result.at_race_tolerance = at_race_tolerance;
     Highs highs;
     const GapLimits gaps = board != nullptr ? board->gaps() : GapLimits{};
     if (auto configured = configure(highs, config, gaps); !configured) {
@@ -408,7 +409,6 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                  WorkerResult result =
                      run_highs_worker(model, config, std::move(token), deadline, shared,
                                       static_cast<int>(worker), &board, at_race_tolerance);
-                 result.at_race_tolerance = at_race_tolerance;
                  board.worker_done(result.status, result.exchange.imported > 0, at_race_tolerance);
                  return result;
              });
