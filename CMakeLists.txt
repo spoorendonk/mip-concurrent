@@ -41,8 +41,10 @@ endif()
 # Compiler cache.  The pre-push gate is a *clean* rebuild (`rm -rf build`), and
 # once HiGHS is fetched that rebuild is dominated by the HiGHS tree; ccache
 # keys on source content, so it gives the time back without weakening the
-# clean-tree guarantee.  Must stay ahead of any FetchContent of HiGHS so its
-# targets inherit the launcher.
+# clean-tree guarantee.  This block covers this project's own targets;
+# mip-heuristics sets the launcher for its targets and HiGHS's through its own
+# `MIP_HEURISTICS_CCACHE`, which the fetch below sets from this switch, so the
+# one switch turns the cache on or off for every target.
 option(MIP_CONCURRENT_CCACHE
        "Route compilation through ccache when it is installed" ON)
 if(MIP_CONCURRENT_CCACHE)
@@ -56,11 +58,53 @@ if(MIP_CONCURRENT_CCACHE)
     endif()
 endif()
 
+# --- mip-heuristics: HiGHS with the heuristics compiled in ---
+# Pinned to a full commit SHA, never a branch: a moving ref would change the
+# engine under every benchmark without a diff here.  Bump it by replacing the
+# SHA with a newer commit on mip-heuristics' main (`git rev-parse <commit>`
+# there) in a commit of its own.  No GIT_SHALLOW: a shallow fetch needs a
+# branch or tag name, and the repository is small.
+#
+# As a subproject mip-heuristics registers no tests, lint gates or hooks and
+# provides two targets: `highs` (alias `highs::highs`), HiGHS v1.15.1 with the
+# heuristics injected, and `mip_heuristics_core`, the heuristics without the
+# solver, run on a caller-owned `HighsLp`.  It fetches and patches HiGHS
+# itself; the HiGHS switches it sets stay in its own directory scope.  Only
+# the worker adapter and the tests link them: `mip_concurrent` itself stays
+# free of HiGHS types (CLAUDE.md, Project Overview).
+include(FetchContent)
+FetchContent_Declare(mip_heuristics
+    GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
+    GIT_TAG abfd338baca3234f6b5231f2d57ca243d29ced0d
+)
+# A normal variable, which its option() honours (CMP0077) without touching
+# the cache.
+set(MIP_HEURISTICS_CCACHE ${MIP_CONCURRENT_CCACHE})
+FetchContent_MakeAvailable(mip_heuristics)
+
+# A pin older than mip-heuristics' split into core and adapter configures
+# fine and then fails deep in the HiGHS compile; say so before building.
+if(NOT TARGET mip_heuristics_core)
+    message(FATAL_ERROR
+        "mip-heuristics at the pinned GIT_TAG provides no mip_heuristics_core target: "
+        "the pin predates the core library. Pin a commit that has it (abfd338 or later).")
+endif()
+
+# `highs_SOURCE_DIR` is set by mip-heuristics' FetchContent_MakeAvailable in
+# its own directory scope, so it is not visible here; FetchContent's
+# properties are global, and this reads them back.
+FetchContent_GetProperties(highs)
+set(MIP_CONCURRENT_INSTANCES_DIR "${highs_SOURCE_DIR}/check/instances")
+if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
+    message(FATAL_ERROR
+        "HiGHS's bundled instances were not found at '${MIP_CONCURRENT_INSTANCES_DIR}'; "
+        "the tests read them from there.")
+endif()
+
 add_library(mip_concurrent INTERFACE)
 target_include_directories(mip_concurrent INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # --- Tests ---
-include(FetchContent)
 FetchContent_Declare(Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
     GIT_TAG v3.7.1
@@ -72,12 +116,19 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/test_highs_link.cpp
     tests/test_version.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent_tests PRIVATE -Werror=unused-result -Werror=switch)
 endif()
-target_link_libraries(mip_concurrent_tests PRIVATE mip_concurrent Catch2::Catch2WithMain)
+target_compile_definitions(mip_concurrent_tests PRIVATE
+    INSTANCES_DIR="${MIP_CONCURRENT_INSTANCES_DIR}")
+target_link_libraries(mip_concurrent_tests PRIVATE
+    mip_concurrent highs::highs Catch2::Catch2WithMain)
+# A name that is not a target is an error at generate time, not a `-l` flag
+# the linker rejects after the HiGHS compile.
+set_target_properties(mip_concurrent_tests PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 
 # Two registrations partitioning the suite on the reserved `[serial]` tag (see
 # CLAUDE.md, Testing): timing-dependent cases run alone, everything else in
