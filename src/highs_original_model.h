@@ -6,13 +6,18 @@
 #include "lp_data/HConst.h"
 #include "lp_data/HighsLp.h"
 #include "original_model.h"
+#include "util/HighsInt.h"
 #include "util/HighsSparseMatrix.h"
 
 #include <algorithm>
 #include <expected>
 #include <string>
+#include <utility>
 
 namespace mip_concurrent {
+
+// `OriginalModel` indexes with `int`; a HIGHSINT64 build would narrow here.
+static_assert(sizeof(HighsInt) == sizeof(int), "OriginalModel assumes 32-bit HighsInt");
 
 // The HiGHS-free copy of `lp` the exchange pool checks solutions against.
 // `mip_feasibility_tolerance` is the HiGHS option of that name, the
