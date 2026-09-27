@@ -1,0 +1,131 @@
+#pragma once
+
+#include "original_model.h"
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+// mip-heuristics' core types, held behind a pointer so this header, and
+// every target including it, stays free of the HiGHS headers they include.
+class SolutionPool;
+class Xoshiro256PlusPlus;
+
+namespace mip_concurrent {
+
+// What one publish did.
+enum class PublishResult {
+    kInvalid,      // failed the publisher-side check; the pool is untouched
+    kNotAdmitted,  // feasible, but the pool's admission policy refused it
+    kAccepted,     // admitted, without improving the best objective
+    kNewBest,      // admitted, and lowered the fast lane
+};
+
+// The solution pool every worker publishes to and imports from, in the
+// original model's space (CLAUDE.md, Boundaries).  No coordinator thread:
+// each operation runs on the calling worker's thread.
+//
+// Three pieces of shared state; the pool object is owned by the driver and
+// outlives every worker thread.
+//
+// - `pool_`, mip-heuristics' `SolutionPool`: top-K entries, diversity-aware
+//   admission and the `get_restart` crossovers.  Its own spin lock covers
+//   its entries, taken only for the insertion or copy itself; nothing here
+//   holds it across the feasibility check or the vector's construction.
+//   It ranks lower as better, so it is keyed on `key()`, the minimisation
+//   form of the objective, and each entry's `source` is the publishing
+//   worker's id rather than a HiGHS solution-source tag.
+// - `best_key_`, the fast lane: the lowest key ever admitted, +inf until
+//   the first.  Written by every publisher through a compare-exchange loop
+//   that only ever lowers it, so it is monotone whatever order concurrent
+//   publishes land in; read by anyone.  Release on a successful exchange,
+//   acquire on load: a reader that sees a key and then locks the pool finds
+//   an entry at least that good, since the entry was inserted before the
+//   exchange and the pool never evicts its best entry for a worse one.
+// - `version_`, the change hint: bumped once per admitted publish, after
+//   the insertion and the fast-lane update.  Written by every publisher
+//   (fetch_add, release), read by every consumer (acquire).  A consumer
+//   that sees version v sees every insertion and fast-lane update counted
+//   in v, so comparing it with a last-seen value is enough to skip the
+//   pool when nothing changed.  It is a hint, not a snapshot: the pool may
+//   already hold later publishes by the time the consumer takes its lock.
+//
+// Both atomics are lock-free (asserted below), so the fast lane and the
+// version check never block on a publisher holding the pool lock.
+class ExchangePool {
+public:
+    // `model` must outlive the pool; it is read concurrently by every
+    // publisher and never written.  `capacity` is the number of entries
+    // kept (mip-heuristics' own heuristics use its `kPoolCapacity`, 10).
+    // Throws `std::invalid_argument` on an inconsistent model or a capacity
+    // below 1.
+    ExchangePool(const OriginalModel& model, int capacity);
+    ~ExchangePool();
+
+    ExchangePool(const ExchangePool&) = delete;
+    ExchangePool& operator=(const ExchangePool&) = delete;
+    ExchangePool(ExchangePool&&) = delete;
+    ExchangePool& operator=(ExchangePool&&) = delete;
+
+    // Publish a solution from a worker that has not checked it, a heuristic
+    // worker: checks `x` against the original model and computes its
+    // objective there, on the calling thread and outside the pool lock.
+    // `worker` is the publisher's id, which `pull` skips for that worker.
+    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x);
+
+    // Publish a solution the engine already checked against the original
+    // model, with the objective it computed: HiGHS's
+    // `kCallbackMipImprovingSolution` hands over a postsolved solution and
+    // its original-space objective.  Only the length and finiteness are
+    // checked.  Taking the engine's objective keeps it identical to the
+    // primal bound that worker reports, which `pull` compares against.
+    [[nodiscard]] PublishResult publish_checked(int worker, double objective,
+                                                const std::vector<double>& x);
+
+    // The change hint, 0 before the first admitted publish.
+    [[nodiscard]] std::uint64_t version() const { return version_.load(std::memory_order_acquire); }
+
+    // The best objective admitted so far, in the model's sense with its
+    // offset: +inf when minimising and -inf when maximising while the pool
+    // is empty, as HiGHS reports a primal bound with no incumbent.
+    [[nodiscard]] double best_objective() const {
+        return from_key(best_key_.load(std::memory_order_acquire));
+    }
+
+    // The pull a consumer runs when it can take a solution, e.g. from HiGHS's
+    // `kCallbackMipUserSolution`.  `seen` is the version the caller last
+    // pulled at.  Returns nullopt without touching the pool lock when the
+    // version still equals `seen` or the fast lane does not beat
+    // `primal_bound`.  Otherwise copies into `out` the best entry that
+    // `worker` did not publish and whose objective strictly beats
+    // `primal_bound` (model sense), and returns its objective; nullopt when
+    // there is none.  `seen` is advanced in every case but the first.
+    [[nodiscard]] std::optional<double> pull(int worker, std::uint64_t& seen, double primal_bound,
+                                             std::vector<double>& out);
+
+    // Restart material, as `SolutionPool`'s: the best entry, or a crossover
+    // of pooled entries.  False, with `out` untouched, while the pool is
+    // empty.
+    bool copy_best(std::vector<double>& out);
+    bool get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out);
+
+private:
+    // Minimisation form of an original-space objective, and back.
+    [[nodiscard]] double key(double objective) const { return sense_ * objective; }
+    [[nodiscard]] double from_key(double key) const { return sense_ * key; }
+
+    PublishResult insert(int worker, double objective, const std::vector<double>& x);
+
+    const OriginalModel& model_;
+    const double sense_;
+    const std::unique_ptr<SolutionPool> pool_;
+    std::atomic<double> best_key_;
+    std::atomic<std::uint64_t> version_{0};
+
+    static_assert(std::atomic<double>::is_always_lock_free);
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+};
+
+}  // namespace mip_concurrent

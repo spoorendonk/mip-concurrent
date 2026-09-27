@@ -69,9 +69,9 @@ endif()
 # provides two targets: `highs` (alias `highs::highs`), HiGHS v1.15.1 with the
 # heuristics injected, and `mip_heuristics_core`, the heuristics without the
 # solver, run on a caller-owned `HighsLp`.  It fetches and patches HiGHS
-# itself; the HiGHS switches it sets stay in its own directory scope.  Only
-# the worker adapter and the tests link them: `mip_concurrent` itself stays
-# free of HiGHS types (CLAUDE.md, Project Overview).
+# itself; the HiGHS switches it sets stay in its own directory scope.  The
+# worker adapter and the tests link them; `mip_concurrent` links the core
+# privately and its headers include no HiGHS header (CLAUDE.md, CMake).
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
@@ -101,12 +101,18 @@ if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
         "the tests read them from there.")
 endif()
 
+# The exchange pool builds on mip-heuristics' `SolutionPool` behind a
+# pointer: linked privately, so no HiGHS or mip-heuristics header reaches a
+# target through `mip_concurrent`'s own headers.
 add_library(mip_concurrent STATIC
+    src/exchange_pool.cpp
+    src/exchange_pool.h
     src/original_model.cpp
     src/original_model.h
     src/version.h
 )
 target_include_directories(mip_concurrent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(mip_concurrent PRIVATE mip_heuristics_core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent PRIVATE -Werror=unused-result -Werror=switch)
 endif()
@@ -123,6 +129,7 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/test_exchange_pool.cpp
     tests/test_heuristics_core.cpp
     tests/test_highs_link.cpp
     tests/test_original_model.cpp
