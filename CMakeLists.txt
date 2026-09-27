@@ -116,6 +116,7 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/test_heuristics_core.cpp
     tests/test_highs_link.cpp
     tests/test_version.cpp
 )
@@ -125,7 +126,7 @@ endif()
 target_compile_definitions(mip_concurrent_tests PRIVATE
     INSTANCES_DIR="${MIP_CONCURRENT_INSTANCES_DIR}")
 target_link_libraries(mip_concurrent_tests PRIVATE
-    mip_concurrent highs::highs Catch2::Catch2WithMain)
+    mip_concurrent highs::highs mip_heuristics_core Catch2::Catch2WithMain)
 # A name that is not a target is an error at generate time, not a `-l` flag
 # the linker rejects after the HiGHS compile.
 set_target_properties(mip_concurrent_tests PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
