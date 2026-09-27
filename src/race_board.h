@@ -149,7 +149,7 @@ enum class RaceStatus {
     // Stopped without a proof or the time limit: from outside, or every MIP
     // worker ended on a limit of its own.
     kInterrupted,
-    // Every worker ended in an error.
+    // Every MIP worker ended in an error.
     kError,
 };
 
@@ -193,7 +193,7 @@ struct RaceResult {
 //   leaving a worse one to report, is not claimed optimal;
 // - unbounded on kUnbounded, or on kUnboundedOrInfeasible with a solution;
 // - unbounded-or-infeasible or infeasible on that reason without one;
-// - else time limit if it was reached, error if every worker failed, and
+// - else time limit if it was reached, error if every MIP worker failed, and
 //   interrupted otherwise.
 RaceResult summarize(std::vector<WorkerResult> workers, ExchangePool* pool,
                      const OriginalModel& model, const RaceBoard& board, bool time_limit_reached);

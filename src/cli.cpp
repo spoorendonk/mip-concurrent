@@ -1,7 +1,5 @@
 #include "cli.h"
 
-#include "race.h"
-
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -120,12 +118,6 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (no_heuristics) {
         cli.local_mip = 0;
         cli.fj = 0;
-    }
-    // Heuristic workers run until the race's stop, and the race does not yet
-    // stop by itself when its HiGHS workers are done, so without a time
-    // limit it would never end.  Dropped once the race does.
-    if (cli.local_mip + cli.fj > 0 && !(cli.time_limit_s < kNoTimeLimit)) {
-        return std::unexpected("--local-mip and --fj need a --time-limit");
     }
     return cli;
 }

@@ -16,6 +16,7 @@
 #include <expected>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <limits>
 #include <optional>
@@ -285,7 +286,7 @@ std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs
         // configure time, so it counts for nothing here.
         double tolerance = default_tolerance;
         for (const OptionSetting& option : config.options) {
-            if (config.kind == WorkerKind::kMip && option.name == kName &&
+            if (option.name == kName &&
                 parser.setOptionValue(option.name, option.value) != HighsStatus::kError) {
                 tolerance = parser.getOptions().mip_feasibility_tolerance;
             }
@@ -338,11 +339,18 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
             "heuristic workers need the solution pool, which a race "
             "without exchange does not have");
     }
+    // Heuristic workers return only on the race's stop, which the board
+    // requests once its last MIP worker returns; with none, only the time
+    // limit would end the race.
+    if (has_heuristics && mip_workers == 0 && !(time_limit_s < kNoTimeLimit)) {
+        throw std::invalid_argument(
+            "a race of heuristic workers alone needs a time limit: nothing else ends it");
+    }
     // The original model the final solution is re-checked against, and the
     // race's exchange pool checks every published one against.  At the
     // loosest MIP worker tolerance (see `exchange_tolerance`).
     const std::vector<double> tolerances = feasibility_tolerances(configs);
-    const double loosest = loosest_of(mip_tolerances(configs, tolerances));
+    const double loosest = exchange_tolerance(configs);
     auto made = to_original_model(model, loosest);
     if (!made) {
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
@@ -357,6 +365,9 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
     RaceBoard board(shared, original.sense, stop, gaps, mip_workers);
+    // A heuristic worker's new best can close the race's gap as a MIP
+    // worker's can; it checks it on its own thread, as they do.
+    const std::function<void()> check_gap = [&board] { board.check_gap(); };
     // The heuristic workers' view of the model, built once and read by all
     // of them.  At the tightest MIP worker's tolerance, so each MIP worker
     // can import what they publish.
@@ -386,11 +397,12 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                  const WorkerConfig& config = configs[worker];
                  if (!is_mip(config)) {
                      if (!heuristics) {
-                         return WorkerResult{.status = WorkerStatus::kError,
+                         return WorkerResult{.kind = config.kind,
+                                             .status = WorkerStatus::kError,
                                              .detail = heuristics_refused};
                      }
                      return run_heuristic_worker(*heuristics, config, token, *shared,
-                                                 static_cast<int>(worker));
+                                                 static_cast<int>(worker), check_gap);
                  }
                  WorkerResult result = run_highs_worker(model, config, std::move(token), deadline,
                                                         shared, static_cast<int>(worker), &board,

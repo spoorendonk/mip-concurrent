@@ -69,13 +69,13 @@ TEST_CASE("parse_args refuses bad input", "[cli]") {
 TEST_CASE("parse_args takes the heuristic worker counts", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->local_mip == 0);
-    CHECK(defaults->fj == 0);
+    CHECK(defaults->local_mip == 1);
+    CHECK(defaults->fj == 1);
 
-    const auto counts = parse({"m.mps", "--local-mip", "2", "--fj", "1", "--time-limit", "10"});
+    const auto counts = parse({"m.mps", "--local-mip", "2", "--fj", "0"});
     REQUIRE(counts.has_value());
     CHECK(counts->local_mip == 2);
-    CHECK(counts->fj == 1);
+    CHECK(counts->fj == 0);
 
     // A switch without a value that wins over the counts wherever it
     // stands, and needs no time limit, having no heuristic workers left.
@@ -88,11 +88,8 @@ TEST_CASE("parse_args takes the heuristic worker counts", "[cli]") {
         CHECK(none->fj == 0);
     }
 
-    // Heuristic workers without a time limit would keep the race running
-    // after its HiGHS workers are done.
-    CHECK_FALSE(parse({"m.mps", "--local-mip", "1"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--fj", "1"}).has_value());
-    CHECK(parse({"m.mps", "--fj", "1", "--time-limit", "5"}).has_value());
+    // No time limit needed: the race ends when its last MIP worker returns.
+    CHECK(parse({"m.mps", "--local-mip", "3"}).has_value());
 
     CHECK_FALSE(parse({"m.mps", "--local-mip", "-1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--fj", "x"}).has_value());

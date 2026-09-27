@@ -118,8 +118,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 double exchange_tolerance(std::span<const WorkerConfig> configs);
 
 // Each config's `mip_feasibility_tolerance`, as `exchange_tolerance` reads
-// it; a heuristic worker's options are not read, so its entry is HiGHS's
-// default and counts for nothing.  A MIP worker below the race's loosest one
+// it; a heuristic worker's entry counts for nothing, since its options are
+// not read.  A MIP worker below the race's loosest one
 // is not trusted to prove infeasibility (see `RaceBoard::worker_done`).
 std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs);
 
@@ -146,7 +146,11 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // as worker i (see `run_heuristic_worker`), so it needs `exchange`: without
 // it the call throws `std::invalid_argument`, and the no-exchange ablation
 // races the MIP workers alone.  It proves nothing and returns only on the
-// race's stop, so "every worker has returned" above means every MIP worker.
+// race's stop, so "every worker has returned" above means every MIP worker,
+// and a race of heuristic workers alone needs a finite `time_limit_s` (the
+// call throws `std::invalid_argument` without one);
+// a publish of its that lowers the pool's best checks the gap as a MIP
+// worker's does.
 // If mip-heuristics refuses the model (see `HeuristicModel`), the heuristic
 // workers return at once as `kError`, the refusal their detail, and the MIP
 // workers race alone.

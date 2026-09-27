@@ -29,12 +29,13 @@ inline constexpr std::string_view kUsage =
     "  --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option\n"
     "                  (default: 1e-4); a config may not set it per seat\n"
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
-    "  --local-mip n   LocalMIP worker threads beside the k HiGHS workers (default: 0)\n"
+    "  --local-mip n   LocalMIP worker threads beside the k HiGHS workers (default: 1)\n"
     "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
-    "                  (default: 0)\n"
+    "                  (default: 1)\n"
     "  --no-heuristics neither, whatever --local-mip and --fj say\n"
     "\n"
-    "LocalMIP and FJ workers run until the race's stop, so they need a --time-limit.\n"
+    "LocalMIP and FJ workers run until the race ends, which it does when its last\n"
+    "HiGHS worker returns if nothing ends it before.\n"
     "\n"
     "Exit status: 0 when at least one HiGHS worker ended without an error, 1 when\n"
     "every HiGHS worker failed or the model or config could not be used, 2 for a\n"
@@ -50,8 +51,8 @@ struct CliArgs {
     std::string log_dir;
     GapLimits gaps;
     // Heuristic worker threads beside the HiGHS workers.
-    std::size_t local_mip = 0;
-    std::size_t fj = 0;
+    std::size_t local_mip = 1;
+    std::size_t fj = 1;
     bool help = false;
 };
 

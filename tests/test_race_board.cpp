@@ -522,3 +522,24 @@ TEST_CASE("the status follows the board's reason", "[board][summary]") {
     CHECK(status_of(W{worker(WorkerStatus::kStopped)}, false, false, StopReason::kGapLimit) ==
           RaceStatus::kInterrupted);
 }
+
+TEST_CASE("a heuristic worker's result is neither a proof nor a bound", "[board][summary]") {
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(10.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 1);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kError));
+    // A heuristic worker holding the pool's best, and a dual bound it could
+    // never prove: at the objective, which would close the gap if taken.
+    WorkerResult heuristic = worker(WorkerStatus::kStopped, 10.0, 10.0, at(10.0));
+    heuristic.kind = mip_concurrent::WorkerKind::kLocalMip;
+    workers.push_back(std::move(heuristic));
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    // Its only MIP worker failed, so the race did, with the solution kept.
+    CHECK(result.status == RaceStatus::kError);
+    CHECK(result.objective == 10.0);
+    CHECK(result.dual_bound == -kInf);
+}

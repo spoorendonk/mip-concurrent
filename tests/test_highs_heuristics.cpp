@@ -1,6 +1,6 @@
 // The heuristic workers against a real pool: what they publish is checked
-// and feasible, the race's stop ends them (FJ in the very callback that saw
-// it), FJ hands over to LocalMIP once the pool has a solution, and results
+// and feasible, the race's stop ends them and nothing is published after
+// it, FJ hands over to LocalMIP once the pool has a solution, and results
 // are in the model's own sense.  Stops are requested from the worker's own
 // `on_new_best` hook or before it starts, never after a sleep, so no case
 // depends on the clock.
@@ -13,6 +13,7 @@
 #include "highs_original_model.h"
 #include "highs_worker.h"
 #include "race.h"
+#include "race_board.h"
 #include "rng.h"
 #include "small_models.h"
 
@@ -33,6 +34,7 @@
 using mip_concurrent::ExchangePool;
 using mip_concurrent::HeuristicModel;
 using mip_concurrent::OriginalModel;
+using mip_concurrent::RaceBoard;
 using mip_concurrent::WorkerConfig;
 using mip_concurrent::WorkerKind;
 using mip_concurrent::WorkerResult;
@@ -99,10 +101,9 @@ StoppedRun run_until_first_new_best(Race& race, const WorkerConfig& config) {
 }  // namespace
 
 // The stop is requested on the worker's own thread from its first new-best
-// publish, and the run returns (a hang would fail on the ctest timeout).
-// That it returns because of the stop is shown by the pre-start case below,
-// not here: LocalMIP may also end on its own once it has nothing left to
-// search.  How soon a stop ends LocalMIP, at most one of its own polls
+// publish, and the run returns: LocalMIP on egout does not end on its own,
+// so this shows the stop ending it (a hang would fail on the ctest
+// timeout).  How soon a stop ends LocalMIP, at most one of its own polls
 // after the flag is set, is mip-heuristics' `run_until_stopped` contract,
 // tested there with its poll counters; they are compiled out here
 // (MIP_HEURISTICS_INSTRUMENT is off, to leave the solver binary as
@@ -112,6 +113,7 @@ TEST_CASE("a LocalMIP worker publishes a checked solution and stops", "[heuristi
     const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kLocalMip));
     INFO(run.result.detail);
     CHECK(run.result.status == WorkerStatus::kStopped);
+    CHECK(run.result.kind == WorkerKind::kLocalMip);
     CHECK(run.result.detail == "local-mip");
     CHECK(run.version_at_stop >= 1);
     CHECK(is_feasible(race.lp, run.result.solution));
@@ -132,6 +134,7 @@ TEST_CASE("an FJ worker publishes nothing after the stop", "[heuristics][race]")
     // below is the one that shows the stop alone ending FJ.
     CHECK(run.version_at_stop == 1);
     CHECK(race.pool.version() == run.version_at_stop);
+    CHECK(run.result.kind == WorkerKind::kFj);
     CHECK(run.result.detail == "fj");
     CHECK(is_feasible(race.lp, run.result.solution));
 }
@@ -180,6 +183,7 @@ TEST_CASE("a stop requested before the start ends a heuristic worker at once",
         }).join();
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kStopped);
+        CHECK(result.kind == kind);
         // Neither FJ nor, after it, LocalMIP gets to run an attempt: nothing
         // is published.  Without the stop, FJ would run until the pool held
         // a solution, its own.
@@ -273,6 +277,13 @@ TEST_CASE("heuristic workers search to the tightest HiGHS tolerance", "[heuristi
     configs[2].options = {{.name = "mip_feasibility_tolerance", .value = "1e-9"}};
     CHECK(mip_concurrent::heuristic_tolerance(configs) == 1e-7);
     CHECK(mip_concurrent::exchange_tolerance(configs) == 1e-5);
+    // Every MIP worker tighter than HiGHS's default: the race's tolerances
+    // are theirs, whatever a heuristic config's entry says.
+    std::vector<WorkerConfig> tighter(2);
+    tighter[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
+    tighter[1].kind = WorkerKind::kLocalMip;
+    CHECK(mip_concurrent::exchange_tolerance(tighter) == 1e-7);
+    CHECK(mip_concurrent::heuristic_tolerance(tighter) == 1e-7);
     // No HiGHS worker at all: HiGHS's default.
     const std::vector<WorkerConfig> heuristics_only(1, heuristic(WorkerKind::kFj));
     CHECK(mip_concurrent::heuristic_tolerance(heuristics_only) == 1e-6);
@@ -288,13 +299,16 @@ TEST_CASE("a model the heuristics refuse is raced by the HiGHS workers alone",
     std::vector<WorkerConfig> configs(3);
     configs[1].kind = WorkerKind::kLocalMip;
     configs[2].kind = WorkerKind::kFj;
-    const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(lp, configs, mip_concurrent::kNoTimeLimit, {}).workers;
+    const mip_concurrent::RaceResult race =
+        mip_concurrent::race_highs(lp, configs, mip_concurrent::kNoTimeLimit, {});
+    const std::vector<WorkerResult>& results = race.workers;
     INFO(results[0].detail);
+    CHECK(race.reason == mip_concurrent::StopReason::kInfeasible);
     CHECK(results[0].status == WorkerStatus::kInfeasible);
     for (std::size_t i = 1; i < results.size(); ++i) {
         INFO(results[i].detail);
         CHECK(results[i].status == WorkerStatus::kError);
+        CHECK(results[i].kind == configs[i].kind);
         CHECK(results[i].detail.contains("cannot search this model"));
     }
 }
@@ -396,4 +410,76 @@ TEST_CASE("a LocalMIP worker does not publish a solution the pool already beats"
     CHECK(results[0].exchange.published == 0);
     CHECK(results[0].exchange.publish_refused == 0);
     CHECK(race.pool.version() == version);
+}
+
+TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuristics][race]") {
+    // No time limit: the heuristic workers return only on the race's stop,
+    // which the race board requests once the MIP workers are done.
+    std::vector<WorkerConfig> configs(3);
+    configs[1].kind = WorkerKind::kLocalMip;
+    configs[2].kind = WorkerKind::kFj;
+
+    SECTION("on a proof") {
+        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+            read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+        CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+        CHECK(race.workers[0].status == WorkerStatus::kOptimal);
+        CHECK(race.workers[1].status == WorkerStatus::kStopped);
+        CHECK(race.workers[2].status == WorkerStatus::kStopped);
+    }
+    SECTION("without one, when the last MIP worker returns") {
+        configs[0].options = {{.name = "mip_max_nodes", .value = "0"}};
+        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+            read(kInstancesDir + "/bell5.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+        CHECK(race.reason == mip_concurrent::StopReason::kWorkersDone);
+        CHECK(race.workers[0].status == WorkerStatus::kOtherLimit);
+        CHECK(race.workers[1].status == WorkerStatus::kStopped);
+        CHECK(race.workers[2].status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("a heuristic worker's new best that closes the gap stops the race",
+          "[heuristics][race][board]") {
+    // A MIP worker has proved a dual bound of 1 on x + y >= 1 over binaries,
+    // minimising x + y; the heuristic worker's publish of the optimum closes
+    // the gap, and the board's stop ends it.  It only returns on that stop.
+    Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
+    std::stop_source stop;
+    RaceBoard board(&race.pool, race.original.sense, stop, mip_concurrent::GapLimits{},
+                    /*mip_workers=*/1);
+    board.report_dual(1.0);
+    WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_heuristic_worker(
+            race.heuristics, heuristic(WorkerKind::kLocalMip), stop.get_token(), race.pool, 0,
+            [&board] { board.check_gap(); });
+    }).join();
+    CHECK(board.reason() == mip_concurrent::StopReason::kGapLimit);
+    CHECK(result.status == WorkerStatus::kStopped);
+    CHECK(race.pool.best_objective() == Catch::Approx(1.0));
+}
+
+TEST_CASE("a race at a tighter tolerance than the default proves beside heuristic workers",
+          "[heuristics][race]") {
+    // The only MIP worker runs at 1e-7.  The race's tolerance is its, not
+    // the default a heuristic config's entry would bring, so its proof of
+    // optimality counts.
+    std::vector<WorkerConfig> configs(2);
+    configs[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
+    configs[1].kind = WorkerKind::kLocalMip;
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+    INFO(race.workers[0].detail);
+    CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+    CHECK(race.reason == mip_concurrent::StopReason::kOptimal);
+}
+
+TEST_CASE("a race of heuristic workers alone needs a time limit", "[heuristics][race]") {
+    const HighsLp lp = read(kInstancesDir + "/flugpl.mps");
+    const std::vector<WorkerConfig> configs(1, heuristic(WorkerKind::kLocalMip));
+    CHECK_THROWS_AS(mip_concurrent::race_highs(lp, configs, mip_concurrent::kNoTimeLimit, {}),
+                    std::invalid_argument);
+    const mip_concurrent::RaceResult race =
+        mip_concurrent::race_highs(lp, configs, /*time_limit_s=*/0.2, {});
+    CHECK(race.workers[0].status == WorkerStatus::kStopped);
 }

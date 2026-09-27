@@ -247,8 +247,11 @@ RaceStatus decide_status(const RaceResult& result, bool time_limit_reached, bool
     if (time_limit_reached) {
         return RaceStatus::kTimeLimit;
     }
-    if (!result.workers.empty() && std::ranges::all_of(result.workers, [](const WorkerResult& w) {
-            return w.status == WorkerStatus::kError;
+    // Every MIP worker failed, whatever the heuristic workers found.
+    const auto is_mip = [](const WorkerResult& w) { return w.kind == WorkerKind::kMip; };
+    if (std::ranges::any_of(result.workers, is_mip) &&
+        std::ranges::all_of(result.workers, [&](const WorkerResult& w) {
+            return !is_mip(w) || w.status == WorkerStatus::kError;
         })) {
         return RaceStatus::kError;
     }
@@ -269,7 +272,7 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
     };
     take(board.best_dual());
     for (const WorkerResult& worker : result.workers) {
-        if (worker.status != WorkerStatus::kError) {
+        if (worker.kind == WorkerKind::kMip && worker.status != WorkerStatus::kError) {
             take(worker.dual_bound);
         }
     }
@@ -282,7 +285,7 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
         // optimal.
         double proved_key = kInf;
         for (const WorkerResult& worker : result.workers) {
-            if (worker.status == WorkerStatus::kOptimal) {
+            if (worker.kind == WorkerKind::kMip && worker.status == WorkerStatus::kOptimal) {
                 proved_key = std::min(proved_key, sense * worker.primal_bound);
             }
         }

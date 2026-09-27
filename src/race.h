@@ -87,6 +87,9 @@ struct ExchangeCounts {
 // What one worker leaves behind.  Written by that worker's thread only, read
 // by the caller of `race` after every thread has joined.
 struct WorkerResult {
+    // What produced it.  A heuristic's result is never a proof, and its dual
+    // bound, always the worst, is not a bound the race takes.
+    WorkerKind kind = WorkerKind::kMip;
     WorkerStatus status = WorkerStatus::kError;
     // The engine's own status text, or what went wrong.
     std::string detail;

@@ -194,6 +194,7 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     }
 
     WorkerResult result;
+    result.kind = config.kind;
     // Only the race's stop ends a heuristic that can search; one that
     // returned without it had a model its workers could not search at all.
     result.status = stop.stop_requested() ? WorkerStatus::kStopped : WorkerStatus::kOtherLimit;
