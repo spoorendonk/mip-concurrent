@@ -28,11 +28,14 @@ class RaceBoard;
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
 
-// Options a config may not set.  The first nine the worker sets itself, the
-// two gaps from the race's, which every worker shares.  The
-// rest make HiGHS write a file, the same one from every worker: the file names,
-// and the switches that write the model, solution, basis or matrix image.
-inline constexpr std::array<std::string_view, 20> kRefusedOptions = {
+// Options a config may not set.  The first nine the worker sets itself: its
+// own seven, and the race's two gaps, which every worker shares.
+// `objective_bound` would let a worker prune below the optimum and end
+// "infeasible", which the race takes as a proof, and report dual bounds that
+// are not bounds.  The rest make HiGHS write a file, the same one from every
+// worker: the file names, and the switches that write the model, solution,
+// basis or matrix image.
+inline constexpr std::array<std::string_view, 21> kRefusedOptions = {
     "threads",
     "parallel",
     "random_seed",
@@ -42,6 +45,7 @@ inline constexpr std::array<std::string_view, 20> kRefusedOptions = {
     "log_file",
     "mip_rel_gap",
     "mip_abs_gap",
+    "objective_bound",
     "solution_file",
     "write_solution_to_file",
     "write_model_file",

@@ -168,19 +168,12 @@ void RaceBoard::stop(StopReason reason) {
 
 namespace {
 
-// The solution to report and its publisher: the pool's best if it passes the
-// check, else the best worker solution that does.
+// The solution to report and its publisher: the better of the pool's best
+// and the best worker solution, each only if it passes the check.  A worker's
+// own incumbent can be better than the pool's best: the pool may have
+// refused it, or it may be the one solution never published.
 void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel& model) {
     const auto sense = static_cast<double>(model.sense);
-    if (pool != nullptr) {
-        if (std::optional<ExchangePool::BestEntry> best = pool->best_entry();
-            best && model.checked_objective(best->solution)) {
-            result.objective = best->objective;
-            result.winner = static_cast<std::size_t>(best->worker);
-            result.solution = std::move(best->solution);
-            return;
-        }
-    }
     for (std::size_t i = 0; i < result.workers.size(); ++i) {
         const WorkerResult& worker = result.workers[i];
         if (worker.solution.empty() || !model.checked_objective(worker.solution)) {
@@ -190,6 +183,16 @@ void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel
             result.objective = worker.primal_bound;
             result.winner = i;
         }
+    }
+    std::optional<ExchangePool::BestEntry> best =
+        pool != nullptr ? pool->best_entry() : std::nullopt;
+    // The pool's on a tie: it is what the workers shared.
+    if (best && model.checked_objective(best->solution) &&
+        (!result.winner || sense * best->objective <= sense * result.objective)) {
+        result.objective = best->objective;
+        result.winner = static_cast<std::size_t>(best->worker);
+        result.solution = std::move(best->solution);
+        return;
     }
     if (result.winner) {
         result.solution = result.workers[*result.winner].solution;
@@ -217,8 +220,9 @@ RaceStatus decide_status(const RaceResult& result, bool time_limit_reached) {
     if (any_worker(workers, WorkerStatus::kUnbounded, false)) {
         return RaceStatus::kUnbounded;
     }
-    if (!has_solution && any_worker(workers, WorkerStatus::kUnboundedOrInfeasible, false)) {
-        return RaceStatus::kUnboundedOrInfeasible;
+    // Unbounded or infeasible, and a solution exists: unbounded.
+    if (any_worker(workers, WorkerStatus::kUnboundedOrInfeasible, false)) {
+        return has_solution ? RaceStatus::kUnbounded : RaceStatus::kUnboundedOrInfeasible;
     }
     if (!has_solution && any_worker(workers, WorkerStatus::kInfeasible, false)) {
         return RaceStatus::kInfeasible;

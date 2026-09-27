@@ -162,15 +162,17 @@ struct RaceResult {
 
 // The race's result once every worker has returned.
 //
-// Solution: the pool's best entry when it passes `model`'s check, else the
-// best worker solution that does; `winner` is its publisher.  Status, in
+// Solution: the better of the pool's best entry and the best worker
+// solution, each only if it passes `model`'s check (the pool's on a tie);
+// `winner` is its publisher.  Status, in
 // order: optimal if a worker proved it, the board stopped on optimality or
 // the gap, or a worker ended infeasible after importing while a solution
 // exists (the rule SCIP's concurrent mode uses: the worker's tree emptied
-// under a cutoff the pool's best solution set); else infeasible or
-// unbounded if a worker proved it without importing and no solution exists;
-// else time limit if it was reached; else error if every worker failed;
-// else interrupted.  Dual bound: the best of the board's and the workers'
+// under a cutoff the pool's best solution set); else unbounded if a worker
+// proved it without importing, or proved unbounded-or-infeasible while a
+// solution exists; else unbounded-or-infeasible or infeasible if a worker
+// proved it without importing and no solution exists; else time limit if it was reached; else error
+// if every worker failed; else interrupted.  Dual bound: the best of the board's and the workers'
 // final ones that are finite and consistent with the objective; a worker
 // whose tree emptied under an imported cutoff reports +inf (when
 // minimising), which is not.

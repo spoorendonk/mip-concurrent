@@ -295,6 +295,31 @@ TEST_CASE("a solution failing the final check is not reported", "[board][summary
     CHECK(result.gap == 0.75);
 }
 
+TEST_CASE("a worker's own solution better than the pool's best is reported", "[board][summary]") {
+    // The pool holds 5 from worker 0; worker 1's 4 never reached it (refused,
+    // or never published) but passes the check.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(0, at(5.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kStopped, 5.0, 1.0, at(5.0)));
+    workers.push_back(worker(WorkerStatus::kStopped, 4.0, 1.0, at(4.0)));
+    RaceResult result = mip_concurrent::summarize(std::move(workers), &pool, model, board, true);
+    CHECK(result.objective == 4.0);
+    CHECK(result.solution == at(4.0));
+    CHECK(result.winner == std::optional<std::size_t>(1));
+
+    // On a tie the pool's entry, and its publisher, are reported.
+    workers.clear();
+    workers.push_back(worker(WorkerStatus::kStopped, kInf, 1.0));
+    workers.push_back(worker(WorkerStatus::kStopped, 5.0, 1.0, at(5.0)));
+    result = mip_concurrent::summarize(std::move(workers), &pool, model, board, true);
+    CHECK(result.objective == 5.0);
+    CHECK(result.winner == std::optional<std::size_t>(0));
+}
+
 TEST_CASE("the reported dual bound is the best consistent one", "[board][summary]") {
     // Mirrored about 10 for a maximisation, as above.
     for (const Sense sense : {Sense::kMinimize, Sense::kMaximize}) {
@@ -347,6 +372,9 @@ TEST_CASE("the status follows the rule's order", "[board][summary]") {
           RaceStatus::kUnbounded);
     CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, StopReason::kNone, false,
                     false) == RaceStatus::kUnboundedOrInfeasible);
+    // With a solution, unbounded-or-infeasible can only be unbounded.
+    CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, StopReason::kNone, true,
+                    true) == RaceStatus::kUnbounded);
     CHECK(status_of(W{worker(WorkerStatus::kStopped)}, StopReason::kNone, true, true) ==
           RaceStatus::kTimeLimit);
     CHECK(status_of(W{worker(WorkerStatus::kError), worker(WorkerStatus::kError)},

@@ -162,6 +162,9 @@ TEST_CASE("check_portfolio checks every seat, not only the first K", "[portfolio
     // a race of K = 1 would take neither seat.
     CHECK_FALSE(check("[a]\n[b]\n[c]\nthreads = 4\n"));
     CHECK_FALSE(check("[a]\n[b]\nno_such_option = 1\n"));
+    // The race's gaps and a pruning bound, which would fake a proof.
+    CHECK_FALSE(check("[a]\nmip_rel_gap = 0.1\n"));
+    CHECK_FALSE(check("[a]\nobjective_bound = 0\n"));
     // A refused common option, which every seat runs with.
     CHECK_FALSE(check("solution_file = x.sol\n[a]\n"));
     // A portfolio without seats.
