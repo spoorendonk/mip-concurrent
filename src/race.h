@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -30,11 +31,23 @@ struct GapLimits {
     double absolute = 1e-6;
 };
 
+// What a worker runs.  A MIP solver can prove a bound; a heuristic only
+// ever finds solutions, and runs until the race's stop.
+enum class WorkerKind {
+    // A MIP solver; the worker adapter runs HiGHS.
+    kMip,
+    kLocalMip,
+    // FJ until the pool holds a solution, then LocalMIP (see the worker
+    // adapter).
+    kFj,
+};
+
 // What sets one worker apart from the others.  A settings portfolio fills one
 // per worker (see portfolio.h).
 struct WorkerConfig {
     // The portfolio seat the worker takes, for reports; may be empty.
     std::string name;
+    WorkerKind kind = WorkerKind::kMip;
     // The engine's random seed, non-negative.
     int seed = 0;
     // Applied on top of the engine's defaults, in order.
@@ -88,6 +101,13 @@ struct WorkerResult {
     double run_time_s = 0.0;
     ExchangeCounts exchange;
 };
+
+// Whether every MIP worker among `configs` ended in `kError`, `results`
+// holding their outcomes by index.  Heuristic workers never count: they
+// prove nothing, so a race whose MIP workers all failed has failed whatever
+// they found.
+bool all_mip_workers_failed(std::span<const WorkerConfig> configs,
+                            std::span<const WorkerResult> results);
 
 // Runs on worker `worker`'s own thread.  It must return soon after `stop` is
 // requested.

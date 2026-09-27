@@ -1,5 +1,7 @@
 #include "cli.h"
 
+#include "race.h"
+
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -30,6 +32,18 @@ std::optional<T> parse_number(std::string_view text) {
     return value;
 }
 
+// `value` as a count of at least `min` into `field`.
+std::expected<void, std::string> set_count(std::size_t& field, std::string_view arg,
+                                           std::string_view value, std::size_t min) {
+    const auto count = parse_number<std::size_t>(value);
+    if (!count || *count < min) {
+        return std::unexpected(
+            std::format("{} must be an integer of at least {}, got '{}'", arg, min, value));
+    }
+    field = *count;
+    return {};
+}
+
 // Sets the field of `cli` that option `arg` names from its `value`.
 std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
                                             std::string_view value) {
@@ -41,12 +55,7 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         }
         cli.time_limit_s = *limit;
     } else if (arg == "--workers") {
-        const auto workers = parse_number<std::size_t>(value);
-        if (!workers || *workers == 0) {
-            return std::unexpected(
-                std::format("--workers must be a positive integer, got '{}'", value));
-        }
-        cli.workers = *workers;
+        return set_count(cli.workers, arg, value, 1);
     } else if (arg == "--seed") {
         const auto seed = parse_number<int>(value);
         if (!seed || *seed < 0) {
@@ -65,6 +74,10 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         cli.config_path = value;
     } else if (arg == "--log-dir") {
         cli.log_dir = value;
+    } else if (arg == "--local-mip") {
+        return set_count(cli.local_mip, arg, value, 0);
+    } else if (arg == "--fj") {
+        return set_count(cli.fj, arg, value, 0);
     } else {
         return std::unexpected(std::format("unknown option '{}'", arg));
     }
@@ -75,6 +88,8 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
     CliArgs cli;
+    // Wins over any count, wherever it stands on the command line.
+    bool no_heuristics = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
         if (arg == "-h" || arg == "--help") {
@@ -88,6 +103,10 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             cli.model_path = arg;
             continue;
         }
+        if (arg == "--no-heuristics") {
+            no_heuristics = true;
+            continue;
+        }
         if (i + 1 == args.size()) {
             return std::unexpected(std::format("{} needs a value", arg));
         }
@@ -97,6 +116,16 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     }
     if (cli.model_path.empty()) {
         return std::unexpected("no model given");
+    }
+    if (no_heuristics) {
+        cli.local_mip = 0;
+        cli.fj = 0;
+    }
+    // Heuristic workers run until the race's stop, and the race does not yet
+    // stop by itself when its HiGHS workers are done, so without a time
+    // limit it would never end.  Dropped once the race does.
+    if (cli.local_mip + cli.fj > 0 && !(cli.time_limit_s < kNoTimeLimit)) {
+        return std::unexpected("--local-mip and --fj need a --time-limit");
     }
     return cli;
 }

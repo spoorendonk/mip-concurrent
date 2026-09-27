@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <span>
 #include <stop_token>
 #include <string_view>
 #include <thread>
@@ -30,6 +31,16 @@ std::string_view to_string(WorkerStatus status) {
             return "error";
     }
     return "error";
+}
+
+bool all_mip_workers_failed(std::span<const WorkerConfig> configs,
+                            std::span<const WorkerResult> results) {
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        if (configs[i].kind == WorkerKind::kMip && results[i].status != WorkerStatus::kError) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::vector<WorkerResult> race(std::size_t num_workers, double time_limit_s, std::stop_source stop,

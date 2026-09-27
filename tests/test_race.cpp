@@ -107,3 +107,22 @@ TEST_CASE("an exception in one worker stops the others and is rethrown", "[race]
     };
     REQUIRE_THROWS_AS(race(kWorkers, kUnlimited, {}, body), std::runtime_error);
 }
+
+TEST_CASE("a race has failed when every MIP worker has, whatever the heuristics did", "[race]") {
+    using mip_concurrent::WorkerConfig;
+    using mip_concurrent::WorkerKind;
+    std::vector<WorkerConfig> configs(3);
+    configs[2].kind = WorkerKind::kFj;
+    std::vector<WorkerResult> results(3);
+    results[0].status = WorkerStatus::kError;
+    results[1].status = WorkerStatus::kError;
+    results[2].status = WorkerStatus::kStopped;  // a heuristic's usual status
+    CHECK(mip_concurrent::all_mip_workers_failed(configs, results));
+
+    results[1].status = WorkerStatus::kOptimal;
+    CHECK_FALSE(mip_concurrent::all_mip_workers_failed(configs, results));
+
+    // A heuristic's error does not fail a race whose MIP worker succeeded.
+    results[2].status = WorkerStatus::kError;
+    CHECK_FALSE(mip_concurrent::all_mip_workers_failed(configs, results));
+}

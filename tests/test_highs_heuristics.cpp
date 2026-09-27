@@ -1,0 +1,399 @@
+// The heuristic workers against a real pool: what they publish is checked
+// and feasible, the race's stop ends them (FJ in the very callback that saw
+// it), FJ hands over to LocalMIP once the pool has a solution, and results
+// are in the model's own sense.  Stops are requested from the worker's own
+// `on_new_best` hook or before it starts, never after a sleep, so no case
+// depends on the clock.
+
+#include "exchange_pool.h"
+#include "feasibility.h"
+#include "heuristic_context.h"
+#include "Highs.h"
+#include "highs_heuristic_worker.h"
+#include "highs_original_model.h"
+#include "highs_worker.h"
+#include "race.h"
+#include "rng.h"
+#include "small_models.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using mip_concurrent::ExchangePool;
+using mip_concurrent::HeuristicModel;
+using mip_concurrent::OriginalModel;
+using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerKind;
+using mip_concurrent::WorkerResult;
+using mip_concurrent::WorkerStatus;
+
+namespace {
+
+const std::string kInstancesDir = INSTANCES_DIR;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kSmallMatrixValue = 1e-9;
+constexpr int kPoolCapacity = 10;
+
+HighsLp read(const std::string& path) {
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    REQUIRE(highs.readModel(path) == HighsStatus::kOk);
+    return highs.getLp();
+}
+
+// A model, the pool over it and the heuristics' view of it, as a race
+// builds them.
+struct Race {
+    explicit Race(HighsLp lp_in)
+        : lp(std::move(lp_in)),
+          original(*mip_concurrent::to_original_model(lp, kFeasTol)),
+          pool(original, kPoolCapacity),
+          heuristics(lp, kFeasTol, kSmallMatrixValue) {}
+
+    HighsLp lp;
+    OriginalModel original;
+    ExchangePool pool;
+    HeuristicModel heuristics;
+};
+
+WorkerConfig heuristic(WorkerKind kind) {
+    WorkerConfig config;
+    config.kind = kind;
+    return config;
+}
+
+// The worker on a thread of its own, as the race runs it, with its stop
+// requested from its own first new-best publish, on its own thread.  Returns
+// the result and the pool's version at the moment of the stop.
+struct StoppedRun {
+    WorkerResult result;
+    std::uint64_t version_at_stop = 0;
+};
+
+StoppedRun run_until_first_new_best(Race& race, const WorkerConfig& config) {
+    StoppedRun run;
+    std::stop_source stop;
+    std::jthread([&] {
+        run.result = mip_concurrent::run_heuristic_worker(
+            race.heuristics, config, stop.get_token(), race.pool, /*worker=*/0, [&] {
+                if (!stop.stop_requested()) {
+                    run.version_at_stop = race.pool.version();
+                    stop.request_stop();
+                }
+            });
+    }).join();
+    return run;
+}
+
+}  // namespace
+
+// The stop is requested on the worker's own thread from its first new-best
+// publish, and the run returns (a hang would fail on the ctest timeout).
+// That it returns because of the stop is shown by the pre-start case below,
+// not here: LocalMIP may also end on its own once it has nothing left to
+// search.  How soon a stop ends LocalMIP, at most one of its own polls
+// after the flag is set, is mip-heuristics' `run_until_stopped` contract,
+// tested there with its poll counters; they are compiled out here
+// (MIP_HEURISTICS_INSTRUMENT is off, to leave the solver binary as
+// benchmarked), and the effort the runner returns stays inside the worker.
+TEST_CASE("a LocalMIP worker publishes a checked solution and stops", "[heuristics][race]") {
+    Race race(read(kInstancesDir + "/egout.mps"));
+    const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kLocalMip));
+    INFO(run.result.detail);
+    CHECK(run.result.status == WorkerStatus::kStopped);
+    CHECK(run.result.detail == "local-mip");
+    CHECK(run.version_at_stop >= 1);
+    CHECK(is_feasible(race.lp, run.result.solution));
+    // Its own best is the pool's: it is the only publisher.
+    CHECK(run.result.primal_bound == Catch::Approx(race.pool.best_objective()));
+    CHECK(run.result.dual_bound == -kInf);
+    CHECK(run.result.run_time_s > 0.0);
+}
+
+TEST_CASE("an FJ worker publishes nothing after the stop", "[heuristics][race]") {
+    Race race(read(kInstancesDir + "/egout.mps"));
+    const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kFj));
+    INFO(run.result.detail);
+    CHECK(run.result.status == WorkerStatus::kStopped);
+    // Nothing is published after the publish that requested the stop, and
+    // LocalMIP never starts.  FJ's own hand-over to LocalMIP, once the pool
+    // holds a solution, would end its FJ phase here too; the pre-start case
+    // below is the one that shows the stop alone ending FJ.
+    CHECK(run.version_at_stop == 1);
+    CHECK(race.pool.version() == run.version_at_stop);
+    CHECK(run.result.detail == "fj");
+    CHECK(is_feasible(race.lp, run.result.solution));
+}
+
+TEST_CASE("an FJ worker hands over to LocalMIP once the pool has a solution",
+          "[heuristics][race]") {
+    Race race(read(kInstancesDir + "/egout.mps"));
+    // A feasible but poor solution from another worker: HiGHS's first
+    // incumbent with presolve and its own heuristics off.
+    std::vector<double> first;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", 1);
+        highs.setOptionValue("mip_max_improving_sols", 1);
+        highs.setOptionValue("presolve", "off");
+        highs.setOptionValue("mip_heuristic_effort", 0.0);
+        highs.setOptionValue("mip_heuristic_fj_effort", 0.0);
+        highs.setOptionValue("mip_heuristic_fpr_effort", 0.0);
+        highs.setOptionValue("mip_heuristic_local_mip_effort", 0.0);
+        REQUIRE(highs.passModel(race.lp) == HighsStatus::kOk);
+        highs.run();
+        first = highs.getSolution().col_value;
+    }).join();
+    REQUIRE(race.pool.publish(/*worker=*/1, first) != mip_concurrent::PublishResult::kInvalid);
+    const double first_objective = race.pool.best_objective();
+
+    const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kFj));
+    INFO(run.result.detail);
+    CHECK(run.result.status == WorkerStatus::kStopped);
+    CHECK(run.result.detail == "fj, then local-mip");
+    // The stop came from a publish that beat the other worker's solution.
+    CHECK(race.pool.best_objective() < first_objective);
+}
+
+TEST_CASE("a stop requested before the start ends a heuristic worker at once",
+          "[heuristics][race]") {
+    Race race(read(kInstancesDir + "/egout.mps"));
+    for (const WorkerKind kind : {WorkerKind::kLocalMip, WorkerKind::kFj}) {
+        std::stop_source stop;
+        stop.request_stop();
+        WorkerResult result;
+        std::jthread([&] {
+            result = mip_concurrent::run_heuristic_worker(race.heuristics, heuristic(kind),
+                                                          stop.get_token(), race.pool, 0);
+        }).join();
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kStopped);
+        // Neither FJ nor, after it, LocalMIP gets to run an attempt: nothing
+        // is published.  Without the stop, FJ would run until the pool held
+        // a solution, its own.
+        CHECK(result.detail == (kind == WorkerKind::kFj ? "fj" : "local-mip"));
+        CHECK(race.pool.version() == 0);
+    }
+}
+
+TEST_CASE("a heuristic worker reports a maximization in its own sense", "[heuristics][race]") {
+    // max x + y  s.t.  x + y <= 1.5,  x, y binary: optimum 1.
+    Race race(two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0));
+    const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kLocalMip));
+    INFO(run.result.detail);
+    REQUIRE_FALSE(run.result.solution.empty());
+    CHECK(run.result.primal_bound == Catch::Approx(race.pool.best_objective()));
+    CHECK(run.result.primal_bound >= 0.0);
+    CHECK(run.result.dual_bound == kInf);
+}
+
+TEST_CASE("the heuristic model refuses what mip-heuristics cannot search", "[heuristics]") {
+    HighsLp lp = two_integer_mip(ObjSense::kMinimize, 0.0, kInf, 1.0);
+    lp.integrality_[0] = HighsVarType::kSemiContinuous;
+    CHECK_THROWS_AS(HeuristicModel(lp, kFeasTol, kSmallMatrixValue), std::invalid_argument);
+}
+
+TEST_CASE("a HiGHS worker imports what a LocalMIP worker published", "[heuristics][race]") {
+    // Worker 0 is LocalMIP; worker 1, HiGHS, starts once the pool holds
+    // LocalMIP's first solution.  Its first user-solution poll comes after
+    // setup, before HiGHS has an incumbent of its own, so it must supply that
+    // solution, and HiGHS adopts it.  The pool never offers a worker its own
+    // entries, and LocalMIP is the only other publisher, so every import is
+    // LocalMIP's.  The HiGHS body then requests the stop, as the race's
+    // termination does once its last MIP worker returns.
+    Race race(read(kInstancesDir + "/egout.mps"));
+    std::stop_source stop;
+    const std::vector<WorkerResult> results = mip_concurrent::race(
+        2, mip_concurrent::kNoTimeLimit, stop, [&](std::size_t worker, std::stop_token token) {
+            if (worker == 0) {
+                return mip_concurrent::run_heuristic_worker(
+                    race.heuristics, heuristic(WorkerKind::kLocalMip), token, race.pool, 0);
+            }
+            while (race.pool.version() == 0) {
+                std::this_thread::yield();
+            }
+            WorkerResult highs = mip_concurrent::run_highs_worker(
+                race.lp, WorkerConfig{}, std::move(token),
+                std::chrono::steady_clock::time_point::max(), &race.pool, 1);
+            stop.request_stop();
+            return highs;
+        });
+    const WorkerResult& local_mip = results[0];
+    const WorkerResult& highs = results[1];
+    INFO(local_mip.detail << " / " << highs.detail);
+    CHECK(local_mip.status == WorkerStatus::kStopped);
+    CHECK(local_mip.exchange.published >= 1);
+    CHECK(local_mip.exchange.imported == 0);
+    CHECK(highs.status == WorkerStatus::kOptimal);
+    CHECK(highs.exchange.imported >= 1);
+}
+
+TEST_CASE("race_highs races heuristic workers beside HiGHS workers", "[heuristics][race]") {
+    // The race ends at its time limit: the heuristic workers return only on
+    // the stop.  The outcome asserted is the mechanism, not what the limit
+    // allowed each worker to find.
+    const HighsLp lp = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs(3);
+    configs[1].kind = WorkerKind::kLocalMip;
+    configs[2].kind = WorkerKind::kFj;
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(lp, configs, /*time_limit_s=*/0.5, {}).workers;
+    REQUIRE(results.size() == 3);
+    INFO(results[0].detail);
+    CHECK((results[0].status == WorkerStatus::kOptimal ||
+           results[0].status == WorkerStatus::kStopped));
+    for (std::size_t i = 1; i < results.size(); ++i) {
+        INFO(results[i].detail);
+        CHECK(results[i].status == WorkerStatus::kStopped);
+        CHECK(results[i].dual_bound == -kInf);
+        if (!results[i].solution.empty()) {
+            CHECK(is_feasible(lp, results[i].solution));
+        }
+    }
+}
+
+TEST_CASE("heuristic workers search to the tightest HiGHS tolerance", "[heuristics]") {
+    std::vector<WorkerConfig> configs(3);
+    configs[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-5"}};
+    configs[1].options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
+    // A heuristic worker's options are not read, so its tolerance is none.
+    configs[2].kind = WorkerKind::kLocalMip;
+    configs[2].options = {{.name = "mip_feasibility_tolerance", .value = "1e-9"}};
+    CHECK(mip_concurrent::heuristic_tolerance(configs) == 1e-7);
+    CHECK(mip_concurrent::exchange_tolerance(configs) == 1e-5);
+    // No HiGHS worker at all: HiGHS's default.
+    const std::vector<WorkerConfig> heuristics_only(1, heuristic(WorkerKind::kFj));
+    CHECK(mip_concurrent::heuristic_tolerance(heuristics_only) == 1e-6);
+}
+
+TEST_CASE("a model the heuristics refuse is raced by the HiGHS workers alone",
+          "[heuristics][race]") {
+    // An integer column bounded [0.3, 0.7] holds no integer: mip-heuristics
+    // refuses the model, which HiGHS solves as infeasible.
+    HighsLp lp = two_integer_mip(ObjSense::kMinimize, -kInf, kInf, 1.0);
+    lp.col_lower_[0] = 0.3;
+    lp.col_upper_[0] = 0.7;
+    std::vector<WorkerConfig> configs(3);
+    configs[1].kind = WorkerKind::kLocalMip;
+    configs[2].kind = WorkerKind::kFj;
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(lp, configs, mip_concurrent::kNoTimeLimit, {}).workers;
+    INFO(results[0].detail);
+    CHECK(results[0].status == WorkerStatus::kInfeasible);
+    for (std::size_t i = 1; i < results.size(); ++i) {
+        INFO(results[i].detail);
+        CHECK(results[i].status == WorkerStatus::kError);
+        CHECK(results[i].detail.contains("cannot search this model"));
+    }
+}
+
+TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
+    Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
+    const RestartSource source = mip_concurrent::pool_restart_source(race.pool);
+    Rng rng(1);
+    std::vector<double> out;
+    CHECK_FALSE(source(rng, out));  // an empty pool
+
+    const std::vector<double> pooled = {1.0, 0.0};
+    REQUIRE(race.pool.publish(/*worker=*/1, pooled) != mip_concurrent::PublishResult::kInvalid);
+    REQUIRE(source(rng, out));
+    CHECK(out == pooled);  // the one entry, copied
+}
+
+TEST_CASE("a LocalMIP worker's first start is the pooled point", "[heuristics][race]") {
+    // x + y >= 1 over binaries, minimising x + y, and a continuous column z
+    // in no row and with no cost: no search ever moves it, so every solution
+    // the worker finds keeps the z it started from.  The pool holds the poor
+    // point (1, 1) with z = 7.25; slot 0 takes its first start from the
+    // restart source unperturbed, so the improvement it publishes, and the
+    // stop with it, carries z = 7.25.  A start of its own would not.
+    HighsLp lp;
+    lp.num_col_ = 3;
+    lp.num_row_ = 1;
+    lp.sense_ = ObjSense::kMinimize;
+    lp.col_cost_ = {1.0, 1.0, 0.0};
+    lp.col_lower_ = {0.0, 0.0, 0.0};
+    lp.col_upper_ = {1.0, 1.0, 10.0};
+    lp.row_lower_ = {1.0};
+    lp.row_upper_ = {kInf};
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = 3;
+    lp.a_matrix_.num_row_ = 1;
+    lp.a_matrix_.start_ = {0, 1, 2, 2};
+    lp.a_matrix_.index_ = {0, 0};
+    lp.a_matrix_.value_ = {1.0, 1.0};
+    lp.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger, HighsVarType::kContinuous};
+    Race race(std::move(lp));
+    constexpr double kMarker = 7.25;
+    REQUIRE(race.pool.publish(/*worker=*/1, {1.0, 1.0, kMarker}) ==
+            mip_concurrent::PublishResult::kNewBest);
+
+    const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kLocalMip));
+    INFO(run.result.detail);
+    REQUIRE(run.result.solution.size() == 3);
+    CHECK(run.result.primal_bound == Catch::Approx(1.0));
+    CHECK(run.result.solution[2] == kMarker);
+}
+
+TEST_CASE("a heuristic worker publishes only what beats the pool's best", "[heuristics]") {
+    Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
+    constexpr double kMin = 1.0;
+    CHECK(mip_concurrent::improves_on_pool(race.pool, kMin, 5.0));  // an empty pool
+    REQUIRE(race.pool.publish(/*worker=*/1, {1.0, 1.0}) == mip_concurrent::PublishResult::kNewBest);
+    CHECK(mip_concurrent::improves_on_pool(race.pool, kMin, 1.0));
+    CHECK_FALSE(mip_concurrent::improves_on_pool(race.pool, kMin, 2.0));  // equal
+    // The pool's best found again, an ulp or so lower.
+    CHECK_FALSE(mip_concurrent::improves_on_pool(race.pool, kMin, 2.0 - 1e-12));
+    CHECK_FALSE(mip_concurrent::improves_on_pool(race.pool, kMin, 3.0));
+
+    // A maximisation: the view's objective is the negated original one.
+    Race max_race(two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0));
+    constexpr double kMax = -1.0;
+    CHECK(mip_concurrent::improves_on_pool(max_race.pool, kMax, 0.0));  // an empty pool
+    REQUIRE(max_race.pool.publish(/*worker=*/1, {0.0, 0.0}) ==
+            mip_concurrent::PublishResult::kNewBest);
+    CHECK(mip_concurrent::improves_on_pool(max_race.pool, kMax, -1.0));  // x + y = 1
+    CHECK_FALSE(mip_concurrent::improves_on_pool(max_race.pool, kMax, 0.0));
+}
+
+TEST_CASE("a LocalMIP worker does not publish a solution the pool already beats",
+          "[heuristics][race]") {
+    // The pool already holds the optimum of p0548, a pure binary model, so
+    // no point within the feasibility tolerance beats it either.  The race's
+    // time limit ends the worker, whatever it found: nothing it finds can
+    // beat the pool, so it publishes nothing.  Without the filter it would
+    // publish what it finds, and the pool, not yet full, would admit it.
+    Race race(read(kInstancesDir + "/p0548.mps"));
+    std::vector<double> optimum;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", 1);
+        REQUIRE(highs.passModel(race.lp) == HighsStatus::kOk);
+        REQUIRE(highs.run() == HighsStatus::kOk);
+        optimum = highs.getSolution().col_value;
+    }).join();
+    REQUIRE(race.pool.publish(/*worker=*/1, optimum) == mip_concurrent::PublishResult::kNewBest);
+    const std::uint64_t version = race.pool.version();
+
+    const std::vector<WorkerResult> results = mip_concurrent::race(
+        1, /*time_limit_s=*/0.2, {}, [&](std::size_t, const std::stop_token& token) {
+            return mip_concurrent::run_heuristic_worker(
+                race.heuristics, heuristic(WorkerKind::kLocalMip), token, race.pool, 0);
+        });
+    CHECK(results[0].exchange.published == 0);
+    CHECK(results[0].exchange.publish_refused == 0);
+    CHECK(race.pool.version() == version);
+}

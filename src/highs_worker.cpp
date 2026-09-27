@@ -3,6 +3,7 @@
 #include "exchange_pool.h"
 #include "Highs.h"
 #include "highs_exchange.h"
+#include "highs_heuristic_worker.h"
 #include "highs_original_model.h"
 #include "original_model.h"
 #include "race_board.h"
@@ -284,7 +285,7 @@ std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs
         // configure time, so it counts for nothing here.
         double tolerance = default_tolerance;
         for (const OptionSetting& option : config.options) {
-            if (option.name == kName &&
+            if (config.kind == WorkerKind::kMip && option.name == kName &&
                 parser.setOptionValue(option.name, option.value) != HighsStatus::kError) {
                 tolerance = parser.getOptions().mip_feasibility_tolerance;
             }
@@ -296,6 +297,20 @@ std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs
 
 namespace {
 
+// The MIP workers' entries of `tolerances`, one per config: a heuristic
+// worker's counts for nothing.
+std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
+                                   std::span<const double> tolerances) {
+    std::vector<double> mip;
+    mip.reserve(configs.size());
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        if (configs[i].kind == WorkerKind::kMip) {
+            mip.push_back(tolerances[i]);
+        }
+    }
+    return mip;
+}
+
 // The loosest of `tolerances`; HiGHS's default when there are none.
 double loosest_of(std::span<const double> tolerances) {
     return tolerances.empty() ? Highs{}.getOptions().mip_feasibility_tolerance
@@ -305,29 +320,58 @@ double loosest_of(std::span<const double> tolerances) {
 }  // namespace
 
 double exchange_tolerance(std::span<const WorkerConfig> configs) {
-    return loosest_of(feasibility_tolerances(configs));
+    return loosest_of(mip_tolerances(configs, feasibility_tolerances(configs)));
+}
+
+double heuristic_tolerance(std::span<const WorkerConfig> configs) {
+    const std::vector<double> mip = mip_tolerances(configs, feasibility_tolerances(configs));
+    return mip.empty() ? Highs{}.getOptions().mip_feasibility_tolerance : std::ranges::min(mip);
 }
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps) {
+    const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
+    const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));
+    const bool has_heuristics = mip_workers < configs.size();
+    if (has_heuristics && !exchange) {
+        throw std::invalid_argument(
+            "heuristic workers need the solution pool, which a race "
+            "without exchange does not have");
+    }
     // The original model the final solution is re-checked against, and the
     // race's exchange pool checks every published one against.  At the
-    // loosest worker tolerance (see `exchange_tolerance`).
+    // loosest MIP worker tolerance (see `exchange_tolerance`).
     const std::vector<double> tolerances = feasibility_tolerances(configs);
-    const double loosest = loosest_of(tolerances);
+    const double loosest = loosest_of(mip_tolerances(configs, tolerances));
     auto made = to_original_model(model, loosest);
     if (!made) {
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
     }
     const OriginalModel original = std::move(*made);
-    // The pool and the board, owned here for the race's duration.  Every
-    // config is a MIP worker until the race has heuristic ones.
+    // The pool and the board, owned here for the race's duration.  The board
+    // counts the MIP workers only: a heuristic worker proves nothing and
+    // returns only on the race's stop.
     std::optional<ExchangePool> pool;
     if (exchange) {
         pool.emplace(original, kExchangeCapacity);
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
-    RaceBoard board(shared, original.sense, stop, gaps, configs.size());
+    RaceBoard board(shared, original.sense, stop, gaps, mip_workers);
+    // The heuristic workers' view of the model, built once and read by all
+    // of them.  At the tightest MIP worker's tolerance, so each MIP worker
+    // can import what they publish.
+    std::optional<HeuristicModel> heuristics;
+    std::string heuristics_refused;
+    if (has_heuristics) {
+        try {
+            heuristics.emplace(model, heuristic_tolerance(configs),
+                               HighsOptions{}.small_matrix_value);
+        } catch (const std::invalid_argument& refused) {
+            // The HiGHS workers race alone and decide the model as they
+            // would without the heuristic workers, which report the refusal.
+            heuristics_refused = refused.what();
+        }
+    }
 
     using Clock = std::chrono::steady_clock;
     // The race's deadline, which every worker's own HiGHS limit counts down to.
@@ -339,9 +383,18 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     std::vector<WorkerResult> workers =
         race(configs.size(), time_limit_s, std::move(stop),
              [&](std::size_t worker, std::stop_token token) {
-                 WorkerResult result = run_highs_worker(model, configs[worker], std::move(token),
-                                                        deadline, shared, static_cast<int>(worker),
-                                                        &board, tolerances[worker] == loosest);
+                 const WorkerConfig& config = configs[worker];
+                 if (!is_mip(config)) {
+                     if (!heuristics) {
+                         return WorkerResult{.status = WorkerStatus::kError,
+                                             .detail = heuristics_refused};
+                     }
+                     return run_heuristic_worker(*heuristics, config, token, *shared,
+                                                 static_cast<int>(worker));
+                 }
+                 WorkerResult result = run_highs_worker(model, config, std::move(token), deadline,
+                                                        shared, static_cast<int>(worker), &board,
+                                                        tolerances[worker] == loosest);
                  board.worker_done(result.status, result.exchange.imported > 0,
                                    tolerances[worker] == loosest);
                  return result;

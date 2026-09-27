@@ -117,6 +117,13 @@ std::expected<void, std::string> set_seed(Portfolio& portfolio, std::string_view
     return {};
 }
 
+// `seed` in the engine's seed range, [0, 2^31); `%` alone keeps a negative
+// sign.
+int wrap_seed(std::int64_t seed) {
+    constexpr std::int64_t kSeedRange = std::int64_t{std::numeric_limits<int>::max()} + 1;
+    return static_cast<int>(((seed % kSeedRange) + kSeedRange) % kSeedRange);
+}
+
 }  // namespace
 
 std::expected<Portfolio, std::string> parse_portfolio(std::string_view text) {
@@ -191,7 +198,6 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config) {
 
 std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t workers,
                                        int base_seed) {
-    constexpr std::int64_t kSeedRange = std::int64_t{std::numeric_limits<int>::max()} + 1;
     const WorkerConfig plain;
     const std::span<const WorkerConfig> seats =
         portfolio.seats.empty() ? std::span(&plain, 1) : std::span(portfolio.seats);
@@ -205,13 +211,27 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
         const auto cycle = static_cast<std::int64_t>(i / seats.size());
         const std::int64_t seed = std::int64_t{base_seed} + seat.seed + (stride * cycle);
         configs[i].name = seat.name;
-        configs[i].seed = static_cast<int>(((seed % kSeedRange) + kSeedRange) % kSeedRange);
+        configs[i].seed = wrap_seed(seed);
         configs[i].options.reserve(portfolio.common.size() + seat.options.size());
         configs[i].options.assign(portfolio.common.begin(), portfolio.common.end());
         configs[i].options.insert(configs[i].options.end(), seat.options.begin(),
                                   seat.options.end());
     }
     return configs;
+}
+
+void add_heuristic_workers(std::vector<WorkerConfig>& configs, std::size_t local_mip,
+                           std::size_t fj, int base_seed) {
+    configs.reserve(configs.size() + local_mip + fj);
+    const auto add = [&](std::size_t count, WorkerKind kind, std::string_view name) {
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::int64_t seed =
+                std::int64_t{base_seed} + static_cast<std::int64_t>(configs.size());
+            configs.push_back({.name = std::string(name), .kind = kind, .seed = wrap_seed(seed)});
+        }
+    };
+    add(local_mip, WorkerKind::kLocalMip, "local-mip");
+    add(fj, WorkerKind::kFj, "fj");
 }
 
 }  // namespace mip_concurrent

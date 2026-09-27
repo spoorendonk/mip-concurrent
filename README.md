@@ -27,9 +27,10 @@ To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` 
 ```
 mip-concurrent <model> [--time-limit s] [--workers k] [--seed s] [--config file] [--log-dir dir]
                [--mip-rel-gap g] [--mip-abs-gap g]
+               [--local-mip n] [--fj n] [--no-heuristics]
 ```
 
-Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), each on a seat of a settings portfolio. The race stops when a worker proves the model optimal, infeasible or unbounded, when the best shared solution and the best proven dual bound are within the race's gap (`--mip-rel-gap`, default 1e-4, and `--mip-abs-gap`, default 1e-6, HiGHS's own options and defaults, held race-wide), at the wall-clock limit, or when every worker has returned. It prints each worker's seat, status, primal and dual bound, run time and exchange counts (solutions published, imported, and imported but rejected), then the race's status and why it stopped, the objective of the best solution (re-checked against the model), the best dual bound, the gap and the worker whose solution it is. A worker that ends infeasible after importing a solution has proved that solution optimal, as in SCIP's concurrent mode. Proofs and dual bounds count only from workers at the race's feasibility tolerance, the loosest any seat runs with: a seat configured tighter can call infeasible, or prove optimal, what the race's tolerance improves on. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
+Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), each on a seat of a settings portfolio. The race stops when a worker proves the model optimal, infeasible or unbounded, when the best shared solution and the best proven dual bound are within the race's gap (`--mip-rel-gap`, default 1e-4, and `--mip-abs-gap`, default 1e-6, HiGHS's own options and defaults, held race-wide), at the wall-clock limit, or when every worker has returned. It prints each worker's seat, status, primal and dual bound, run time and exchange counts (solutions published, imported, and imported but rejected), then the race's status and why it stopped, the objective of the best solution (re-checked against the model), the best dual bound, the gap and the worker whose solution it is. A worker that ends infeasible after importing a solution has proved that solution optimal, as in SCIP's concurrent mode. Proofs and dual bounds count only from workers at the race's feasibility tolerance, the loosest any seat runs with: a seat configured tighter can call infeasible, or prove optimal, what the race's tolerance improves on. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one HiGHS worker ended without an error, 1 when every HiGHS worker failed or the model or config could not be used, and 2 for a usage error.
 
 ### Portfolio
 
@@ -49,6 +50,19 @@ The built-in portfolio has eight seats. It follows the ten-setting SCIP portfoli
 | 7 | `fast-branching` | no strong branching, no symmetry detection | off |
 
 `--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats and `seed = n` setting a seat's offset (default: its index). Seat names are unique, and `seed` appears at most once per seat, inside it, with a value from 0 to 2^20 - 1. Seats in the file replace the built-in ones, and options before its first header are shared by its seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit`, the logging options and the gaps `mip_rel_gap` and `mip_abs_gap` itself and refuses them in a config. It also refuses the options that would change what a worker's result means to the race (`objective_bound`, `solve_relaxation`, `user_objective_scale`, `user_bound_scale`), those that change the model HiGHS solves (`infinite_cost`, `infinite_bound`, `small_matrix_value`, `large_matrix_value`), and every option that makes HiGHS write a file.
+
+### Heuristic workers
+
+`--local-mip n` and `--fj n` add LocalMIP and FJ worker threads beside the `k` HiGHS workers, as the paper's perpetual local search (ReXiLS, §2.3). Each runs [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics)' continuous runner for the whole race:
+- it publishes every solution it finds that beats the pool's best, as the paper's worker does, and the pool checks it against the original model;
+- when its search stalls, it restarts from the pool's best solution or a crossover of pooled ones;
+- an FJ worker runs FJ until the pool holds a solution and then LocalMIP, our reading of "FJ early on".
+
+They search at the tightest HiGHS worker's feasibility tolerance, so every HiGHS worker can import what they publish. They prove nothing: their dual bound is always the worst one. They end only at the race's stop. Until the race ends itself when its last HiGHS worker returns (#10), the counts default to 0 and `--local-mip`/`--fj` require a `--time-limit`, since the race would otherwise not end. `--no-heuristics` sets both counts to 0, wherever it stands on the command line. If mip-heuristics cannot search the model, the heuristic workers end at once with an error and the HiGHS workers race alone.
+
+Deviations from the paper:
+- The heuristic workers search the original model, not a minimally presolved one, so every solution is already in the pool's space.
+- A race without solution exchange refuses heuristic workers, since they only feed and read the pool. The "no exchange" ablation therefore also drops LocalMIP and FJ.
 
 ## Known limitations
 

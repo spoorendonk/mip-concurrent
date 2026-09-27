@@ -256,3 +256,24 @@ TEST_CASE("a portfolio without seats seeds workers in turn", "[portfolio]") {
         CHECK(names(configs[i].options) == std::vector<std::string>{"mip_rel_gap"});
     }
 }
+
+TEST_CASE("heuristic workers follow the HiGHS workers", "[portfolio]") {
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 2, 100);
+    mip_concurrent::add_heuristic_workers(configs, 2, 1, 100);
+    REQUIRE(configs.size() == 5);
+    CHECK(configs[0].kind == mip_concurrent::WorkerKind::kMip);
+    CHECK(configs[1].kind == mip_concurrent::WorkerKind::kMip);
+    for (std::size_t i = 2; i < 4; ++i) {
+        CHECK(configs[i].kind == mip_concurrent::WorkerKind::kLocalMip);
+        CHECK(configs[i].name == "local-mip");
+        CHECK(configs[i].options.empty());
+    }
+    CHECK(configs[4].kind == mip_concurrent::WorkerKind::kFj);
+    CHECK(configs[4].name == "fj");
+    CHECK(configs[2].seed == 102);
+    CHECK(configs[4].seed == 104);
+
+    std::vector<WorkerConfig> none;
+    mip_concurrent::add_heuristic_workers(none, 0, 0, 0);
+    CHECK(none.empty());
+}

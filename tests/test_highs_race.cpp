@@ -8,6 +8,7 @@
 #include "Highs.h"
 #include "highs_worker.h"
 #include "race.h"
+#include "small_models.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -19,6 +20,7 @@
 #include <latch>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -74,28 +76,6 @@ WorkerResult solve_on_fresh_thread(const HighsLp& model, std::stop_token stop,
         result = mip_concurrent::run_highs_worker(model, config, std::move(stop), deadline);
     }).join();
     return result;
-}
-
-// Two integer columns in [0, upper] with objective x + y and one row
-// row_lower <= x + y <= row_upper.
-HighsLp two_integer_mip(ObjSense sense, double row_lower, double row_upper, double upper) {
-    HighsLp model;
-    model.num_col_ = 2;
-    model.num_row_ = 1;
-    model.sense_ = sense;
-    model.col_cost_ = {1.0, 1.0};
-    model.col_lower_ = {0.0, 0.0};
-    model.col_upper_ = {upper, upper};
-    model.row_lower_ = {row_lower};
-    model.row_upper_ = {row_upper};
-    model.a_matrix_.format_ = MatrixFormat::kColwise;
-    model.a_matrix_.num_col_ = 2;
-    model.a_matrix_.num_row_ = 1;
-    model.a_matrix_.start_ = {0, 1, 2};
-    model.a_matrix_.index_ = {0, 0};
-    model.a_matrix_.value_ = {1.0, 1.0};
-    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
-    return model;
 }
 
 std::string read_file(const std::filesystem::path& path) {
@@ -321,4 +301,12 @@ TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]")
         INFO(name);
         CHECK_FALSE(check(std::string(name), "1"));
     }
+}
+
+TEST_CASE("race_highs refuses a heuristic worker without the solution pool", "[highs]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs = seeded_configs(2);
+    configs[1].kind = mip_concurrent::WorkerKind::kLocalMip;
+    CHECK_THROWS_AS(mip_concurrent::race_highs(model, configs, kUnlimited, {}, /*exchange=*/false),
+                    std::invalid_argument);
 }

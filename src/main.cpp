@@ -123,18 +123,17 @@ int run(std::span<const std::string_view> args) {
     std::vector<WorkerConfig> configs =
         mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
     if (!cli->log_dir.empty()) {
+        // The HiGHS workers only: a heuristic worker writes no log.
         for (std::size_t i = 0; i < configs.size(); ++i) {
             configs[i].log_file =
                 (std::filesystem::path(cli->log_dir) / std::format("worker_{}.log", i)).string();
         }
     }
+    mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps);
     print_result(race, configs);
-    const bool all_failed = std::ranges::all_of(race.workers, [](const auto& r) {
-        return r.status == mip_concurrent::WorkerStatus::kError;
-    });
-    return all_failed ? 1 : 0;
+    return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }
 
 }  // namespace

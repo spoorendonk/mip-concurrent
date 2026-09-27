@@ -15,6 +15,7 @@ inline constexpr std::string_view kUsage =
     "usage: mip-concurrent <model> [--time-limit s] [--workers k] [--seed s]\n"
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
+    "                      [--local-mip n] [--fj n] [--no-heuristics]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --workers k     racing workers; they take the portfolio's first k seats, cycling\n"
@@ -28,9 +29,16 @@ inline constexpr std::string_view kUsage =
     "  --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option\n"
     "                  (default: 1e-4); a config may not set it per seat\n"
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
+    "  --local-mip n   LocalMIP worker threads beside the k HiGHS workers (default: 0)\n"
+    "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
+    "                  (default: 0)\n"
+    "  --no-heuristics neither, whatever --local-mip and --fj say\n"
     "\n"
-    "Exit status: 0 when at least one worker ended without an error, 1 when every\n"
-    "worker failed or the model or config could not be used, 2 for a usage error.\n";
+    "LocalMIP and FJ workers run until the race's stop, so they need a --time-limit.\n"
+    "\n"
+    "Exit status: 0 when at least one HiGHS worker ended without an error, 1 when\n"
+    "every HiGHS worker failed or the model or config could not be used, 2 for a\n"
+    "usage error.\n";
 
 struct CliArgs {
     std::string model_path;
@@ -41,6 +49,9 @@ struct CliArgs {
     std::string config_path;
     std::string log_dir;
     GapLimits gaps;
+    // Heuristic worker threads beside the HiGHS workers.
+    std::size_t local_mip = 0;
+    std::size_t fj = 0;
     bool help = false;
 };
 
