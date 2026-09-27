@@ -5,12 +5,14 @@
 
 #include "race.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class HighsLp;
@@ -20,6 +22,30 @@ namespace mip_concurrent {
 // Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
+
+// Options a config may not set.  The first seven the worker sets itself.  The
+// rest make HiGHS write a file, the same one from every worker: the file names,
+// and the switches that write the model, solution, basis or matrix image.
+inline constexpr std::array<std::string_view, 18> kRefusedOptions = {
+    "threads",
+    "parallel",
+    "random_seed",
+    "time_limit",
+    "output_flag",
+    "log_to_console",
+    "log_file",
+    "solution_file",
+    "write_solution_to_file",
+    "write_model_file",
+    "write_model_to_file",
+    "write_presolved_model_file",
+    "write_presolved_model_to_file",
+    "write_basis_file",
+    "write_iis_model_file",
+    "mip_improving_solution_file",
+    "write_matrix_image",
+    "write_hessian_image",
+};
 
 // Checks `options` against HiGHS on the calling thread: every name must exist
 // and take its value, and none may be one the worker sets itself (threads,

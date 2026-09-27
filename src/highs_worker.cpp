@@ -3,11 +3,12 @@
 #include "Highs.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <fstream>
+#include <ios>
 #include <limits>
 #include <span>
 #include <stop_token>
@@ -21,29 +22,6 @@ namespace mip_concurrent {
 namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
-
-// Options a config may not set.  The first seven the worker sets itself (see
-// `configure`).  The rest make HiGHS write a file, the same one from every
-// worker: the file names, and the switches that write the model, solution,
-// basis or matrix image.
-constexpr std::array<std::string_view, 18> kRefusedOptions = {"threads",
-                                                              "parallel",
-                                                              "random_seed",
-                                                              "time_limit",
-                                                              "output_flag",
-                                                              "log_to_console",
-                                                              "log_file",
-                                                              "solution_file",
-                                                              "write_solution_to_file",
-                                                              "write_model_file",
-                                                              "write_model_to_file",
-                                                              "write_presolved_model_file",
-                                                              "write_presolved_model_to_file",
-                                                              "write_basis_file",
-                                                              "write_iis_model_file",
-                                                              "mip_improving_solution_file",
-                                                              "write_matrix_image",
-                                                              "write_hessian_image"};
 
 template <typename T>
 std::expected<void, std::string> set_option(Highs& highs, const std::string& name, const T& value) {
@@ -80,6 +58,11 @@ std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& con
             .and_then([&] { return set_option(highs, "parallel", kHighsOffString); })
             .and_then([&] { return set_option(highs, "random_seed", HighsInt{config.seed}); });
     if (set && !config.log_file.empty()) {
+        // HiGHS appends to its log file and ignores a failed open: start the
+        // file empty here, and refuse a path that cannot be written.
+        if (!std::ofstream(config.log_file, std::ios::trunc)) {
+            return std::unexpected(std::format("cannot write log file '{}'", config.log_file));
+        }
         set = set_option(highs, "log_to_console", false)
                   .and_then([&] { return set_option(highs, "log_file", config.log_file); })
                   .and_then([&] { return set_option(highs, "output_flag", true); });

@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -191,6 +192,8 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
     std::vector<WorkerConfig> configs = seeded_configs(2);
     for (std::size_t i = 0; i < configs.size(); ++i) {
         configs[i].log_file = (dir / std::format("worker_{}.log", i)).string();
+        // A previous run's log, which HiGHS alone would append to.
+        std::ofstream(configs[i].log_file) << "Running HiGHS from an earlier run\n";
     }
     const std::vector<WorkerResult> results =
         mip_concurrent::race_highs(model, configs, kUnlimited, {});
@@ -198,13 +201,39 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
         CHECK(results[i].status == WorkerStatus::kOptimal);
         const std::string log = read_file(configs[i].log_file);
         INFO(log);
-        // Exactly one run's banner: no worker writes to another's file.
+        // Exactly one run's banner: no worker writes to another's file, and
+        // the earlier run's log is gone.
         const std::string banner = "Running HiGHS";
         const std::size_t first = log.find(banner);
         CHECK(first != std::string::npos);
         CHECK(log.find(banner, first + 1) == std::string::npos);
     }
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("an unwritable log file is a worker error", "[highs][race]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    WorkerConfig config;
+    config.log_file = "/nonexistent_mip_concurrent_dir/worker_0.log";
+    const std::vector<WorkerConfig> configs = {config};
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    INFO(results[0].detail);
+    CHECK(results[0].status == WorkerStatus::kError);
+    CHECK(results[0].detail.contains("cannot write log file"));
+}
+
+TEST_CASE("race_highs gives every worker the race's deadline", "[highs][race]") {
+    // Presolve solves this model before HiGHS first polls the interrupt, so
+    // the race's own stop cannot end it; only a worker time limit taken from
+    // the race's deadline can.
+    const HighsLp model = two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0);
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, seeded_configs(2), 1e-9, {});
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
 }
 
 TEST_CASE("a maximization's bounds are in its own sense", "[highs][race]") {
@@ -274,13 +303,9 @@ TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]")
     CHECK(check("mip_detect_symmetry", "false"));
     CHECK_FALSE(check("no_such_option", "1"));
     CHECK_FALSE(check("mip_rel_gap", "tight"));
-    // Set by the worker itself.
-    CHECK_FALSE(check("threads", "1"));
-    CHECK_FALSE(check("random_seed", "7"));
-    CHECK_FALSE(check("log_file", "x.log"));
-    // Would make every worker write the same file.
-    CHECK_FALSE(check("solution_file", "x.sol"));
-    CHECK_FALSE(check("write_solution_to_file", "true"));
-    CHECK_FALSE(check("mip_improving_solution_file", "x.sol"));
-    CHECK_FALSE(check("write_model_file", "x.mps"));
+    // Set by the worker itself, or would make every worker write one file.
+    for (const std::string_view name : mip_concurrent::kRefusedOptions) {
+        INFO(name);
+        CHECK_FALSE(check(std::string(name), "1"));
+    }
 }
