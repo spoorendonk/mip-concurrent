@@ -86,7 +86,7 @@ The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push
 
 **Never `git push --no-verify` or `git commit --no-verify`** unless asked; a failing hook is a signal, so fix the root cause.
 
-**Do not `git push` while a benchmark is running**: `pre-push` runs `rm -rf build` and deletes the binary under every in-flight run. Commit freely; push when the machine is idle, or run benchmarks from a copy of the binary outside `build/`.
+**Do not `git push` while a timed benchmark is running**: `pre-push` runs `rm -rf build` and a full rebuild. `bench/stage0.py` runs from copies staged outside `build/`, so the rebuild no longer deletes anything under it, but it still loads every core and distorts the timings. Commit freely; push when the machine is idle.
 
 ## Git Workflow
 
@@ -177,3 +177,11 @@ ctest --test-dir build --output-on-failure -j"$(nproc)"
 The first configure clones mip-heuristics, HiGHS (depth 1) and Catch2, and the first build compiles the whole HiGHS tree: about 85 s configure plus build on 32 threads (Ryzen 3950X, under other load) with no cache, about 15 s for a clean rebuild with a warm ccache, most of it the clones. Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CONCURRENT_CCACHE` (ON) routes every target, HiGHS's included, through it when it is on PATH. ccache hashes the absolute include paths, so it only hits for the same checkout path: a second worktree or clone starts cold unless ccache's `base_dir` is set to a directory above both.
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
+
+## Benchmarks
+
+- `bench/stage0.py` runs and scores the Stage 0 baselines with mip-heuristics' harness from the pinned dependency (`build/_deps/mip_heuristics-src/bench`). It never copies the harness into this repository; `bench/stage0/README.md` has the commands, the parallelism and the campaign time.
+- The harness and `bench/stage0.py` need Python 3.10.12 or later and the standard library only. The venv holds only the lint tools; `pyproject.toml` stays tool config.
+- Results trees go under the gitignored `bench/results/`. Committed baselines are tables, not trees.
+- Timed runs hold an exclusive `flock` on `$BENCH_LOCK` for their whole duration. Before starting one, check that no other session's timed benchmark is running.
+- Metrics a harness change could supply belong in mip-heuristics' `analyze_results.py`, filed there as an issue. `bench/stage0.py` computes only what that script does not yet report, and only with functions imported from the staged harness.

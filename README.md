@@ -21,3 +21,7 @@ ctest --test-dir build --output-on-failure
 The build fetches [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) at a pinned commit, which in turn fetches and patches HiGHS v1.15.1. The first configure clones both (plus Catch2), and the first build compiles all of HiGHS: about a minute and a half on 32 threads. Install [ccache](https://ccache.dev): the build uses it for every target, HiGHS's included, when it is on PATH (`-DMIP_CONCURRENT_CCACHE=OFF` turns it off for all of them), and a clean rebuild with a warm cache takes about 15 s. The cache hits only for the same absolute checkout path; for a second worktree or clone, set ccache's `base_dir` to a directory above both. The tests read HiGHS's bundled instances from the fetched tree.
 
 To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` of `FetchContent_Declare(mip_heuristics ...)` in `CMakeLists.txt` with a commit from its main, and rebuild from a clean tree.
+
+## Benchmarks
+
+`bench/stage0.py` runs and scores the Stage 0 baselines, vanilla and patched HiGHS single-threaded on the MIPFEAS set. It uses mip-heuristics' benchmark harness from the pinned dependency and needs Python 3.10.12 or later with nothing installed beyond the standard library. See [`bench/stage0/README.md`](bench/stage0/README.md) for the commands.
