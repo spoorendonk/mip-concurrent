@@ -13,6 +13,7 @@ Paths come from ctest's environment (`STAGE0_BUILD_DIR`,
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import fcntl
 import json
@@ -71,6 +72,26 @@ def wait_for(predicate, timeout: float = 60.0) -> bool:
     return False
 
 
+def kill_strays(marker: str) -> None:
+    """SIGKILL every process whose command line names `marker`, our tmp dir.
+
+    Everything a test starts (driver, harness, HiGHS, fake binaries) carries a
+    path inside the test's tmp dir, and nothing else does; an orphan the test
+    lost track of is found that way rather than by its lost parent.
+    """
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmdline = f.read().decode(errors="replace")
+        except OSError:
+            continue
+        if marker in cmdline:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
 def lock_is_free(path: str) -> bool:
     with open(path, "a") as f:
         try:
@@ -97,9 +118,11 @@ def flags(cmd: list[str]) -> dict[str, list[str]]:
 class Stage0Case(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        # A cleanup rather than tearDown, so a test's own cleanups run first.
+        # Cleanups rather than tearDown, so a test's own cleanups run first
+        # (they are LIFO), then stray processes die, then the dir goes.
         self.addCleanup(self.tmp.cleanup)
         self.dir = self.tmp.name
+        self.addCleanup(kill_strays, self.dir)
         self.vanilla = fake_highs(os.path.join(self.dir, "vanilla-highs"))
         self.list = self.instance_list("flugpl", "egout")
 
@@ -317,7 +340,14 @@ class Lock(Stage0Case):
         # lock, and a rerun must wait for it rather than start the same
         # instance a second time.  No step depends on how long anything takes.
         release = os.path.join(self.dir, "release")
-        self.addCleanup(lambda: open(release, "w").close())  # never leak the orphan
+
+        def release_orphan() -> None:
+            # On a failure past the kill, let the orphan finish while its dir
+            # still exists; kill_strays then catches anything left.
+            open(release, "w").close()
+            wait_for(lambda: lock_is_free(self.lock), timeout=30)
+
+        self.addCleanup(release_orphan)
         blocked = fake_highs(
             os.path.join(self.dir, "blocked-highs"),
             on_solve=f"while [ ! -e {release} ]; do sleep 0.05; done",
@@ -358,9 +388,12 @@ class Lock(Stage0Case):
 #       max(0, round((z - z*) / max(|z|, |z*|, 1), 6))   (minimisation)
 #   P = (1/T) * sum p(t_i) (t_{i+1} - t_i)
 #
-# The last four MIPFEAS rows separate it from the paper's plain
-# |z - z*| / max(|z|, |z*|): each scores differently there (in brackets).
+# Three of the SHARED rows (mad, cbs-cta, s100) separate it from the paper's
+# |z - z*| / max(|z|, |z*|), 0 when both are below 1e-6: each scores
+# differently there (in brackets).  ns1116954 exercises the script's rounding
+# and agrees with the paper, whose own near-zero rule also gives 0.
 KILLED = "killed"
+TRUNCATED = "truncated"  # neither a Solving report nor the runner's kill marker
 TLR = "Time limit reached"
 T = 100.0
 Z_STAR = {
@@ -379,7 +412,7 @@ SHARED = {
     "mad": ([(0, 0.5268)], TLR, 100),
     # z* = 0: the script divides by 1.                  0.3  [1]
     "cbs-cta": ([(0, 0.3)], TLR, 100),
-    # z* = 0, near-zero incumbent: rounds to 0.         0    [1]
+    # z* = 0, near-zero incumbent: rounds to 0.         0    [0, both < 1e-6]
     "ns1116954": ([(0, 4e-7)], "Optimal", 1),
     # Better than z*: floored at 0.                     0    [0.151]
     "s100": ([(0, -0.2)], "Optimal", 1),
@@ -389,6 +422,10 @@ SHARED = {
     # Feasible within the 1 s grace past T, not after it; neither counts in P.
     "late-a": ([(100.5, 7)], TLR, 101),
     "late-b": ([(101.5, 7)], TLR, 250),
+    # Stopped by the limit but reporting a shade under it: counts at T.
+    "tlr-early": ([], TLR, 99.99),
+    # A log cut off with no report and no kill marker: no status, counts at T.
+    "no-report": ([], TRUNCATED, None),
 }
 # (timeline, status or KILLED, solve time)
 RUNS = {
@@ -420,6 +457,8 @@ EXPECTED_SHARED = {
     "p200x1188c": (0.2, True, True, False, 100),
     "late-a": (2.0, True, False, False, 100),
     "late-b": (2.0, False, False, False, 100),
+    "tlr-early": (2.0, False, False, False, 100),
+    "no-report": (2.0, False, False, False, 100),
 }
 EXPECTED = {
     "vanilla": {
@@ -451,6 +490,7 @@ def highs_log(timeline: list[tuple[float, float]], status: str, solve_time) -> s
         )
     if status == KILLED:
         rows += ["", "--- runner ---", "TIMEOUT: process killed after 270.0s"]
+    if status in (KILLED, TRUNCATED):
         return "\n".join(rows) + "\n"
     primal = f"{timeline[-1][1]:g}" if timeline else "inf"
     rows += [
