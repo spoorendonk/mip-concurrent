@@ -49,10 +49,18 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy.
 - Use FetchContent for dependencies, pinned to a tag or commit.
 - A single root `CMakeLists.txt`; per-directory files would only add indirection.
+- **mip-heuristics is pinned to a full 40-character commit SHA** (`GIT_TAG` of `FetchContent_Declare(mip_heuristics ...)`), never a branch. As a subproject it registers no tests, lint gates or hooks and fetches and patches HiGHS itself. It provides `highs` / `highs::highs` (HiGHS v1.15.1 with the heuristics compiled in) and `mip_heuristics_core` (FJ, LocalMIP, `SolutionPool`, `SolutionSink` and `make_problem` over a caller-owned `HighsLp`; linking it also links `highs`). Only the worker adapter and the tests link them; the `mip_concurrent` target stays free of HiGHS types.
+- **Bumping the pin**: take the full SHA of a commit on mip-heuristics' main (`git rev-parse <commit>` in a checkout), replace it in `GIT_TAG`, run the clean/build/test blocks, and commit the bump alone, naming the mip-heuristics commits it takes in. A changed patch there can move every benchmark here.
+- **One ccache switch.** `MIP_CONCURRENT_CCACHE` sets the launcher for this project's targets and is passed down as `MIP_HEURISTICS_CCACHE` before the fetch; mip-heuristics sets the launcher for its own targets and HiGHS's from that. Pass further mip-heuristics options the same way, as normal variables set before `FetchContent_MakeAvailable`.
+- Configure fails if the pin provides no `mip_heuristics_core` (a pin older than the core library), and the test target sets `LINK_LIBRARIES_ONLY_TARGETS`, so a missing target stops the build at generate time rather than after the HiGHS compile.
+- HiGHS's source directory is read with `FetchContent_GetProperties(highs)`: mip-heuristics makes it available in its own directory scope, so `highs_SOURCE_DIR` is not otherwise set here.
 
 ## Testing (Catch2 v3)
 
 - `TEST_CASE("name", "[tag]")` with `[tag]` filters, in `tests/`. Not GoogleTest.
+- Instances come from HiGHS's own `check/instances/` in the fetched tree (path injected as the `INSTANCES_DIR` compile definition; configure fails if it is missing). Don't commit instance files.
+- Heuristic tests bound work by effort and a fixed seed, never by wall clock, so their outcome is the same under any load.
+- Check a heuristic's solution against the `HighsLp` itself (its `a_matrix_`, bounds, integrality), never against the view the heuristic searched.
 - `ctest --progress` collapses the running list. Don't remove it.
 - **`[serial]` is a reserved tag** and the *last* resort for a timing-dependent test: `CMakeLists.txt` registers `[serial]` cases with `RUN_SERIAL TRUE` and everything else (`~[serial]`) in parallel; the two specs must partition the suite exactly. Prefer, in order: take the clock out of the fixture; assert the mechanism with a one-sided bound; only then tag it. **Never widen a constant** to stop a flake.
 - Concurrency code is tested for its mechanism (versions, visibility, ordering of publish/pull), not for wall-clock outcomes.
@@ -165,5 +173,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON && cm
 ```test
 ctest --test-dir build --output-on-failure -j"$(nproc)"
 ```
+
+The first configure clones mip-heuristics, HiGHS (depth 1) and Catch2, and the first build compiles the whole HiGHS tree: about 85 s configure plus build on 32 threads (Ryzen 3950X, under other load) with no cache, about 15 s for a clean rebuild with a warm ccache, most of it the clones. Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CONCURRENT_CCACHE` (ON) routes every target, HiGHS's included, through it when it is on PATH. ccache hashes the absolute include paths, so it only hits for the same checkout path: a second worktree or clone starts cold unless ccache's `base_dir` is set to a directory above both.
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
