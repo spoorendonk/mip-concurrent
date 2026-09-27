@@ -23,6 +23,23 @@ enum class PublishResult {
     kNewBest,      // admitted, and lowered the fast lane
 };
 
+// Lowers `target` to `value` unless it already holds a value at most as
+// large, and says whether this call lowered it.  A compare-exchange loop, so
+// `target` only ever decreases however many threads call this at once: a
+// plain load-compare-store could store a stale, larger value over a smaller
+// one another thread stored in between.  Release on success, so a reader
+// that acquires the new value sees what the caller wrote before the call.
+inline bool lower_to(std::atomic<double>& target, double value) {
+    double current = target.load(std::memory_order_relaxed);
+    while (value < current) {
+        if (target.compare_exchange_weak(current, value, std::memory_order_release,
+                                         std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The solution pool every worker publishes to and imports from, in the
 // original model's space (CLAUDE.md, Boundaries).  No coordinator thread:
 // each operation runs on the calling worker's thread.
@@ -38,9 +55,9 @@ enum class PublishResult {
 //   form of the objective, and each entry's `source` is the publishing
 //   worker's id rather than a HiGHS solution-source tag.
 // - `best_key_`, the fast lane: the lowest key ever admitted, +inf until
-//   the first.  Written by every publisher through a compare-exchange loop
-//   that only ever lowers it, so it is monotone whatever order concurrent
-//   publishes land in; read by anyone.  Release on a successful exchange,
+//   the first.  Written by every publisher through `lower_to`, which only
+//   ever lowers it, so it is monotone whatever order concurrent publishes
+//   land in; read by anyone.  Release on a successful exchange,
 //   acquire on load: a reader that sees a key and then locks the pool finds
 //   an entry at least that good, since the entry was inserted before the
 //   exchange and the pool never evicts its best entry for a worse one.
@@ -69,20 +86,22 @@ public:
     ExchangePool(ExchangePool&&) = delete;
     ExchangePool& operator=(ExchangePool&&) = delete;
 
-    // Publish a solution from a worker that has not checked it, a heuristic
-    // worker: checks `x` against the original model and computes its
-    // objective there, on the calling thread and outside the pool lock.
-    // `worker` is the publisher's id, which `pull` skips for that worker.
+    // Publish a solution.  No vector enters the pool unchecked: `x` is
+    // checked against the original model on the calling thread, outside the
+    // pool lock, and refused as `kInvalid` when it fails.  `worker` is the
+    // publisher's id, which `pull` skips for that worker.
+    //
+    // The first form computes the objective from the model: heuristic
+    // workers.  The second keeps the caller's `objective`, in the model's
+    // sense with its offset: HiGHS's `kCallbackMipImprovingSolution` hands
+    // over a postsolved solution and its original-space objective, and
+    // keeping that number makes the pooled objective identical to the
+    // primal bound the worker reports, which `pull` compares against.  The
+    // solution is still checked, because HiGHS reports one path unchecked:
+    // when presolve solves the model, `HighsMipSolver::run` reports the
+    // postsolved point through that callback without a feasibility guard.
     [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x);
-
-    // Publish a solution the engine already checked against the original
-    // model, with the objective it computed: HiGHS's
-    // `kCallbackMipImprovingSolution` hands over a postsolved solution and
-    // its original-space objective.  Only the length and finiteness are
-    // checked.  Taking the engine's objective keeps it identical to the
-    // primal bound that worker reports, which `pull` compares against.
-    [[nodiscard]] PublishResult publish_checked(int worker, double objective,
-                                                const std::vector<double>& x);
+    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x, double objective);
 
     // The change hint, 0 before the first admitted publish.
     [[nodiscard]] std::uint64_t version() const { return version_.load(std::memory_order_acquire); }
@@ -102,6 +121,11 @@ public:
     // `worker` did not publish and whose objective strictly beats
     // `primal_bound` (model sense), and returns its objective; nullopt when
     // there is none.  `seen` is advanced in every case but the first.
+    //
+    // Advancing `seen` past entries that did not beat the bound assumes the
+    // caller's bound never gets worse, which holds for a branch-and-bound
+    // worker.  A worker whose bound can get worse, such as a heuristic that
+    // restarts from scratch, resets `seen` to 0 when it does.
     [[nodiscard]] std::optional<double> pull(int worker, std::uint64_t& seen, double primal_bound,
                                              std::vector<double>& out);
 

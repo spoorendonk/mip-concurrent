@@ -12,9 +12,9 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <latch>
 #include <limits>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -62,11 +62,13 @@ TEST_CASE("the publisher-side check rejects infeasible vectors", "[pool]") {
     REQUIRE(pool.publish(0, at(-1.0)) == PublishResult::kInvalid);  // column bound
     REQUIRE(pool.publish(0, at(2.5)) == PublishResult::kInvalid);   // integrality
     REQUIRE(pool.publish(0, std::vector<double>{}) == PublishResult::kInvalid);
-    // An engine-checked publish is still refused a wrong length or a
-    // non-finite value.
-    REQUIRE(pool.publish_checked(0, 1.0, std::vector<double>{1.0, 1.0}) == PublishResult::kInvalid);
-    REQUIRE(pool.publish_checked(0, std::numeric_limits<double>::quiet_NaN(), at(1.0)) ==
+    // A publish carrying the engine's objective is refused the same way,
+    // and also on a non-finite objective.
+    REQUIRE(pool.publish(0, std::vector<double>{1.0, 1.0}, 1.0) == PublishResult::kInvalid);
+    REQUIRE(pool.publish(0, at(1.0), std::numeric_limits<double>::quiet_NaN()) ==
             PublishResult::kInvalid);
+    // The engine's objective does not exempt the vector from the check.
+    REQUIRE(pool.publish(0, at(0.0), 0.0) == PublishResult::kInvalid);
 
     // None of them reached the pool.
     std::vector<double> out;
@@ -97,7 +99,7 @@ TEST_CASE("the version counts admitted publishes only", "[pool]") {
     REQUIRE(pool.publish(1, at(6.0)) == PublishResult::kNotAdmitted);
     REQUIRE(pool.publish(1, at(0.0)) == PublishResult::kInvalid);
     REQUIRE(pool.version() == 1);
-    REQUIRE(pool.publish_checked(1, 4.0, at(4.0)) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(1, at(4.0), 4.0) == PublishResult::kNewBest);
     REQUIRE(pool.version() == 2);
     REQUIRE(pool.best_objective() == 4.0);
 }
@@ -175,6 +177,11 @@ TEST_CASE("pull skips on an unchanged version, own solutions and the bound", "[p
         // Worker 1's own 5 beats 6; worker 2's 7 does not, so nothing.
         REQUIRE_FALSE(pool.pull(1, seen, 6.0, out));
         REQUIRE(out == at(-1.0));
+        // A foreign solution equal to the bound does not beat it either.
+        REQUIRE(pool.publish(2, at(6.0)) == PublishResult::kAccepted);
+        seen = 0;
+        REQUIRE_FALSE(pool.pull(1, seen, 6.0, out));
+        REQUIRE(out == at(-1.0));
     }
 }
 
@@ -193,66 +200,133 @@ TEST_CASE("restart material comes from the pool", "[pool]") {
     }
 }
 
+TEST_CASE("lower_to keeps a contended atomic monotone", "[pool][concurrency]") {
+    // The fast lane's update on its own, without the pool lock in front of
+    // it that spaces publishers out.  Writer w's n-th value is
+    // kStart - (n * kWriters + w): every writer's sequence strictly
+    // decreases and the writers leapfrog one another, so nearly every call
+    // races another to lower the same atomic.  A load-compare-store in place
+    // of the compare-exchange loses that race, storing a stale, larger value
+    // over a smaller one; an observer then sees the value rise, or the final
+    // value is above the minimum.  Measured on a 32-thread machine under
+    // load: that mutant failed this test in 398 of 400 runs.
+    constexpr int kWriters = 16;
+    constexpr int kObservers = 2;
+    constexpr int kWritesEach = 500000;
+    constexpr double kStart = (kWritesEach + 1.0) * kWriters;
+    std::atomic<double> target{kInf};
+
+    std::vector<int> lowered(kWriters, 0);
+    std::vector<int> rises(kObservers, 0);
+    std::atomic<int> running{kWriters};
+    std::latch start(kWriters + kObservers);
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kWriters + kObservers);
+        for (int w = 0; w < kWriters; ++w) {
+            threads.emplace_back([&, w] {
+                start.arrive_and_wait();
+                for (int n = 0; n < kWritesEach; ++n) {
+                    const double value = kStart - static_cast<double>((n * kWriters) + w);
+                    lowered[w] += static_cast<int>(mip_concurrent::lower_to(target, value));
+                }
+                running.fetch_sub(1, std::memory_order_release);
+            });
+        }
+        for (int o = 0; o < kObservers; ++o) {
+            threads.emplace_back([&, o] {
+                double last = kInf;
+                start.arrive_and_wait();
+                do {
+                    const double now = target.load(std::memory_order_acquire);
+                    rises[o] += static_cast<int>(now > last);
+                    last = now;
+                } while (running.load(std::memory_order_acquire) > 0);
+            });
+        }
+    }  // join
+
+    REQUIRE(rises == std::vector<int>(kObservers, 0));
+    REQUIRE(target.load() == kStart - static_cast<double>((kWritesEach * kWriters) - 1));
+    // The last value of all was lowered by its writer, and nothing else
+    // can report more successes than it made calls.
+    REQUIRE(lowered[kWriters - 1] >= 1);
+    for (const int count : lowered) {
+        REQUIRE(count <= kWritesEach);
+    }
+}
+
 TEST_CASE("concurrent publishers give a monotone best objective", "[pool][concurrency]") {
-    constexpr int kPublishers = 4;
-    constexpr int kPublishesEach = 4000;
+    // The whole publish path under contention: publisher w's n-th solution
+    // has objective kStart - (n * kPublishers + w), so every publisher's
+    // sequence strictly improves and the publishers leapfrog one another all
+    // the way down.  The pool lock in front of the fast lane spaces the
+    // publishers out, so a racy fast-lane update is only caught here
+    // sometimes (about one run in four); "lower_to keeps a contended atomic
+    // monotone" is the test with teeth for that update.  This one checks
+    // that the pieces compose: monotone best, final best and version count.
+    constexpr int kPublishers = 8;
+    constexpr int kObservers = 2;
+    constexpr int kPublishesEach = 20000;
+    constexpr double kStart = (kPublishesEach + 1.0) * kPublishers;
     const OriginalModel model = line_model();
     ExchangePool pool(model, 8);
 
     struct Tally {
         int admitted = 0;
         int new_best = 0;
-        double lowest = kInf;
     };
     std::vector<Tally> tallies(kPublishers);
+    std::vector<int> rises(kObservers, 0);
     std::atomic<int> running{kPublishers};
-    std::vector<std::jthread> publishers;
-    publishers.reserve(kPublishers);
-    for (int w = 0; w < kPublishers; ++w) {
-        publishers.emplace_back([&pool, &tallies, &running, w] {
-            std::mt19937 gen(static_cast<std::uint32_t>(w) + 1);
-            std::uniform_int_distribution<int> value(1, 1000000);
-            Tally& tally = tallies[w];
-            std::vector<double> x(1);
-            for (int n = 0; n < kPublishesEach; ++n) {
-                x[0] = value(gen);
-                const PublishResult result =
-                    w % 2 == 0 ? pool.publish(w, x) : pool.publish_checked(w, x[0], x);
-                tally.admitted += static_cast<int>(result == PublishResult::kAccepted ||
-                                                   result == PublishResult::kNewBest);
-                tally.new_best += static_cast<int>(result == PublishResult::kNewBest);
-                tally.lowest = std::min(tally.lowest, x[0]);
-            }
-            running.fetch_sub(1, std::memory_order_release);
-        });
-    }
-
-    // Observe while they publish: neither the fast lane nor the version may
-    // ever move backwards.
-    int backwards = 0;
-    int observations = 0;
-    double last_best = kInf;
-    std::uint64_t last_version = 0;
-    while (running.load(std::memory_order_acquire) > 0) {
-        const std::uint64_t version = pool.version();
-        const double best = pool.best_objective();
-        backwards += static_cast<int>(best > last_best || version < last_version);
-        last_best = best;
-        last_version = version;
-        ++observations;
-    }
-    publishers.clear();  // join
+    std::latch start(kPublishers + kObservers);
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kPublishers + kObservers);
+        for (int w = 0; w < kPublishers; ++w) {
+            threads.emplace_back([&, w] {
+                Tally& tally = tallies[w];
+                std::vector<double> x(1);
+                start.arrive_and_wait();
+                for (int n = 0; n < kPublishesEach; ++n) {
+                    x[0] = kStart - static_cast<double>((n * kPublishers) + w);
+                    // Both forms, so both reach the fast lane under contention.
+                    const PublishResult result =
+                        w % 2 == 0 ? pool.publish(w, x) : pool.publish(w, x, x[0]);
+                    tally.admitted += static_cast<int>(result == PublishResult::kAccepted ||
+                                                       result == PublishResult::kNewBest);
+                    tally.new_best += static_cast<int>(result == PublishResult::kNewBest);
+                }
+                running.fetch_sub(1, std::memory_order_release);
+            });
+        }
+        // Neither the fast lane nor the version may ever move backwards.  A
+        // do-while, so each observer looks at least once however the threads
+        // are scheduled.
+        for (int o = 0; o < kObservers; ++o) {
+            threads.emplace_back([&, o] {
+                double last_best = kInf;
+                std::uint64_t last_version = 0;
+                start.arrive_and_wait();
+                do {
+                    const std::uint64_t version = pool.version();
+                    const double best = pool.best_objective();
+                    rises[o] += static_cast<int>(best > last_best || version < last_version);
+                    last_best = best;
+                    last_version = version;
+                } while (running.load(std::memory_order_acquire) > 0);
+            });
+        }
+    }  // join
 
     int admitted = 0;
     int new_best = 0;
-    double lowest = kInf;
     for (const Tally& tally : tallies) {
         admitted += tally.admitted;
         new_best += tally.new_best;
-        lowest = std::min(lowest, tally.lowest);
     }
-    REQUIRE(observations > 0);
-    REQUIRE(backwards == 0);
+    const double lowest = kStart - static_cast<double>((kPublishesEach * kPublishers) - 1);
+    REQUIRE(rises == std::vector<int>(kObservers, 0));
     REQUIRE(pool.best_objective() == lowest);
     REQUIRE(pool.version() == static_cast<std::uint64_t>(admitted));
     // Each kNewBest lowered the fast lane once on its way from +inf down.
