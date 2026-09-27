@@ -15,11 +15,14 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <latch>
 #include <limits>
 #include <sstream>
 #include <stop_token>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using mip_concurrent::OptionSetting;
@@ -87,6 +90,31 @@ TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("a stop requested mid-solve ends every HiGHS worker", "[highs][race]") {
+    // dcmulti takes seconds per worker; the stop comes once every worker has
+    // entered its solve.  A worker that still finished first reports optimal,
+    // so the check is one-sided: the point is that the race returns and, under
+    // ThreadSanitizer, that the stop crosses threads without a race.
+    const HighsLp model = read(kInstancesDir + "/dcmulti.mps");
+    const std::vector<WorkerConfig> configs = seeded_configs(4);
+    std::stop_source stop;
+    std::latch started(static_cast<std::ptrdiff_t>(configs.size()));
+    const std::jthread requester([&] {
+        started.wait();
+        stop.request_stop();
+    });
+    const std::vector<WorkerResult> results = mip_concurrent::race(
+        configs.size(), kUnlimited, stop, [&](std::size_t worker, std::stop_token token) {
+            started.count_down();
+            return mip_concurrent::run_highs_worker(model, configs[worker], std::move(token),
+                                                    kUnlimited);
+        });
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK((result.status == WorkerStatus::kStopped || result.status == WorkerStatus::kOptimal));
     }
 }
 
