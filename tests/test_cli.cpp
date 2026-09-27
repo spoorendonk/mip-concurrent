@@ -87,8 +87,18 @@ TEST_CASE("parse_options reads the engine's options-file format", "[cli]") {
     CHECK((*options)[3].name == "mip_max_nodes");
     CHECK((*options)[3].value == "10");
 
+    // The engine's reader refuses these too: a line with no `=`, one with
+    // nothing after it, and a blank line holding anything but spaces.
     CHECK_FALSE(parse_options("mip_rel_gap 0.01\n").has_value());
+    CHECK_FALSE(parse_options("mip_rel_gap =\n").has_value());
+    CHECK_FALSE(parse_options("\t\n").has_value());
+    CHECK_FALSE(parse_options("\r\n").has_value());
     CHECK_FALSE(parse_options(" = 0.01\n").has_value());
+    // ...and accepts these: a line of spaces, and a value that trims to empty.
+    const auto lenient = parse_options("   \nsolution_file = \n");
+    REQUIRE(lenient.has_value());
+    REQUIRE(lenient->size() == 1);
+    CHECK(lenient->front().value.empty());
 }
 
 TEST_CASE("read_options_file loads a config file", "[cli]") {
