@@ -135,8 +135,8 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // `Highs::run`, and both outlive that call, `exchange` as a local of
 // `run_highs_worker` and `board` as the race's.
 void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeSide>& exchange,
-                     RaceBoard* board) {
-    highs.setCallback([stop = std::move(stop), &exchange, board](
+                     RaceBoard* board, bool at_race_tolerance) {
+    highs.setCallback([stop = std::move(stop), &exchange, board, at_race_tolerance](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
@@ -144,7 +144,7 @@ void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeS
             exchange->on_callback(callback_type, *data_out, *data_in);
         }
         if (board != nullptr) {
-            board->report_dual(data_out->mip_dual_bound);
+            board->report_dual(data_out->mip_dual_bound, at_race_tolerance);
             board->check_gap();
         }
         if (callback_type == kCallbackMipInterrupt) {
@@ -180,7 +180,8 @@ std::expected<void, std::string> check_options(std::span<const OptionSetting> op
     for (const OptionSetting& option : options) {
         if (std::ranges::contains(kRefusedOptions, option.name)) {
             return std::unexpected(std::format(
-                "option '{}' is set by the driver or writes a file; a config may not set it",
+                "option '{}' is set by the race, would change the model or what a worker's "
+                "result means, or writes a file; a config may not set it",
                 option.name));
         }
     }
@@ -201,7 +202,8 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
 
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
-                              ExchangePool* pool, int worker, RaceBoard* board) {
+                              ExchangePool* pool, int worker, RaceBoard* board,
+                              bool at_race_tolerance) {
     WorkerResult result;
     Highs highs;
     const GapLimits gaps = board != nullptr ? board->gaps() : GapLimits{};
@@ -224,7 +226,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     if (pool != nullptr) {
         exchange.emplace(*pool, worker, model.sense_);
     }
-    start_callbacks(highs, std::move(stop), exchange, board);
+    start_callbacks(highs, std::move(stop), exchange, board, at_race_tolerance);
 
     // HiGHS's clock starts inside `run`, so the limit is what is left of the
     // deadline now, after the setup and the model copy above.
@@ -292,12 +294,18 @@ std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs
     return tolerances;
 }
 
+namespace {
+
+// The loosest of `tolerances`; HiGHS's default when there are none.
+double loosest_of(std::span<const double> tolerances) {
+    return tolerances.empty() ? Highs{}.getOptions().mip_feasibility_tolerance
+                              : std::ranges::max(tolerances);
+}
+
+}  // namespace
+
 double exchange_tolerance(std::span<const WorkerConfig> configs) {
-    double loosest = Highs{}.getOptions().mip_feasibility_tolerance;
-    for (const double tolerance : feasibility_tolerances(configs)) {
-        loosest = std::max(loosest, tolerance);
-    }
-    return loosest;
+    return loosest_of(feasibility_tolerances(configs));
 }
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
@@ -306,7 +314,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // race's exchange pool checks every published one against.  At the
     // loosest worker tolerance (see `exchange_tolerance`).
     const std::vector<double> tolerances = feasibility_tolerances(configs);
-    const double loosest = exchange_tolerance(configs);
+    const double loosest = loosest_of(tolerances);
     auto made = to_original_model(model, loosest);
     if (!made) {
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
@@ -331,9 +339,9 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     std::vector<WorkerResult> workers =
         race(configs.size(), time_limit_s, std::move(stop),
              [&](std::size_t worker, std::stop_token token) {
-                 WorkerResult result =
-                     run_highs_worker(model, configs[worker], std::move(token), deadline, shared,
-                                      static_cast<int>(worker), &board);
+                 WorkerResult result = run_highs_worker(model, configs[worker], std::move(token),
+                                                        deadline, shared, static_cast<int>(worker),
+                                                        &board, tolerances[worker] == loosest);
                  board.worker_done(result.status, result.exchange.imported > 0,
                                    tolerances[worker] == loosest);
                  return result;

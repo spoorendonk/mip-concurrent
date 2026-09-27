@@ -168,3 +168,17 @@ TEST_CASE("a worker at a tighter tolerance proves no infeasibility", "[highs][ra
     CHECK(race.reason != StopReason::kInfeasible);
     CHECK(race.status != RaceStatus::kInfeasible);
 }
+
+TEST_CASE("seats all tighter than the default still prove infeasibility",
+          "[highs][race][termination]") {
+    // The race's tolerance is its loosest seat's, 1e-7 here, not HiGHS's
+    // default: every worker is at it, so their "infeasible" is a proof.
+    const HighsLp model = read("infeasible-mip0.mps");
+    std::vector<WorkerConfig> configs(2);
+    for (WorkerConfig& config : configs) {
+        config.options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
+    }
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    CHECK(race.reason == StopReason::kInfeasible);
+    CHECK(race.status == RaceStatus::kInfeasible);
+}

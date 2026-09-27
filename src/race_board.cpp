@@ -21,8 +21,9 @@ namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
-// HiGHS's `mip_epsilon` default: `limitsToGap` takes a bound within it of
-// zero as zero.
+// `HighsMipSolverData::epsilon`, HiGHS's `small_matrix_value` default, which
+// configs may not change: `limitsToGap` takes a bound within it of zero as
+// zero.
 constexpr double kZeroTolerance = 1e-9;
 
 // How far a dual bound in minimisation form may sit above the primal one and
@@ -116,9 +117,9 @@ double RaceBoard::pool_key() const {
     return pool_ != nullptr ? sense_ * pool_->best_objective() : kInf;
 }
 
-void RaceBoard::report_dual(double dual_bound) {
+void RaceBoard::report_dual(double dual_bound, bool at_race_tolerance) {
     const double key = sense_ * dual_bound;
-    if (!consistent(key, pool_key(), gaps_)) {
+    if (!at_race_tolerance || !consistent(key, pool_key(), gaps_)) {
         return;
     }
     // Stored negated, so lowering the stored value raises the bound.
@@ -143,7 +144,9 @@ void RaceBoard::check_gap() {
 void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tolerance) {
     switch (status) {
         case WorkerStatus::kOptimal:
-            stop(StopReason::kOptimal);
+            if (at_race_tolerance) {
+                stop(StopReason::kOptimal);
+            }
             break;
         case WorkerStatus::kInfeasible:
             // A tighter tolerance can empty a tree the race's would not, so

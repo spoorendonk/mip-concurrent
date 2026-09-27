@@ -100,11 +100,14 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // solution it did not publish whenever HiGHS asks for a user solution.  With
 // a `board`, it runs at the board's gaps and reports its dual bound and checks
 // the race's gap at every MIP callback; without one, at HiGHS's default gaps.
+// `at_race_tolerance` says whether its feasibility tolerance is the race's
+// loosest; below it, its dual bounds are not bounds at the race's tolerance
+// and are not reported (see `RaceBoard::report_dual`).
 // Both must outlive the call; without either it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool = nullptr, int worker = 0,
-                              RaceBoard* board = nullptr);
+                              RaceBoard* board = nullptr, bool at_race_tolerance = true);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any of `configs` runs with, HiGHS's

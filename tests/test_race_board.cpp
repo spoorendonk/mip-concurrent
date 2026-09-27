@@ -219,6 +219,17 @@ TEST_CASE("infeasibility is no proof from a tighter worker or beside a solution"
     CHECK_FALSE(stop.stop_requested());
 }
 
+TEST_CASE("a worker below the race's tolerance proves no optimum and bounds nothing", "[board]") {
+    std::stop_source stop;
+    RaceBoard board(nullptr, Sense::kMinimize, stop, GapLimits{}, 2);
+    board.report_dual(5.0, /*at_race_tolerance=*/false);
+    CHECK(board.best_dual() == -kInf);
+    board.worker_done(WorkerStatus::kOptimal, false, /*at_race_tolerance=*/false);
+    CHECK_FALSE(stop.stop_requested());
+    board.report_dual(5.0);
+    CHECK(board.best_dual() == 5.0);
+}
+
 TEST_CASE("the first stop reason wins", "[board]") {
     std::stop_source stop;
     RaceBoard board(nullptr, Sense::kMinimize, stop, GapLimits{}, 1);
@@ -303,6 +314,49 @@ TEST_CASE("a proved optimum whose solution fails the check is not claimed", "[bo
     CHECK(result.objective == 7.0);
     CHECK(result.status == RaceStatus::kInterrupted);
     CHECK(result.dual_bound == 5.0);
+}
+
+TEST_CASE("the proof raises the dual only when the reported solution is the proved one",
+          "[board][summary]") {
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+
+    SECTION("a worse solution keeps the worker's own bound") {
+        // Worker 0 proved 5 within the gap (its bound 4.9996) with a solution
+        // that fails the check; 7 is not covered, so the dual stays 4.9996
+        // rather than the 5 the proof would claim for its own solution.
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        std::vector<WorkerResult> workers;
+        workers.push_back(worker(WorkerStatus::kOptimal, 5.0, 4.9996, at(0.0)));
+        workers.push_back(worker(WorkerStatus::kStopped, 7.0, 4.0, at(7.0)));
+        for (const WorkerResult& w : workers) {
+            board.worker_done(w.status, false);
+        }
+        const RaceResult result =
+            mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+        CHECK(result.status == RaceStatus::kInterrupted);
+        CHECK(result.dual_bound == 4.9996);
+    }
+    SECTION("of two proofs, the lower bounds") {
+        // Worker 0 proved 6.9997 (solution failing the check), worker 1 proved
+        // 7 with the reported solution; both within the gap of 7.  The dual is
+        // raised to the lower of the two proofs.
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        std::vector<WorkerResult> workers;
+        workers.push_back(worker(WorkerStatus::kOptimal, 6.9997, 6.9, at(0.0)));
+        workers.push_back(worker(WorkerStatus::kOptimal, 7.0, 6.9, at(7.0)));
+        for (const WorkerResult& w : workers) {
+            board.worker_done(w.status, false);
+        }
+        const RaceResult result =
+            mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+        CHECK(result.status == RaceStatus::kOptimal);
+        CHECK(result.objective == 7.0);
+        CHECK(result.dual_bound == 6.9997);
+    }
 }
 
 TEST_CASE("a dual bound just past the objective is capped at it", "[board][summary]") {
@@ -453,6 +507,17 @@ TEST_CASE("the status follows the board's reason", "[board][summary]") {
     CHECK(status_of(W{worker(WorkerStatus::kError), worker(WorkerStatus::kError)}, false, false) ==
           RaceStatus::kError);
     CHECK(status_of(W{worker(WorkerStatus::kOtherLimit)}, false, true) == RaceStatus::kInterrupted);
+    // Defensive: the board never records infeasible beside a pooled solution
+    // (see `worker_done`), but a reason set so is not reported as infeasible.
+    {
+        ExchangePool pool(model, kCapacity);
+        REQUIRE(pool.publish(0, at(4.0)) == PublishResult::kNewBest);
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        board.stop(StopReason::kInfeasible);
+        CHECK(mip_concurrent::summarize({worker(WorkerStatus::kStopped)}, &pool, model, board, true)
+                  .status == RaceStatus::kTimeLimit);
+    }
     // A gap stop without a solution is not optimal.
     CHECK(status_of(W{worker(WorkerStatus::kStopped)}, false, false, StopReason::kGapLimit) ==
           RaceStatus::kInterrupted);

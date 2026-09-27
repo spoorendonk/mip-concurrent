@@ -41,9 +41,11 @@ std::string_view to_string(StopReason reason);
 
 // HiGHS's gap between a primal and a dual bound in minimisation form,
 // offset included (`HighsMipSolverData::limitsToGap`): each bound within
-// 1e-9 of zero taken as zero (HiGHS's `mip_epsilon` default), the dual
-// capped at the primal, then (ub - lb) / |ub|, with 0 / 0 = 0 and +inf
-// without a primal bound.
+// 1e-9 of zero taken as zero, the dual capped at the primal, then
+// (ub - lb) / |ub|, with 0 / 0 = 0 and +inf without a primal bound.  HiGHS's
+// zero threshold is `HighsMipSolverData::epsilon`, which it sets from
+// `small_matrix_value` (default 1e-9); a config may not change that, so
+// the default is the value.
 double relative_gap(double primal_key, double dual_key);
 
 // Whether a primal and a dual bound in minimisation form are within `gaps`:
@@ -89,9 +91,11 @@ public:
     [[nodiscard]] const GapLimits& gaps() const { return gaps_; }
 
     // A MIP worker's current dual bound, in the model's sense.  Taken only
-    // if finite and consistent: not beyond the pool's best objective by more
-    // than the gap tolerance.  Thread-safe.
-    void report_dual(double dual_bound);
+    // from a worker at the race's (loosest) feasibility tolerance, whose
+    // bound holds at the race's tolerance, and only if finite and
+    // consistent: not beyond the pool's best objective by more than the gap
+    // tolerance.  Thread-safe.
+    void report_dual(double dual_bound, bool at_race_tolerance = true);
 
     // Stops the race with kGapLimit when the pool's best objective and the
     // best reported dual bound are within the gaps.  Thread-safe and cheap
@@ -102,7 +106,9 @@ public:
     // A MIP worker's run has returned with `status`; `imported` says whether
     // it took any solution from the pool, and `at_race_tolerance` whether it
     // ran at the race's (loosest) feasibility tolerance.
-    // - Optimal, or infeasible after an import, stops the race as optimal.
+    // - Optimal, or infeasible after an import, stops the race as optimal,
+    //   from a worker at the race's tolerance only: a tighter one proves a
+    //   bound a looser solution can beat.
     // - Unbounded without an import stops it with that proof.
     // - Infeasible, or unbounded-or-infeasible, without an import stops it
     //   with that proof only from a worker at the race's tolerance, since a
