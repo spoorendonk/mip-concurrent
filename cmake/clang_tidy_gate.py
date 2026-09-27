@@ -9,20 +9,26 @@ comment on `header_filter` below).
 
 Why this wrapper exists rather than a plain `clang-tidy ...; echo $?`:
 
-clang-tidy's own exit status is unusable on this project.  HiGHS's
-`mip/HighsMipWorker.h` defines `~HighsMipWorker()` inline, and that body calls
-`reset()` on a `std::unique_ptr<HighsSearch>` whose pointee is only
-forward-declared in the same header.  GCC accepts it and the project builds
-clean; clang rejects it, so every translation unit that reaches
-`HighsMipSolverData.h` — which is all of ours — produces one
+clang-tidy's own exit status becomes unusable as soon as a translation unit
+reaches HiGHS's MIP solver internals.  HiGHS's `mip/HighsMipWorker.h` defines
+`~HighsMipWorker()` inline, and that body calls `reset()` on a
+`std::unique_ptr<HighsSearch>` whose pointee is only forward-declared in the
+same header.  GCC accepts it and the build is clean; clang rejects it, so every
+translation unit that reaches `HighsMipSolverData.h` produces one
 `clang-diagnostic-error` and clang-tidy exits non-zero no matter how clean our
 code is.  It cannot be fixed from outside: `HighsSearch.h` includes
 `HighsMipWorker.h`, so no include order makes the type complete before that
 inline destructor body is parsed.
 
-Clang recovers from it rather than bailing (the same TU still emits its full
-warning set), so the analysis is usable — but the exit code is not.  This gate
-therefore judges the diagnostics itself, and separately fails if any
+None of this repository's translation units reaches that header yet; they
+include `Highs.h` and mip-heuristics' core headers only, and clang-tidy exits 0
+on them.  The tolerance is here for the worker adapter, which will reach the
+MIP solver, and it is harmless until then.  In mip-heuristics, which owns the
+original, every translation unit reaches it.
+
+Clang recovers from the error rather than bailing (the same TU still emits its
+full warning set), so the analysis is usable — but the exit code is not.  This
+gate therefore judges the diagnostics itself, and separately fails if any
 `clang-diagnostic-error` appears that is *not* the known upstream one, so a new
 upstream parse error surfaces instead of hiding behind an expected failure.
 """

@@ -1,17 +1,20 @@
 # clang-format and clang-tidy gates over the first-party sources.
 #
-# Copied from mip-heuristics, which owns the original; keep the two in step
-# when either changes.
+# Copied from mip-heuristics, which owns the original; keep the logic of the
+# two in step when either changes.  The comments describe this repository.
 #
 # Both are wired as ctest tests labelled `lint`, so `ctest` — the command the
-# pre-push hook and CI both run — enforces them, and `ctest -LE lint`
-# skips them while iterating.  They are also reachable as build targets
-# (`cmake --build build --target lint`) for a CI job that wants them separately.
+# pre-push hook runs, and this repository has no other CI — enforces them, and
+# `ctest -LE lint` skips them while iterating.  They are also reachable as
+# build targets (`cmake --build build --target lint`) to run them on their own.
 #
-# Scope is `src/` and `tests/` only.  The build fetches and patches a large
-# upstream HiGHS tree plus Catch2 under `${CMAKE_BINARY_DIR}/_deps`; neither
-# tool is ever pointed at those.  The `.clang-tidy` HeaderFilterRegex enforces
-# the same boundary for headers reached through an include.
+# Scope is `src/` and `tests/` only.  The build fetches mip-heuristics, the
+# HiGHS tree it patches and Catch2 under `${CMAKE_BINARY_DIR}/_deps`; neither
+# tool is ever pointed at those.  For headers reached through an include, the
+# boundary is the `--header-filter` the tidy gate builds from the absolute
+# checkout root (cmake/clang_tidy_gate.py).  The portable HeaderFilterRegex in
+# `.clang-tidy` is looser: it also matches the fetched
+# `_deps/mip_heuristics-src/src/*.h`.
 #
 # TOOL VERSIONS ARE PART OF THE CONTRACT.  A format gate is only reproducible
 # if everyone runs the same major version — clang-format's output changes
@@ -28,7 +31,7 @@ set(MIP_CONCURRENT_CLANG_TOOLS_VERSION "22"
 
 option(MIP_CONCURRENT_REQUIRE_LINT
        "Fail configuration when the clang tools are missing or the wrong major version. \
-CI must set this ON so a missing tool can never silently drop the gate." OFF)
+The build block in CLAUDE.md sets this ON so a missing tool can never silently drop the gate." OFF)
 
 set(_lint_hint "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin")
 
@@ -64,8 +67,8 @@ function(_mip_lint_check_version exe label out_ok)
         _mip_lint_complain(
             "${label} is major version ${CMAKE_MATCH_1}, the gate expects "
             "${MIP_CONCURRENT_CLANG_TOOLS_VERSION}. Both tools change their output between "
-            "major versions, so this one will report findings that CI does not see, and "
-            "miss findings that it does")
+            "major versions, so this one will report findings that the pinned tools do not, and "
+            "miss findings that they do")
         set(${out_ok} FALSE PARENT_SCOPE)
         return()
     endif()
@@ -99,7 +102,7 @@ endif()
 
 # Only expose `lint` when both halves are wired.  A target that succeeds
 # while checking nothing is the silent rot this file exists to prevent, and
-# the header advertises `--target lint` as a CI entry point.  Absent, the
+# the header advertises `--target lint` as an entry point.  Absent, the
 # build fails with "No rule to make target 'lint'", which is the honest
 # answer.
 if(_lint_format_ok AND _lint_tidy_ok)
@@ -156,7 +159,8 @@ if(_lint_tidy_ok)
         --source-dir "${CMAKE_CURRENT_SOURCE_DIR}"
         --jobs "${_lint_jobs}")
     add_test(NAME clang_tidy COMMAND ${_tidy_cmd})
-    # Roughly 30 s on 12 cores; give a small CI runner plenty of room.
+    # About 5 s on 32 threads for this repository's handful of translation
+# units; the timeout leaves room for a slow machine and a growing tree.
     # PROCESSORS tells `ctest -j` this test already occupies `_lint_jobs`
     # cores, so it does not schedule that many Catch2 tests alongside it —
     # clang-tidy holds around half a gigabyte per process.
