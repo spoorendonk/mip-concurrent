@@ -118,6 +118,17 @@ bool ExchangePool::copy_best(std::vector<double>& out) {
     return pool_->copy_best(out);
 }
 
+std::optional<ExchangePool::BestEntry> ExchangePool::best_entry() {
+    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
+    if (entries.empty()) {
+        return std::nullopt;
+    }
+    SolutionPool::Entry& best = entries.front();
+    return BestEntry{.objective = from_key(best.objective),
+                     .worker = best.source,
+                     .solution = std::move(best.solution)};
+}
+
 bool ExchangePool::get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out) {
     return pool_->get_restart(rng, out);
 }

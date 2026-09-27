@@ -139,6 +139,18 @@ public:
     bool copy_best(std::vector<double>& out);
     bool get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out);
 
+    // The best entry with its objective (model sense) and the worker that
+    // published it; nullopt while the pool is empty.  For the race's result
+    // once the workers are done: it copies every entry under the pool lock
+    // (`SolutionPool` has no single-entry accessor with its source, see
+    // `pull`), which is fine once, not on a worker's path.
+    struct BestEntry {
+        double objective = 0.0;
+        int worker = 0;
+        std::vector<double> solution;
+    };
+    [[nodiscard]] std::optional<BestEntry> best_entry();
+
 private:
     // Minimisation form of an original-space objective, and back.
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
