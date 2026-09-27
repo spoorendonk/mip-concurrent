@@ -117,6 +117,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent PRIVATE -Werror=unused-result -Werror=switch)
 endif()
 
+# Compile-only guard for that boundary: the public headers, built with
+# `mip_concurrent`'s usage requirements alone.  The private link carries no
+# include directories, so a stray HiGHS or mip-heuristics include in a public
+# header fails here.  Built by default, so the push gate's build catches it.
+add_library(mip_concurrent_public_headers OBJECT tests/check_public_headers.cpp)
+target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
+set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+
 # --- Tests ---
 FetchContent_Declare(Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
