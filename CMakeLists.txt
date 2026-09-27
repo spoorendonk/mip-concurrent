@@ -216,8 +216,8 @@ endif()
 # CLAUDE.md, Testing): timing-dependent cases run alone, everything else in
 # parallel.  The specs are complements, so every case is registered once.
 #
-# Every case finishes in seconds; the timeout turns one that stops ignoring
-# the race's stop signal or its deadline into a failure instead of a hang.
+# Every case finishes in seconds; the timeout makes a case that ignores the
+# race's stop signal or its deadline fail instead of hang.
 catch_discover_tests(mip_concurrent_tests
     TEST_SPEC "[serial]"
     TEST_LIST mip_concurrent_tests_SERIAL
