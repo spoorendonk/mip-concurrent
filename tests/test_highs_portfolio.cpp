@@ -165,6 +165,14 @@ TEST_CASE("check_portfolio checks every seat, not only the first K", "[portfolio
     // The race's gaps and a pruning bound, which would fake a proof.
     CHECK_FALSE(check("[a]\nmip_rel_gap = 0.1\n"));
     CHECK_FALSE(check("[a]\nobjective_bound = 0\n"));
+    CHECK_FALSE(check("[a]\nsolve_relaxation = true\n"));
+    CHECK_FALSE(check("[a]\nuser_objective_scale = 2\n"));
+    CHECK_FALSE(check("[a]\nuser_bound_scale = 2\n"));
+    // Options that change the model HiGHS solves.
+    CHECK_FALSE(check("[a]\ninfinite_cost = 1e10\n"));
+    CHECK_FALSE(check("[a]\ninfinite_bound = 1e10\n"));
+    CHECK_FALSE(check("[a]\nsmall_matrix_value = 1e-3\n"));
+    CHECK_FALSE(check("[a]\nlarge_matrix_value = 1e6\n"));
     // A refused common option, which every seat runs with.
     CHECK_FALSE(check("solution_file = x.sol\n[a]\n"));
     // A portfolio without seats.

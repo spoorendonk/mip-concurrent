@@ -4,7 +4,6 @@
 // reports to, and the result read off the workers and the pool once they
 // are done.  Engine-free, like the race itself.
 
-#include "exchange_pool.h"
 #include "original_model.h"
 #include "race.h"
 
@@ -17,13 +16,7 @@
 
 namespace mip_concurrent {
 
-// The race's optimality tolerances, as HiGHS's `mip_rel_gap` and
-// `mip_abs_gap`, whose defaults these are.  Held race-wide: each HiGHS worker
-// runs with them too, and a config may not set its own.
-struct GapLimits {
-    double relative = 1e-4;
-    double absolute = 1e-6;
-};
+class ExchangePool;
 
 // Why the race stopped.  The first reason recorded wins.
 enum class StopReason {
@@ -47,8 +40,10 @@ enum class StopReason {
 std::string_view to_string(StopReason reason);
 
 // HiGHS's gap between a primal and a dual bound in minimisation form,
-// offset included (`HighsMipSolverData::limitsToGap`): (ub - lb) / |ub|,
-// with 0 / 0 = 0 and +inf without a primal bound.
+// offset included (`HighsMipSolverData::limitsToGap`): each bound within
+// 1e-9 of zero taken as zero (HiGHS's `mip_epsilon` default), the dual
+// capped at the primal, then (ub - lb) / |ub|, with 0 / 0 = 0 and +inf
+// without a primal bound.
 double relative_gap(double primal_key, double dual_key);
 
 // Whether a primal and a dual bound in minimisation form are within `gaps`:
@@ -63,10 +58,15 @@ bool within_gap(double primal_key, double dual_key, const GapLimits& gaps);
 // reference.  Shared state, all atomics:
 // - `dual_key_`: the best proven dual bound in minimisation form, stored
 //   negated so `lower_to` raises the bound; +inf (a bound of -inf) until one
-//   is reported.  Written by
-//   every MIP worker from its callbacks, read by anyone.  Release on a
-//   successful update, acquire on load; the value guards nothing else, and a
-//   stale read only delays a gap stop to the next check.
+//   is reported.  Written by every MIP worker from its callbacks, read by
+//   anyone.  Release on a successful update, acquire on load; the value
+//   guards nothing else, and a stale read only delays a gap stop to the next
+//   check.  Raise-only, so a bound taken too high (consistent when it
+//   arrived, but past a solution found later) stays: `check_gap` then
+//   refuses to stop on it, and the race loses gap stops until the pool's
+//   best rises above it again, which it never does.  A cost in speed, not in
+//   correctness, and only for a dual bound that is not a bound, which HiGHS
+//   does not report.
 // - `reason_`: kNone until the first stop, set once by compare-exchange
 //   (acq_rel), so concurrent stops cannot overwrite each other; read after
 //   the join.
@@ -100,12 +100,18 @@ public:
     void check_gap();
 
     // A MIP worker's run has returned with `status`; `imported` says whether
-    // it took any solution from the pool.  An optimal status, or infeasible
-    // after an import, stops the race as optimal; infeasible or unbounded
-    // without an import stops it with that proof; a stop, limit or error is
-    // never a proof.  The last MIP worker to return stops the race in any
-    // case.  Call exactly once per MIP worker.
-    void worker_done(WorkerStatus status, bool imported);
+    // it took any solution from the pool, and `at_race_tolerance` whether it
+    // ran at the race's (loosest) feasibility tolerance.
+    // - Optimal, or infeasible after an import, stops the race as optimal.
+    // - Unbounded without an import stops it with that proof.
+    // - Infeasible, or unbounded-or-infeasible, without an import stops it
+    //   with that proof only from a worker at the race's tolerance, since a
+    //   tighter one can find infeasible what is feasible at the race's; and
+    //   infeasible never while the pool holds a solution.
+    // - A stop, a limit or an error is never a proof.
+    // The last MIP worker to return stops the race in any case.  Call exactly
+    // once per MIP worker.
+    void worker_done(WorkerStatus status, bool imported, bool at_race_tolerance = true);
 
     // Records `reason` if none is yet, and requests the race's stop.
     void stop(StopReason reason);
@@ -160,22 +166,29 @@ struct RaceResult {
     std::vector<WorkerResult> workers;
 };
 
-// The race's result once every worker has returned.
+// The race's result once every worker has returned and reported to
+// `board`.
 //
 // Solution: the better of the pool's best entry and the best worker
 // solution, each only if it passes `model`'s check (the pool's on a tie);
-// `winner` is its publisher.  Status, in
-// order: optimal if a worker proved it, the board stopped on optimality or
-// the gap, or a worker ended infeasible after importing while a solution
-// exists (the rule SCIP's concurrent mode uses: the worker's tree emptied
-// under a cutoff the pool's best solution set); else unbounded if a worker
-// proved it without importing, or proved unbounded-or-infeasible while a
-// solution exists; else unbounded-or-infeasible or infeasible if a worker
-// proved it without importing and no solution exists; else time limit if it was reached; else error
-// if every worker failed; else interrupted.  Dual bound: the best of the board's and the workers'
-// final ones that are finite and consistent with the objective; a worker
-// whose tree emptied under an imported cutoff reports +inf (when
-// minimising), which is not.
+// `winner` is its publisher.
+//
+// Dual bound: the best of the board's and the workers' final ones that are
+// finite and consistent with the objective, capped at it; a worker whose
+// tree emptied under an imported cutoff reports +inf (when minimising),
+// which is not.  When the board stopped on a proof of optimality it is
+// raised to the proved objective, as SCIP sets the dual bound to the primal:
+// the proving worker's own when it ended optimal, the objective reported
+// when it ended infeasible under an imported cutoff.
+//
+// Status, read off the board's stop reason, which holds the race's proofs:
+// - optimal on kOptimal or kGapLimit when there is a solution within the
+//   gap of the dual bound; a proved optimum whose solution failed the check,
+//   leaving a worse one to report, is not claimed optimal;
+// - unbounded on kUnbounded, or on kUnboundedOrInfeasible with a solution;
+// - unbounded-or-infeasible or infeasible on that reason without one;
+// - else time limit if it was reached, error if every worker failed, and
+//   interrupted otherwise.
 RaceResult summarize(std::vector<WorkerResult> workers, ExchangePool* pool,
                      const OriginalModel& model, const RaceBoard& board, bool time_limit_reached);
 

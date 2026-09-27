@@ -269,12 +269,13 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     return result;
 }
 
-double exchange_tolerance(std::span<const WorkerConfig> configs) {
+std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs) {
     static constexpr std::string_view kName = "mip_feasibility_tolerance";
     Highs parser;
     parser.setOptionValue("output_flag", false);
     const double default_tolerance = parser.getOptions().mip_feasibility_tolerance;
-    double loosest = default_tolerance;
+    std::vector<double> tolerances;
+    tolerances.reserve(configs.size());
     for (const WorkerConfig& config : configs) {
         // As `apply_options` does: in order, the last setting wins, parsed by
         // HiGHS itself.  One HiGHS rejects leaves the worker failing at
@@ -286,6 +287,14 @@ double exchange_tolerance(std::span<const WorkerConfig> configs) {
                 tolerance = parser.getOptions().mip_feasibility_tolerance;
             }
         }
+        tolerances.push_back(tolerance);
+    }
+    return tolerances;
+}
+
+double exchange_tolerance(std::span<const WorkerConfig> configs) {
+    double loosest = Highs{}.getOptions().mip_feasibility_tolerance;
+    for (const double tolerance : feasibility_tolerances(configs)) {
         loosest = std::max(loosest, tolerance);
     }
     return loosest;
@@ -296,7 +305,9 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The original model the final solution is re-checked against, and the
     // race's exchange pool checks every published one against.  At the
     // loosest worker tolerance (see `exchange_tolerance`).
-    auto made = to_original_model(model, exchange_tolerance(configs));
+    const std::vector<double> tolerances = feasibility_tolerances(configs);
+    const double loosest = exchange_tolerance(configs);
+    auto made = to_original_model(model, loosest);
     if (!made) {
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
     }
@@ -323,7 +334,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                  WorkerResult result =
                      run_highs_worker(model, configs[worker], std::move(token), deadline, shared,
                                       static_cast<int>(worker), &board);
-                 board.worker_done(result.status, result.exchange.imported > 0);
+                 board.worker_done(result.status, result.exchange.imported > 0,
+                                   tolerances[worker] == loosest);
                  return result;
              });
     const bool time_limit_reached =

@@ -135,3 +135,36 @@ TEST_CASE("a proof of infeasibility ends the race infeasible", "[highs][race][te
     CHECK(race.dual_bound == kInf);
     CHECK_FALSE(race.winner);
 }
+
+TEST_CASE("a worker at a tighter tolerance proves no infeasibility", "[highs][race][termination]") {
+    // x + y = 1 + 5e-5 over integers: feasible at 1e-4, infeasible at HiGHS's
+    // default 1e-6.  The race's tolerance is its loosest worker's, 1e-4; that
+    // worker is held to its node limit before it finds anything, so the only
+    // "infeasible" comes from the default-tolerance worker, which is not a
+    // proof at the race's tolerance.
+    HighsLp model;
+    model.num_col_ = 2;
+    model.num_row_ = 1;
+    model.sense_ = ObjSense::kMinimize;
+    model.col_cost_ = {1.0, 1.0};
+    model.col_lower_ = {0.0, 0.0};
+    model.col_upper_ = {10.0, 10.0};
+    model.row_lower_ = {1.0 + 5e-5};
+    model.row_upper_ = {1.0 + 5e-5};
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_col_ = 2;
+    model.a_matrix_.num_row_ = 1;
+    model.a_matrix_.start_ = {0, 1, 2};
+    model.a_matrix_.index_ = {0, 0};
+    model.a_matrix_.value_ = {1.0, 1.0};
+    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
+    std::vector<WorkerConfig> configs(2);
+    configs[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-4"},
+                          {.name = "presolve", .value = "off"},
+                          {.name = "mip_max_nodes", .value = "0"}};
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    INFO(race.workers[0].detail << " / " << race.workers[1].detail);
+    CHECK(race.workers[1].status == WorkerStatus::kInfeasible);
+    CHECK(race.reason != StopReason::kInfeasible);
+    CHECK(race.status != RaceStatus::kInfeasible);
+}

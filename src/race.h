@@ -22,6 +22,14 @@ struct OptionSetting {
     std::string value;
 };
 
+// The race's optimality tolerances, as HiGHS's `mip_rel_gap` and
+// `mip_abs_gap`, whose defaults these are.  Held race-wide: each MIP worker
+// runs with them too, and a config may not set its own.
+struct GapLimits {
+    double relative = 1e-4;
+    double absolute = 1e-6;
+};
+
 // What sets one worker apart from the others.  A settings portfolio fills one
 // per worker (see portfolio.h).
 struct WorkerConfig {

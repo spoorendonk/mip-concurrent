@@ -1,6 +1,6 @@
 #pragma once
 
-#include "race_board.h"
+#include "race.h"
 
 #include <cstddef>
 #include <expected>

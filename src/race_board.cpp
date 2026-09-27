@@ -21,6 +21,10 @@ namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
+// HiGHS's `mip_epsilon` default: `limitsToGap` takes a bound within it of
+// zero as zero.
+constexpr double kZeroTolerance = 1e-9;
+
 // How far a dual bound in minimisation form may sit above the primal one and
 // still count as consistent: the gap tolerance, which is what the two are
 // compared under anyway.
@@ -80,10 +84,15 @@ double relative_gap(double primal_key, double dual_key) {
     if (!std::isfinite(primal_key)) {
         return kInf;
     }
-    if (primal_key == 0.0) {
-        return dual_key == 0.0 ? 0.0 : kInf;
+    const auto zeroed = [](double bound) {
+        return std::abs(bound) <= kZeroTolerance ? 0.0 : bound;
+    };
+    const double ub = zeroed(primal_key);
+    const double lb = std::min(ub, zeroed(dual_key));
+    if (ub == 0.0) {
+        return lb == 0.0 ? 0.0 : kInf;
     }
-    return (primal_key - dual_key) / std::abs(primal_key);
+    return (ub - lb) / std::abs(ub);
 }
 
 bool within_gap(double primal_key, double dual_key, const GapLimits& gaps) {
@@ -131,13 +140,23 @@ void RaceBoard::check_gap() {
     }
 }
 
-void RaceBoard::worker_done(WorkerStatus status, bool imported) {
+void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tolerance) {
     switch (status) {
         case WorkerStatus::kOptimal:
             stop(StopReason::kOptimal);
             break;
         case WorkerStatus::kInfeasible:
-            stop(imported ? StopReason::kOptimal : StopReason::kInfeasible);
+            // A tighter tolerance can empty a tree the race's would not, so
+            // neither reading is a proof from such a worker.  Infeasible
+            // cannot stand beside a solution in the pool.
+            if (!at_race_tolerance) {
+                break;
+            }
+            if (imported) {
+                stop(StopReason::kOptimal);
+            } else if (!std::isfinite(pool_key())) {
+                stop(StopReason::kInfeasible);
+            }
             break;
         case WorkerStatus::kUnbounded:
             if (!imported) {
@@ -145,7 +164,7 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported) {
             }
             break;
         case WorkerStatus::kUnboundedOrInfeasible:
-            if (!imported) {
+            if (!imported && at_race_tolerance) {
                 stop(StopReason::kUnboundedOrInfeasible);
             }
             break;
@@ -199,43 +218,79 @@ void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel
     }
 }
 
-bool any_worker(const std::vector<WorkerResult>& workers, WorkerStatus status,
-                bool imported_counts) {
-    return std::ranges::any_of(workers, [&](const WorkerResult& w) {
-        return w.status == status && (w.exchange.imported > 0) == imported_counts;
-    });
-}
-
-RaceStatus decide_status(const RaceResult& result, bool time_limit_reached) {
-    const std::vector<WorkerResult>& workers = result.workers;
+// The status, read off the board's reason (see `summarize`).
+RaceStatus decide_status(const RaceResult& result, bool time_limit_reached, bool within) {
     const bool has_solution = !result.solution.empty();
-    const bool proved_optimal =
-        std::ranges::any_of(
-            workers, [](const WorkerResult& w) { return w.status == WorkerStatus::kOptimal; }) ||
-        result.reason == StopReason::kOptimal || result.reason == StopReason::kGapLimit ||
-        any_worker(workers, WorkerStatus::kInfeasible, /*imported_counts=*/true);
-    if (proved_optimal && has_solution) {
-        return RaceStatus::kOptimal;
-    }
-    if (any_worker(workers, WorkerStatus::kUnbounded, false)) {
-        return RaceStatus::kUnbounded;
-    }
-    // Unbounded or infeasible, and a solution exists: unbounded.
-    if (any_worker(workers, WorkerStatus::kUnboundedOrInfeasible, false)) {
-        return has_solution ? RaceStatus::kUnbounded : RaceStatus::kUnboundedOrInfeasible;
-    }
-    if (!has_solution && any_worker(workers, WorkerStatus::kInfeasible, false)) {
-        return RaceStatus::kInfeasible;
+    switch (result.reason) {
+        case StopReason::kOptimal:
+        case StopReason::kGapLimit:
+            if (has_solution && within) {
+                return RaceStatus::kOptimal;
+            }
+            break;
+        case StopReason::kUnbounded:
+            return RaceStatus::kUnbounded;
+        case StopReason::kUnboundedOrInfeasible:
+            return has_solution ? RaceStatus::kUnbounded : RaceStatus::kUnboundedOrInfeasible;
+        case StopReason::kInfeasible:
+            if (!has_solution) {
+                return RaceStatus::kInfeasible;
+            }
+            break;
+        case StopReason::kNone:
+        case StopReason::kWorkersDone:
+            break;
     }
     if (time_limit_reached) {
         return RaceStatus::kTimeLimit;
     }
-    if (!workers.empty() && std::ranges::all_of(workers, [](const WorkerResult& w) {
+    if (!result.workers.empty() && std::ranges::all_of(result.workers, [](const WorkerResult& w) {
             return w.status == WorkerStatus::kError;
         })) {
         return RaceStatus::kError;
     }
     return RaceStatus::kInterrupted;
+}
+
+// The dual bound in minimisation form: the best consistent one, capped at
+// the objective, raised to the proved objective on a proof of optimality
+// (see `summarize`).
+double decide_dual(const RaceResult& result, const RaceBoard& board, double sense) {
+    const double objective_key = sense * result.objective;
+    double dual_key = -kInf;
+    const auto take = [&](double dual_bound) {
+        const double key = sense * dual_bound;
+        if (consistent(key, objective_key, board.gaps())) {
+            dual_key = std::max(dual_key, std::min(key, objective_key));
+        }
+    };
+    take(board.best_dual());
+    for (const WorkerResult& worker : result.workers) {
+        if (worker.status != WorkerStatus::kError) {
+            take(worker.dual_bound);
+        }
+    }
+    if (result.reason == StopReason::kOptimal && !result.solution.empty()) {
+        // The proved objective: the best an optimal worker ended with, or,
+        // without one, the reported objective, which an infeasible worker
+        // proved under the cutoff it imported.  Raised to only when the
+        // reported solution is that good; a worse one, left after the proved
+        // solution failed the check, keeps the plain bound and is not called
+        // optimal.
+        double proved_key = kInf;
+        for (const WorkerResult& worker : result.workers) {
+            if (worker.status == WorkerStatus::kOptimal) {
+                proved_key = std::min(proved_key, sense * worker.primal_bound);
+            }
+        }
+        if (!std::isfinite(proved_key)) {
+            proved_key = objective_key;
+        }
+        if (within_gap(objective_key, proved_key, board.gaps())) {
+            dual_key = std::max(dual_key, std::min(proved_key, objective_key));
+        }
+    }
+    return dual_key;
 }
 
 }  // namespace
@@ -248,25 +303,13 @@ RaceResult summarize(std::vector<WorkerResult> workers, ExchangePool* pool,
     result.workers = std::move(workers);
     result.objective = sense * kInf;
     choose_solution(result, pool, model);
-    result.status = decide_status(result, time_limit_reached);
 
     const double objective_key = sense * result.objective;
-    double dual_key = -kInf;
+    double dual_key = decide_dual(result, board, sense);
+    result.status = decide_status(result, time_limit_reached,
+                                  within_gap(objective_key, dual_key, board.gaps()));
     if (result.status == RaceStatus::kInfeasible) {
         dual_key = kInf;
-    } else {
-        const auto take = [&](double dual_bound) {
-            const double key = sense * dual_bound;
-            if (consistent(key, objective_key, board.gaps())) {
-                dual_key = std::max(dual_key, std::min(key, objective_key));
-            }
-        };
-        take(board.best_dual());
-        for (const WorkerResult& worker : result.workers) {
-            if (worker.status != WorkerStatus::kError) {
-                take(worker.dual_bound);
-            }
-        }
     }
     result.dual_bound = sense * dual_key;
     result.gap = result.solution.empty() ? kInf : relative_gap(objective_key, dual_key);

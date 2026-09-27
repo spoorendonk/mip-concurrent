@@ -84,6 +84,11 @@ TEST_CASE("the gap is HiGHS's", "[board]") {
     CHECK(within_gap(0.0, -5e-7, gaps));               // absolute, where relative is inf
     CHECK_FALSE(within_gap(kInf, 0.0, gaps));
     CHECK_FALSE(within_gap(10.0, -kInf, gaps));
+    // Bounds within 1e-9 of zero are zero, as in HiGHS.
+    CHECK(relative_gap(1e-10, 5e-11) == 0.0);
+    CHECK(relative_gap(1e-10, -1.0) == kInf);
+    // A dual past the primal counts as the primal.
+    CHECK(relative_gap(10.0, 11.0) == 0.0);
 }
 
 TEST_CASE("the board stops on the gap between the pool and the best dual", "[board]") {
@@ -191,6 +196,29 @@ TEST_CASE("only a worker's proof stops the race, until the last returns", "[boar
     }
 }
 
+TEST_CASE("infeasibility is no proof from a tighter worker or beside a solution", "[board]") {
+    for (const WorkerStatus status :
+         {WorkerStatus::kInfeasible, WorkerStatus::kUnboundedOrInfeasible}) {
+        INFO(mip_concurrent::to_string(status));
+        std::stop_source stop;
+        RaceBoard board(nullptr, Sense::kMinimize, stop, GapLimits{}, 2);
+        board.worker_done(status, false, /*at_race_tolerance=*/false);
+        CHECK_FALSE(stop.stop_requested());
+        // Nor after an import: the cutoff it emptied its tree under was
+        // judged at the tighter tolerance.
+        board.worker_done(status, true, false);
+        CHECK(board.reason() == StopReason::kWorkersDone);
+    }
+    // Infeasible, at the race's tolerance, while the pool holds a solution.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(3.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    board.worker_done(WorkerStatus::kInfeasible, false);
+    CHECK_FALSE(stop.stop_requested());
+}
+
 TEST_CASE("the first stop reason wins", "[board]") {
     std::stop_source stop;
     RaceBoard board(nullptr, Sense::kMinimize, stop, GapLimits{}, 1);
@@ -249,8 +277,48 @@ TEST_CASE("a worker infeasible under an imported cutoff makes the pool's best op
     CHECK(result.objective == 7.0);
     CHECK(result.solution == at(7.0));
     CHECK(result.winner == std::optional<std::size_t>(1));
-    // The +inf of the emptied tree is not a bound; worker 1's 6 is.
-    CHECK(result.dual_bound == 6.0);
+    // The +inf of the emptied tree is not a bound, and worker 1's 6 is weaker
+    // than the proof: the dual bound is the proved objective, as in SCIP.
+    CHECK(result.dual_bound == 7.0);
+    CHECK(result.gap == 0.0);
+}
+
+TEST_CASE("a proved optimum whose solution fails the check is not claimed", "[board][summary]") {
+    // Worker 0 proved 5 optimal, but its solution fails the final check;
+    // what is left to report is the pool's 7, which the proof does not cover.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kOptimal, 5.0, 5.0, at(0.0)));  // x >= 1 fails
+    workers.push_back(worker(WorkerStatus::kStopped, 7.0, 4.0, at(7.0)));
+    for (const WorkerResult& w : workers) {
+        board.worker_done(w.status, false);
+    }
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    CHECK(result.reason == StopReason::kOptimal);
+    CHECK(result.objective == 7.0);
+    CHECK(result.status == RaceStatus::kInterrupted);
+    CHECK(result.dual_bound == 5.0);
+}
+
+TEST_CASE("a dual bound just past the objective is capped at it", "[board][summary]") {
+    // 10.0005 is within the slack of 10 (1e-4 relative), so it counts, and
+    // is reported as 10: no bound lies past the solution it bounds.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(0, at(10.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 1);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kStopped, 10.0, 10.0005, at(10.0)));
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    CHECK(result.dual_bound == 10.0);
+    CHECK(result.gap == 0.0);
 }
 
 TEST_CASE("infeasible without an import is infeasible", "[board][summary]") {
@@ -346,42 +414,46 @@ TEST_CASE("the reported dual bound is the best consistent one", "[board][summary
     }
 }
 
-TEST_CASE("the status follows the rule's order", "[board][summary]") {
+TEST_CASE("the status follows the board's reason", "[board][summary]") {
+    // Each case as the race builds it: the workers report to the board, which
+    // records the proofs, and `summarize` reads them off its reason.
     const OriginalModel model = line(Sense::kMinimize);
-    const auto status_of = [&](std::vector<WorkerResult> workers, StopReason reason,
-                               bool time_limit_reached, bool pooled) {
+    const auto status_of = [&](std::vector<WorkerResult> workers, bool time_limit_reached,
+                               bool pooled, StopReason gap_stop = StopReason::kNone) {
         ExchangePool pool(model, kCapacity);
         if (pooled) {
             REQUIRE(pool.publish(0, at(4.0)) == PublishResult::kNewBest);
         }
         std::stop_source stop;
         RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, workers.size() + 1);
-        if (reason != StopReason::kNone) {
-            board.stop(reason);
+        if (gap_stop == StopReason::kGapLimit) {
+            board.report_dual(4.0);
+            board.stop(gap_stop);
+        }
+        for (const WorkerResult& w : workers) {
+            board.worker_done(w.status, w.exchange.imported > 0);
         }
         return mip_concurrent::summarize(std::move(workers), &pool, model, board,
                                          time_limit_reached)
             .status;
     };
     using W = std::vector<WorkerResult>;
-    CHECK(status_of(W{worker(WorkerStatus::kOptimal, 4.0, 4.0, at(4.0))}, StopReason::kNone, false,
-                    true) == RaceStatus::kOptimal);
-    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, StopReason::kGapLimit, true, true) ==
+    CHECK(status_of(W{worker(WorkerStatus::kOptimal, 4.0, 4.0, at(4.0))}, false, true) ==
           RaceStatus::kOptimal);
-    CHECK(status_of(W{worker(WorkerStatus::kUnbounded)}, StopReason::kNone, false, false) ==
-          RaceStatus::kUnbounded);
-    CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, StopReason::kNone, false,
-                    false) == RaceStatus::kUnboundedOrInfeasible);
+    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, true, true, StopReason::kGapLimit) ==
+          RaceStatus::kOptimal);
+    CHECK(status_of(W{worker(WorkerStatus::kUnbounded)}, false, false) == RaceStatus::kUnbounded);
+    CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, false, false) ==
+          RaceStatus::kUnboundedOrInfeasible);
     // With a solution, unbounded-or-infeasible can only be unbounded.
-    CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, StopReason::kNone, true,
-                    true) == RaceStatus::kUnbounded);
-    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, StopReason::kNone, true, true) ==
-          RaceStatus::kTimeLimit);
-    CHECK(status_of(W{worker(WorkerStatus::kError), worker(WorkerStatus::kError)},
-                    StopReason::kNone, false, false) == RaceStatus::kError);
-    CHECK(status_of(W{worker(WorkerStatus::kOtherLimit)}, StopReason::kNone, false, true) ==
-          RaceStatus::kInterrupted);
-    // A proof without a solution is not optimal.
-    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, StopReason::kGapLimit, false, false) ==
+    CHECK(status_of(W{worker(WorkerStatus::kUnboundedOrInfeasible)}, true, true) ==
+          RaceStatus::kUnbounded);
+    CHECK(status_of(W{worker(WorkerStatus::kInfeasible)}, false, false) == RaceStatus::kInfeasible);
+    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, true, true) == RaceStatus::kTimeLimit);
+    CHECK(status_of(W{worker(WorkerStatus::kError), worker(WorkerStatus::kError)}, false, false) ==
+          RaceStatus::kError);
+    CHECK(status_of(W{worker(WorkerStatus::kOtherLimit)}, false, true) == RaceStatus::kInterrupted);
+    // A gap stop without a solution is not optimal.
+    CHECK(status_of(W{worker(WorkerStatus::kStopped)}, false, false, StopReason::kGapLimit) ==
           RaceStatus::kInterrupted);
 }

@@ -28,14 +28,21 @@ class RaceBoard;
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
 
-// Options a config may not set.  The first nine the worker sets itself: its
-// own seven, and the race's two gaps, which every worker shares.
-// `objective_bound` would let a worker prune below the optimum and end
-// "infeasible", which the race takes as a proof, and report dual bounds that
-// are not bounds.  The rest make HiGHS write a file, the same one from every
-// worker: the file names, and the switches that write the model, solution,
-// basis or matrix image.
-inline constexpr std::array<std::string_view, 21> kRefusedOptions = {
+// Options a config may not set.
+// - The first nine the worker sets itself: its own seven, and the race's two
+//   gaps, which every worker shares.
+// - Those that would make a worker's status or bounds mean something else to
+//   the race: `objective_bound` prunes below the optimum and ends
+//   "infeasible"; `solve_relaxation` ends "optimal" after the LP relaxation;
+//   `user_objective_scale` and `user_bound_scale` report scaled objectives and
+//   dual bounds.
+// - Those that change the model HiGHS solves: `infinite_cost` and
+//   `infinite_bound` redefine infinity, `small_matrix_value` and
+//   `large_matrix_value` drop or refuse coefficients.
+// - The rest make HiGHS write a file, the same one from every worker: the
+//   file names, and the switches that write the model, solution, basis or
+//   matrix image.
+inline constexpr std::array<std::string_view, 28> kRefusedOptions = {
     "threads",
     "parallel",
     "random_seed",
@@ -46,6 +53,13 @@ inline constexpr std::array<std::string_view, 21> kRefusedOptions = {
     "mip_rel_gap",
     "mip_abs_gap",
     "objective_bound",
+    "solve_relaxation",
+    "user_objective_scale",
+    "user_bound_scale",
+    "infinite_cost",
+    "infinite_bound",
+    "small_matrix_value",
+    "large_matrix_value",
     "solution_file",
     "write_solution_to_file",
     "write_model_file",
@@ -100,6 +114,11 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 // its own HiGHS judges infeasible, which its `import_rejected` count shows.
 double exchange_tolerance(std::span<const WorkerConfig> configs);
 
+// Each config's `mip_feasibility_tolerance`, as `exchange_tolerance` reads
+// it.  A worker below the race's loosest one is not trusted to prove
+// infeasibility (see `RaceBoard::worker_done`).
+std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs);
+
 // Races one HiGHS worker per entry of `configs` on `model` (see `race`) and
 // returns what the race found (see `summarize`).  `model` must outlive the
 // call; every worker copies it on its own thread.  With `exchange`, the
@@ -107,9 +126,11 @@ double exchange_tolerance(std::span<const WorkerConfig> configs);
 // publishing as i; without it, which is the ablation, each races alone.
 // The race stops when a worker proves optimality, infeasibility or
 // unboundedness, when the pool's best objective and the best dual bound meet
-// `gaps`, at the time limit, or when every worker has returned.  Throws
-// `std::invalid_argument` when `model` has columns the race cannot check
-// solutions over (see `to_original_model`).
+// `gaps`, at the time limit, or when every worker has returned.  The race
+// builds the original model its result is re-checked against even with
+// `exchange` off, so it throws `std::invalid_argument` for a model whose
+// columns it cannot check solutions over (see `to_original_model`), the
+// ablation included.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {});
