@@ -131,22 +131,43 @@ def machine() -> dict[str, object]:
     return {"host": platform.node(), "cpu": model, "hw_threads": os.cpu_count()}
 
 
+def manifest_path(output: str) -> str:
+    return os.path.join(output, "_harness", "manifest.json")
+
+
 def read_manifest(output: str) -> dict | None:
-    path = os.path.join(output, "_harness", "manifest.json")
-    if not os.path.exists(path):
+    if not os.path.exists(manifest_path(output)):
         return None
-    with open(path) as f:
+    with open(manifest_path(output)) as f:
         return json.load(f)
 
 
-def check_resume(manifest: dict, pin: str, vanilla: str, time_limit: float) -> None:
+def write_manifest(output: str, manifest: dict) -> None:
+    tmp = manifest_path(output) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, manifest_path(output))
+
+
+def check_resume(
+    manifest: dict, pin: str, patched: str, vanilla: str, time_limit: float
+) -> None:
+    """Refuse a resume that would mix measurements in one tree.
+
+    What decides a run's numbers must match: the pinned harness and heuristics,
+    both binaries byte for byte, and the time limit.  What only selects or
+    schedules work is recorded per invocation and may change: seeds (adding
+    seeds is how a campaign grows), the instance list, the MIPLIB directory,
+    --jobs and the checkout state.
+    """
     mismatches = [
         f"{key}: tree has {manifest[key]!r}, this run has {value!r}"
         for key, value in (
             ("mip_heuristics", pin),
+            ("patched_sha256", sha256(patched)),
             ("vanilla_sha256", sha256(vanilla)),
             ("time_limit", time_limit),
-            ("threads", 1),
         )
         if manifest[key] != value
     ]
@@ -157,8 +178,16 @@ def check_resume(manifest: dict, pin: str, vanilla: str, time_limit: float) -> N
         )
 
 
+def checkout_state() -> dict[str, object]:
+    dirty = git("-C", REPO, "status", "--porcelain", "--untracked-files=no")
+    return {"commit": git("-C", REPO, "rev-parse", "HEAD"), "dirty": bool(dirty)}
+
+
 def stage(harness: str, src: str, binary: str, pin: str, vanilla: str, tl: float):
     """Copy the binary and the harness at `pin` into `harness`; manifest last."""
+    # `filter=` below arrived in 3.12 and was backported to 3.10.12 / 3.11.4.
+    if not hasattr(tarfile, "data_filter"):
+        die(f"Python {platform.python_version()} lacks tarfile filters; need 3.10.12+")
     os.makedirs(harness, exist_ok=True)
     shutil.copy2(binary, os.path.join(harness, "highs"))
     archive = subprocess.run(
@@ -170,7 +199,7 @@ def stage(harness: str, src: str, binary: str, pin: str, vanilla: str, tl: float
         tar.extractall(os.path.join(harness, "mip-heuristics"), filter="data")
     manifest = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "mip_concurrent": git("-C", REPO, "rev-parse", "HEAD"),
+        "mip_concurrent": checkout_state(),
         "mip_heuristics": pin,
         "patched_sha256": sha256(binary),
         "vanilla": vanilla,
@@ -179,10 +208,9 @@ def stage(harness: str, src: str, binary: str, pin: str, vanilla: str, tl: float
         "time_limit": tl,
         "threads": 1,
         "machine": machine(),
+        "invocations": [],
     }
-    with open(os.path.join(harness, "manifest.json"), "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
+    write_manifest(os.path.dirname(harness), manifest)
 
 
 def load_instances(path: str) -> list[str]:
@@ -239,9 +267,17 @@ def preflight(
 
 @contextlib.contextmanager
 def bench_lock(path: str | None):
-    """Hold an exclusive flock for the whole run, so timed runs do not overlap."""
+    """Hold an exclusive flock for the whole run, so timed runs do not overlap.
+
+    Yields the locked descriptor, which every harness process inherits: a
+    flock belongs to the open file, so it stays held until the driver *and*
+    every harness process it started have exited.  A driver killed with
+    SIGKILL therefore cannot free the lock under running solves, and a rerun
+    waits for the orphans instead of starting a second process on their
+    instances.
+    """
     if not path:
-        yield
+        yield None
         return
     with open(path, "a") as f:
         try:
@@ -251,7 +287,7 @@ def bench_lock(path: str | None):
                 f"stage0: waiting for {path} (another timed run holds it)", flush=True
             )
             fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        yield f.fileno()
 
 
 def resolve_time_limit(args: argparse.Namespace, output: str) -> None:
@@ -261,7 +297,7 @@ def resolve_time_limit(args: argparse.Namespace, output: str) -> None:
         args.time_limit = manifest["time_limit"] if manifest else 600.0
 
 
-def cmd_run(args: argparse.Namespace) -> None:
+def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     output = os.path.abspath(args.output)
     resolve_time_limit(args, output)
     harness = os.path.join(output, "_harness")
@@ -272,7 +308,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     manifest = read_manifest(output)
     if manifest is not None:
         # A resume runs from the staged copies and needs no build.
-        check_resume(manifest, pin, vanilla, args.time_limit)
+        check_resume(manifest, pin, staged_binary, vanilla, args.time_limit)
         src, binary, bench = None, staged_binary, staged_bench
     else:
         src, binary = build_inputs(args.build_dir, pin)
@@ -328,6 +364,21 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     if manifest is None:
         stage(harness, src, binary, pin, vanilla, args.time_limit)
+    manifest = read_manifest(output)
+    instance_list = os.path.abspath(
+        args.instances or os.path.join(staged_bench, "instances_mipfeas.txt")
+    )
+    manifest["invocations"].append(
+        {
+            "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "jobs": args.jobs,
+            "seeds": args.seeds,
+            "instances": {"path": instance_list, "sha256": sha256(instance_list)},
+            "data_dir": data_dir,
+            "mip_concurrent": checkout_state(),
+        }
+    )
+    write_manifest(output, manifest)
     print(
         f"stage0: {len(todo)}/{len(instances)} instances pending, seeds {args.seeds}, "
         f"{args.time_limit:g} s, {args.jobs} jobs -> {output}",
@@ -351,7 +402,11 @@ def cmd_run(args: argparse.Namespace) -> None:
             lst.write(name + "\n")
         with open(os.path.join(runner_dir, f"{name}.out"), "w") as out:
             rc = subprocess.run(
-                cmd, stdout=out, stderr=subprocess.STDOUT, check=False
+                cmd,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=False,
+                pass_fds=() if lock_fd is None else (lock_fd,),
             ).returncode
         with lock:
             progress["done"] += 1
@@ -429,6 +484,9 @@ def cmd_report(args: argparse.Namespace) -> None:
         # zero benchmark penalty at the limit, i.e. z* within the script's
         # six-decimal rounding.  "opt. proven" is HiGHS closing its gap.
         t1 = r.time_to_first_feasible
+        # A run without a clean finish counts at the limit: a killed run has
+        # no Solving report, so the parser leaves its solve_time at 0.
+        finished = r.status not in ("", "Time limit reached") and not r.killed
         return {
             "feasible": t1 is not None and t1 < tl + grace,
             "t_first": t1,
@@ -437,7 +495,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             "primal_integral": round(r.mipfeas_integral(tl, ref), 6),
             "opt_found": r.mipfeas_gap_at(tl, ref) == 0.0,
             "opt_proven": r.status == "Optimal" and r.solve_time <= tl,
-            "solve_time": min(r.solve_time, tl),
+            "solve_time": min(r.solve_time, tl) if finished else tl,
             "status": r.status,
             "killed": r.killed,
         }
@@ -552,8 +610,8 @@ def main() -> None:
     if args.cmd == "run":
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
-        with bench_lock(None if args.dry_run else args.lock):
-            cmd_run(args)
+        with bench_lock(None if args.dry_run else args.lock) as lock_fd:
+            cmd_run(args, lock_fd)
     else:
         cmd_report(args)
 

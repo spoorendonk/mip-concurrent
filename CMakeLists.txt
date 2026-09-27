@@ -143,12 +143,14 @@ catch_discover_tests(mip_concurrent_tests
     TEST_LIST mip_concurrent_tests_PARALLEL)
 
 # bench/stage0.py's correctness tests (bench/test_stage0.py): its dry run,
-# its refusals, the harness's scoring of a hand-made results tree, and one
+# its refusals, resume, budget and lock behaviour against a fake vanilla
+# binary, the harness's scoring of a hand-made results tree, and one
 # end-to-end run on two bundled models.  No MIPLIB instance is solved.  One
 # ctest entry per unittest class so they run in parallel; the end-to-end
-# class reports SKIP where no unpatched HiGHS is installed.
-find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-foreach(_case DryRun Failures Scoring EndToEnd)
+# class reports SKIP where no unpatched HiGHS is installed.  3.10.12 is the
+# first 3.10 with tarfile's extraction filters, which stage0.py stages with.
+find_package(Python3 3.10.12 REQUIRED COMPONENTS Interpreter)
+foreach(_case DryRun Failures Resume RunFailure Lock Scoring EndToEnd)
     add_test(NAME bench_stage0_${_case}
         COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stage0.${_case}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bench")
