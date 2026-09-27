@@ -23,8 +23,10 @@ struct OptionSetting {
 };
 
 // What sets one worker apart from the others.  A settings portfolio fills one
-// per worker.
+// per worker (see portfolio.h).
 struct WorkerConfig {
+    // The portfolio seat the worker takes, for reports; may be empty.
+    std::string name;
     // The engine's random seed, non-negative.
     int seed = 0;
     // Applied on top of the engine's defaults, in order.

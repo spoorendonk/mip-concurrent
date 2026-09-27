@@ -3,6 +3,7 @@
 // The worker adapter: HiGHS as a racing worker.  The only code here that
 // knows HiGHS's types; the race itself does not.
 
+#include "portfolio.h"
 #include "race.h"
 
 #include <array>
@@ -52,6 +53,11 @@ inline constexpr std::array<std::string_view, 18> kRefusedOptions = {
 // parallelism, seed, time limit and logging) or one that makes HiGHS write a
 // file, which K workers would all write to.
 std::expected<void, std::string> check_options(std::span<const OptionSetting> options);
+
+// `check_options` for every seat of `portfolio`, each with the common options
+// it runs with, not only the seats a given K takes: a config's error must not
+// hide until a larger K reaches its seat.  The error names the seat.
+std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.

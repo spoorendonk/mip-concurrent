@@ -121,10 +121,10 @@ add_library(mip_concurrent STATIC
     src/cli.h
     src/exchange_pool.cpp
     src/exchange_pool.h
-    src/options_file.cpp
-    src/options_file.h
     src/original_model.cpp
     src/original_model.h
+    src/portfolio.cpp
+    src/portfolio.h
     src/race.cpp
     src/race.h
     src/version.h
@@ -157,7 +157,11 @@ target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
 set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 
 # The worker adapter: the one library that links HiGHS.
-add_library(mip_concurrent_highs STATIC src/highs_worker.cpp src/highs_worker.h)
+add_library(mip_concurrent_highs STATIC
+    src/highs_portfolio.h
+    src/highs_worker.cpp
+    src/highs_worker.h
+)
 target_link_libraries(mip_concurrent_highs PUBLIC mip_concurrent highs::highs)
 
 add_executable(mip-concurrent src/main.cpp)
@@ -186,8 +190,10 @@ add_executable(mip_concurrent_tests
     tests/test_exchange_pool.cpp
     tests/test_heuristics_core.cpp
     tests/test_highs_link.cpp
+    tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
     tests/test_original_model.cpp
+    tests/test_portfolio.cpp
     tests/test_race.cpp
     tests/test_version.cpp
 )

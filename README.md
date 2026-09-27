@@ -28,7 +28,26 @@ To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` 
 mip-concurrent <model> [--time-limit s] [--workers k] [--seed s] [--config file] [--log-dir dir]
 ```
 
-Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), worker `i` seeded with `s + i`, until each finishes or the shared wall-clock limit passes, and prints each worker's status, primal and dual bound and run time. `--config` takes a HiGHS options file (`name = value` per line) applied to every worker; the driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them there, as it refuses every option that makes HiGHS write a file. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
+Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), each on a seat of a settings portfolio, until each finishes or the shared wall-clock limit passes, and prints each worker's seat, status, primal and dual bound and run time. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
+
+### Portfolio
+
+A seat is a HiGHS option set plus a seed offset. Worker `i` of `k` takes seat `i mod S` of the portfolio's `S` seats: fewer workers take the first seats, so seats are listed in priority order, and more workers cycle through them again. Its random seed is `s` + the seat's offset + one stride per completed cycle, where the stride is the larger of `S` and the largest offset + 1, wrapped to [0, 2^31). So a cycled copy differs from its seat by the seed alone, and with offsets below 2^20 (the parser's limit) no two of up to 2048 workers share a seed as long as no two seats share an offset.
+
+The built-in portfolio has eight seats. It follows the ten-setting SCIP portfolio of *Race, Exchange, Improve* (§2.1), rebuilt from the switches HiGHS v1.15.1 has: HiGHS has no emphasis settings, and its node selection and depth-first search cannot be configured. The periodic and perpetual local-search settings are left to the dedicated LocalMIP and FJ worker threads. [`src/highs_portfolio.h`](src/highs_portfolio.h) holds it as a portfolio file, with the reasoning for each seat.
+
+| # | seat | options | mip-heuristics chain |
+|---|---|---|---|
+| 0 | `default` | none: the single-thread patched baseline | on |
+| 1 | `feasibility` | `mip_heuristic_effort = 0.2`, no cut separation below the root, no strong branching | on |
+| 2 | `no-presolve` | `presolve = off` | off |
+| 3 | `default-2` | none, another seed | off |
+| 4 | `light-separation` | no cut separation below the root; presolve without sparsify, probing and enumeration; no restart | off |
+| 5 | `feasibility-2` | `feasibility`, another seed | on |
+| 6 | `heuristic-heavy` | `mip_heuristic_effort = 0.5`, ZI round and shifting on | off |
+| 7 | `fast-branching` | no strong branching, no symmetry detection | off |
+
+`--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats and `seed = n` setting a seat's offset (default: its index). Seat names are unique, and `seed` appears at most once per seat, inside it, with a value from 0 to 2^20 - 1. Seats in the file replace the built-in ones, and options before its first header are shared by its seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them in a config, as it refuses every option that makes HiGHS write a file.
 
 ## Benchmarks
 

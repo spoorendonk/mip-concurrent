@@ -137,6 +137,16 @@ std::expected<void, std::string> check_options(std::span<const OptionSetting> op
     return apply_options(highs, options);
 }
 
+std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
+    const std::size_t seats = std::max<std::size_t>(portfolio.seats.size(), 1);
+    for (const WorkerConfig& seat : assign_seats(portfolio, seats, 0)) {
+        if (auto checked = check_options(seat.options); !checked) {
+            return std::unexpected(std::format("seat '{}': {}", seat.name, checked.error()));
+        }
+    }
+    return {};
+}
+
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop,
                               std::chrono::steady_clock::time_point deadline) {

@@ -2,19 +2,19 @@
 // each worker's outcome.
 
 #include "cli.h"
+#include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "lp_data/HighsLp.h"
-#include "options_file.h"
+#include "portfolio.h"
 #include "race.h"
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <expected>
 #include <filesystem>
 #include <format>
-#include <limits>
 #include <print>
 #include <span>
 #include <stop_token>
@@ -28,25 +28,25 @@
 namespace {
 
 using mip_concurrent::CliArgs;
-using mip_concurrent::OptionSetting;
 using mip_concurrent::WorkerConfig;
 
-// The same options for every worker, worker i seeded with `seed + i` (wrapped
-// to the engine's non-negative seed range).
-std::vector<WorkerConfig> uniform_configs(const CliArgs& cli,
-                                          const std::vector<OptionSetting>& options) {
-    constexpr std::int64_t kSeedRange = std::int64_t{std::numeric_limits<int>::max()} + 1;
-    std::vector<WorkerConfig> configs(cli.workers);
-    for (std::size_t i = 0; i < configs.size(); ++i) {
-        configs[i].seed =
-            static_cast<int>((std::int64_t{cli.seed} + static_cast<std::int64_t>(i)) % kSeedRange);
-        configs[i].options = options;
-        if (!cli.log_dir.empty()) {
-            configs[i].log_file =
-                (std::filesystem::path(cli.log_dir) / std::format("worker_{}.log", i)).string();
-        }
+// The portfolio the race uses: the built-in one, with `--config` on top.
+std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliArgs& cli) {
+    auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    if (!portfolio) {
+        return std::unexpected("built-in portfolio, " + portfolio.error());
     }
-    return configs;
+    if (!cli.config_path.empty()) {
+        auto config = mip_concurrent::read_portfolio_file(cli.config_path);
+        if (!config) {
+            return std::unexpected(std::move(config.error()));
+        }
+        *portfolio = mip_concurrent::with_config(std::move(*portfolio), *config);
+    }
+    if (auto checked = mip_concurrent::check_portfolio(*portfolio); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    return portfolio;
 }
 
 int fail(std::string_view message) {
@@ -68,16 +68,9 @@ int run(std::span<const std::string_view> args) {
         cli->workers = std::max(1U, (std::thread::hardware_concurrency() + 1) / 2);
     }
 
-    std::vector<OptionSetting> options;
-    if (!cli->config_path.empty()) {
-        auto read = mip_concurrent::read_options_file(cli->config_path);
-        if (!read) {
-            return fail(read.error());
-        }
-        options = std::move(*read);
-    }
-    if (auto checked = mip_concurrent::check_options(options); !checked) {
-        return fail(checked.error());
+    const auto portfolio = load_portfolio(*cli);
+    if (!portfolio) {
+        return fail(portfolio.error());
     }
     if (!cli->log_dir.empty()) {
         std::error_code ec;
@@ -92,15 +85,22 @@ int run(std::span<const std::string_view> args) {
         return fail(model.error());
     }
 
-    const std::vector<WorkerConfig> configs = uniform_configs(*cli, options);
+    std::vector<WorkerConfig> configs =
+        mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
+    if (!cli->log_dir.empty()) {
+        for (std::size_t i = 0; i < configs.size(); ++i) {
+            configs[i].log_file =
+                (std::filesystem::path(cli->log_dir) / std::format("worker_{}.log", i)).string();
+        }
+    }
     const std::vector<mip_concurrent::WorkerResult> results =
         mip_concurrent::race_highs(*model, configs, cli->time_limit_s, std::stop_source{});
 
-    std::println("{:>6}  {:<24}  {:>16}  {:>16}  {:>9}", "worker", "status", "primal bound",
-                 "dual bound", "time (s)");
+    std::println("{:>6}  {:<18}  {:<24}  {:>16}  {:>16}  {:>9}", "worker", "seat", "status",
+                 "primal bound", "dual bound", "time (s)");
     for (std::size_t i = 0; i < results.size(); ++i) {
         const mip_concurrent::WorkerResult& r = results[i];
-        std::println("{:>6}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}", i,
+        std::println("{:>6}  {:<18}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}", i, configs[i].name,
                      mip_concurrent::to_string(r.status), r.primal_bound, r.dual_bound,
                      r.run_time_s);
         if (r.status == mip_concurrent::WorkerStatus::kError) {
