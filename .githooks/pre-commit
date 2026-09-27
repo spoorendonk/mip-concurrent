@@ -96,6 +96,16 @@ done < <(git diff --name-only -- $STAGED_FILES 2>/dev/null)
 # Step 2: Tests (hard block)
 # ============================================================
 
+# The tests run git themselves: bench/test_stage0.py initialises and commits
+# to scratch repositories, and stage0.py reads the pinned dependency's HEAD.
+# git exports GIT_DIR (in a linked worktree) and GIT_INDEX_FILE into this
+# hook, which point those calls at this repository instead: the staged index
+# was committed as the scratch commit "x", and the scratch `git init` set
+# core.bare in the shared config.  Nothing below needs git's hook variables.
+while read -r var; do
+	unset "$var"
+done < <(compgen -e | grep '^GIT_' || true)
+
 echo "=== Pre-commit: running tests ==="
 
 TESTS_FAILED=0
