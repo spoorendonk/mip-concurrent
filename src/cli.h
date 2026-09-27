@@ -1,5 +1,7 @@
 #pragma once
 
+#include "race_board.h"
+
 #include <cstddef>
 #include <expected>
 #include <limits>
@@ -12,6 +14,7 @@ namespace mip_concurrent {
 inline constexpr std::string_view kUsage =
     "usage: mip-concurrent <model> [--time-limit s] [--workers k] [--seed s]\n"
     "                      [--config file] [--log-dir dir]\n"
+    "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --workers k     racing workers; they take the portfolio's first k seats, cycling\n"
@@ -22,6 +25,9 @@ inline constexpr std::string_view kUsage =
     "                  section shared by its seats; a file without sections overrides\n"
     "                  every built-in seat with its options\n"
     "  --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)\n"
+    "  --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option\n"
+    "                  (default: 1e-4); a config may not set it per seat\n"
+    "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
     "\n"
     "Exit status: 0 when at least one worker ended without an error, 1 when every\n"
     "worker failed or the model or config could not be used, 2 for a usage error.\n";
@@ -34,6 +40,7 @@ struct CliArgs {
     int seed = 0;
     std::string config_path;
     std::string log_dir;
+    GapLimits gaps;
     bool help = false;
 };
 

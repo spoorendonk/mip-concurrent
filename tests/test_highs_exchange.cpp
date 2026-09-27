@@ -34,6 +34,8 @@ using mip_concurrent::ExchangePool;
 using mip_concurrent::OptionSetting;
 using mip_concurrent::OriginalModel;
 using mip_concurrent::PublishResult;
+using mip_concurrent::RaceResult;
+using mip_concurrent::RaceStatus;
 using mip_concurrent::WorkerConfig;
 using mip_concurrent::WorkerResult;
 using mip_concurrent::WorkerStatus;
@@ -221,15 +223,17 @@ TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") 
     for (std::size_t i = 0; i < configs.size(); ++i) {
         configs[i].seed = static_cast<int>(i);
     }
-    const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, configs, kUnlimited, {});
-    REQUIRE(results.size() == 4);
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kFlugplOptimum));
+    REQUIRE(race.workers.size() == 4);
     std::size_t published = 0;
-    for (const WorkerResult& result : results) {
+    for (const WorkerResult& result : race.workers) {
         INFO(result.detail);
-        CHECK(result.status == WorkerStatus::kOptimal);
-        CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
-        CHECK(is_feasible(model, result.solution));
+        CHECK((result.status == WorkerStatus::kOptimal || result.status == WorkerStatus::kStopped));
+        if (!result.solution.empty()) {
+            CHECK(is_feasible(model, result.solution));
+        }
         CHECK(result.exchange.publish_refused == 0);
         published += result.exchange.published;
     }
@@ -242,10 +246,11 @@ TEST_CASE("a race without exchange leaves every count at zero", "[highs][race][e
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     const std::vector<WorkerResult> results =
         mip_concurrent::race_highs(model, std::vector<WorkerConfig>(2), kUnlimited, {},
-                                   /*exchange=*/false);
+                                   /*exchange=*/false)
+            .workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
-        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK((result.status == WorkerStatus::kOptimal || result.status == WorkerStatus::kStopped));
         CHECK(result.exchange.published == 0);
         CHECK(result.exchange.imported == 0);
         CHECK(result.exchange.import_rejected == 0);
@@ -284,12 +289,13 @@ TEST_CASE("the pool checks at the loosest tolerance any worker runs with", "[hig
     ExchangePool loosest_pool(*at_loosest, kCapacity);
     REQUIRE(loosest_pool.publish(1, slightly_off) == PublishResult::kNewBest);
 
-    // And a race with such a mix runs, every worker to the optimum.
-    const std::vector<WorkerResult> results =
+    // And a race with such a mix runs to the optimum, refusing nothing.
+    const RaceResult race =
         mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs, kUnlimited, {});
-    for (const WorkerResult& result : results) {
+    CHECK(race.status == RaceStatus::kOptimal);
+    for (const WorkerResult& result : race.workers) {
         INFO(result.detail);
-        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK((result.status == WorkerStatus::kOptimal || result.status == WorkerStatus::kStopped));
         CHECK(result.exchange.publish_refused == 0);
     }
 }
@@ -361,7 +367,7 @@ TEST_CASE("a race's pool admits what its loosest worker accepts", "[highs][race]
                      {.name = "presolve", .value = "off"},
                      {.name = "read_solution_file", .value = start}};
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, std::vector<WorkerConfig>{loose}, kUnlimited, {});
+        mip_concurrent::race_highs(model, std::vector<WorkerConfig>{loose}, kUnlimited, {}).workers;
     std::filesystem::remove(start);
     REQUIRE(results.size() == 1);
     INFO(results[0].detail);

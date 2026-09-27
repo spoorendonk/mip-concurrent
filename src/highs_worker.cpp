@@ -5,6 +5,7 @@
 #include "highs_exchange.h"
 #include "highs_original_model.h"
 #include "original_model.h"
+#include "race_board.h"
 
 #include <algorithm>
 #include <chrono>
@@ -61,14 +62,18 @@ std::expected<void, std::string> apply_options(Highs& highs,
 // must be set before the run: HiGHS's scheduler is thread-local and sized by
 // the first run on its thread, and with `threads=0` that run starts a thread
 // pool of its own.  Concurrent HiGHS instances must all use the same `threads`
-// value, so it is 1 everywhere.
-std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& config) {
+// value, so it is 1 everywhere.  The optimality gaps are the race's, the same
+// for every worker.
+std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& config,
+                                           const GapLimits& gaps) {
     auto set =
         set_option(highs, "output_flag", false)
             .and_then([&] { return apply_options(highs, config.options); })
             .and_then([&] { return set_option(highs, "threads", HighsInt{1}); })
             .and_then([&] { return set_option(highs, "parallel", kHighsOffString); })
-            .and_then([&] { return set_option(highs, "random_seed", HighsInt{config.seed}); });
+            .and_then([&] { return set_option(highs, "random_seed", HighsInt{config.seed}); })
+            .and_then([&] { return set_option(highs, "mip_rel_gap", gaps.relative); })
+            .and_then([&] { return set_option(highs, "mip_abs_gap", gaps.absolute); });
     if (set && !config.log_file.empty()) {
         // HiGHS appends to its log file and ignores a failed open: start the
         // file empty here, and refuse a path that cannot be written.
@@ -123,21 +128,29 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // each new incumbent, which is published, and asks for a user solution after
 // setup, at five root points and before each dive, which is pulled.  Every
 // MIP callback carries the current primal bound, which settles a pending
-// import.  The callback holds `exchange` by reference: HiGHS invokes it only
-// inside `Highs::run`, and `run_highs_worker` keeps `exchange` alive across
-// that call, so the reference is never used after `exchange` is gone.
-void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeSide>& exchange) {
-    highs.setCallback(
-        [stop = std::move(stop), &exchange](int callback_type, const std::string& /*message*/,
-                                            const HighsCallbackOutput* data_out,
-                                            HighsCallbackInput* data_in, void* /*user_data*/) {
-            if (exchange) {
-                exchange->on_callback(callback_type, *data_out, *data_in);
-            }
-            if (callback_type == kCallbackMipInterrupt) {
-                data_in->user_interrupt = stop.stop_requested();
-            }
-        });
+// import.  With a board, every MIP callback also reports the worker's dual
+// bound and checks the race's gap; the interrupt's answer is read after
+// that, so a gap stop reaches this worker at the same callback.  The callback
+// holds `exchange` and `board` by reference: HiGHS invokes it only inside
+// `Highs::run`, and both outlive that call, `exchange` as a local of
+// `run_highs_worker` and `board` as the race's.
+void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeSide>& exchange,
+                     RaceBoard* board) {
+    highs.setCallback([stop = std::move(stop), &exchange, board](
+                          int callback_type, const std::string& /*message*/,
+                          const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
+                          void* /*user_data*/) {
+        if (exchange) {
+            exchange->on_callback(callback_type, *data_out, *data_in);
+        }
+        if (board != nullptr) {
+            board->report_dual(data_out->mip_dual_bound);
+            board->check_gap();
+        }
+        if (callback_type == kCallbackMipInterrupt) {
+            data_in->user_interrupt = stop.stop_requested();
+        }
+    });
     highs.startCallback(kCallbackMipInterrupt);
     if (exchange) {
         highs.startCallback(kCallbackMipImprovingSolution);
@@ -188,10 +201,11 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
 
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
-                              ExchangePool* pool, int worker) {
+                              ExchangePool* pool, int worker, RaceBoard* board) {
     WorkerResult result;
     Highs highs;
-    if (auto configured = configure(highs, config); !configured) {
+    const GapLimits gaps = board != nullptr ? board->gaps() : GapLimits{};
+    if (auto configured = configure(highs, config, gaps); !configured) {
         result.detail = std::move(configured.error());
         return result;
     }
@@ -210,7 +224,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     if (pool != nullptr) {
         exchange.emplace(*pool, worker, model.sense_);
     }
-    start_callbacks(highs, std::move(stop), exchange);
+    start_callbacks(highs, std::move(stop), exchange, board);
 
     // HiGHS's clock starts inside `run`, so the limit is what is left of the
     // deadline now, after the setup and the model copy above.
@@ -277,21 +291,25 @@ double exchange_tolerance(std::span<const WorkerConfig> configs) {
     return loosest;
 }
 
-std::vector<WorkerResult> race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
-                                     double time_limit_s, std::stop_source stop, bool exchange) {
-    // The race's exchange pool, owned here for the race's duration, with the
-    // original model it checks solutions against (see `exchange_tolerance`).
-    std::optional<OriginalModel> original;
+RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
+                      double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps) {
+    // The original model the final solution is re-checked against, and the
+    // race's exchange pool checks every published one against.  At the
+    // loosest worker tolerance (see `exchange_tolerance`).
+    auto made = to_original_model(model, exchange_tolerance(configs));
+    if (!made) {
+        throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
+    }
+    const OriginalModel original = std::move(*made);
+    // The pool and the board, owned here for the race's duration.  Every
+    // config is a MIP worker until the race has heuristic ones.
     std::optional<ExchangePool> pool;
     if (exchange) {
-        auto made = to_original_model(model, exchange_tolerance(configs));
-        if (!made) {
-            throw std::invalid_argument(std::format("cannot exchange solutions: {}", made.error()));
-        }
-        original = std::move(*made);
-        pool.emplace(*original, kExchangeCapacity);
+        pool.emplace(original, kExchangeCapacity);
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
+    RaceBoard board(shared, original.sense, stop, gaps, configs.size());
+
     using Clock = std::chrono::steady_clock;
     // The race's deadline, which every worker's own HiGHS limit counts down to.
     const Clock::time_point deadline =
@@ -299,11 +317,18 @@ std::vector<WorkerResult> race_highs(const HighsLp& model, std::span<const Worke
             ? Clock::now() + std::chrono::duration_cast<Clock::duration>(
                                  std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
             : Clock::time_point::max();
-    return race(configs.size(), time_limit_s, std::move(stop),
-                [&](std::size_t worker, std::stop_token token) {
-                    return run_highs_worker(model, configs[worker], std::move(token), deadline,
-                                            shared, static_cast<int>(worker));
-                });
+    std::vector<WorkerResult> workers =
+        race(configs.size(), time_limit_s, std::move(stop),
+             [&](std::size_t worker, std::stop_token token) {
+                 WorkerResult result =
+                     run_highs_worker(model, configs[worker], std::move(token), deadline, shared,
+                                      static_cast<int>(worker), &board);
+                 board.worker_done(result.status, result.exchange.imported > 0);
+                 return result;
+             });
+    const bool time_limit_reached =
+        deadline != Clock::time_point::max() && Clock::now() >= deadline;
+    return summarize(std::move(workers), shared, original, board, time_limit_reached);
 }
 
 }  // namespace mip_concurrent

@@ -28,6 +28,8 @@
 #include <vector>
 
 using mip_concurrent::OptionSetting;
+using mip_concurrent::RaceResult;
+using mip_concurrent::RaceStatus;
 using mip_concurrent::WorkerConfig;
 using mip_concurrent::WorkerResult;
 using mip_concurrent::WorkerStatus;
@@ -105,18 +107,26 @@ std::string read_file(const std::filesystem::path& path) {
 
 }  // namespace
 
-TEST_CASE("four HiGHS workers each solve flugpl to optimality", "[highs][race]") {
+TEST_CASE("four HiGHS workers race flugpl to optimality", "[highs][race]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
-    const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, {});
-    REQUIRE(results.size() == 4);
-    for (const WorkerResult& result : results) {
+    const RaceResult race = mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, {});
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kFlugplOptimum));
+    CHECK(is_feasible(model, race.solution));
+    REQUIRE(race.workers.size() == 4);
+    // The first proof stops the others, so each either proved it too or was
+    // stopped; whatever solution it holds is feasible.
+    for (const WorkerResult& result : race.workers) {
         INFO(result.detail);
-        CHECK(result.status == WorkerStatus::kOptimal);
-        CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
+        CHECK((result.status == WorkerStatus::kOptimal || result.status == WorkerStatus::kStopped));
+        if (result.status == WorkerStatus::kOptimal) {
+            CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
+        }
         CHECK(result.dual_bound <= result.primal_bound);
         CHECK(result.run_time_s > 0.0);
-        CHECK(is_feasible(model, result.solution));
+        if (!result.solution.empty()) {
+            CHECK(is_feasible(model, result.solution));
+        }
     }
 }
 
@@ -125,7 +135,7 @@ TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {
     std::stop_source stop;
     stop.request_stop();
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, stop);
+        mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, stop).workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kStopped);
@@ -162,7 +172,7 @@ TEST_CASE("the race's time limit ends every HiGHS worker", "[highs][race]") {
     // So small that the time left at each worker's start is nothing: HiGHS's
     // own limit then ends the run at its first check, whatever the load.
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, seeded_configs(4), 1e-9, {});
+        mip_concurrent::race_highs(model, seeded_configs(4), 1e-9, {}).workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kStopped);
@@ -176,7 +186,7 @@ TEST_CASE("config options reach every HiGHS worker", "[highs][race]") {
         config.options = {{.name = "mip_max_nodes", .value = "0"}};
     }
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+        mip_concurrent::race_highs(model, configs, kUnlimited, {}).workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kOtherLimit);
@@ -196,9 +206,10 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
         std::ofstream(configs[i].log_file) << "Running HiGHS from an earlier run\n";
     }
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+        mip_concurrent::race_highs(model, configs, kUnlimited, {}).workers;
     for (std::size_t i = 0; i < configs.size(); ++i) {
-        CHECK(results[i].status == WorkerStatus::kOptimal);
+        CHECK((results[i].status == WorkerStatus::kOptimal ||
+               results[i].status == WorkerStatus::kStopped));
         const std::string log = read_file(configs[i].log_file);
         INFO(log);
         // Exactly one run's banner: no worker writes to another's file, and
@@ -219,7 +230,7 @@ TEST_CASE("an unwritable log file is a worker error", "[highs][race]") {
     config.log_file = "/nonexistent_mip_concurrent_dir/worker_0.log";
     const std::vector<WorkerConfig> configs = {config};
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+        mip_concurrent::race_highs(model, configs, kUnlimited, {}).workers;
     INFO(results[0].detail);
     CHECK(results[0].status == WorkerStatus::kError);
     CHECK(results[0].detail.contains("cannot write log file"));
@@ -231,7 +242,7 @@ TEST_CASE("race_highs gives every worker the race's deadline", "[highs][race]") 
     // the race's deadline can.
     const HighsLp model = two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0);
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(model, seeded_configs(2), 1e-9, {});
+        mip_concurrent::race_highs(model, seeded_configs(2), 1e-9, {}).workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK(result.status == WorkerStatus::kStopped);
@@ -300,11 +311,11 @@ TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]")
         const std::vector<OptionSetting> options = {{.name = name, .value = value}};
         return mip_concurrent::check_options(options).has_value();
     };
-    CHECK(check("mip_rel_gap", "0.01"));
+    CHECK(check("mip_heuristic_effort", "0.1"));
     CHECK(check("presolve", "off"));
     CHECK(check("mip_detect_symmetry", "false"));
     CHECK_FALSE(check("no_such_option", "1"));
-    CHECK_FALSE(check("mip_rel_gap", "tight"));
+    CHECK_FALSE(check("mip_heuristic_effort", "high"));
     // Set by the worker itself, or would make every worker write one file.
     for (const std::string_view name : mip_concurrent::kRefusedOptions) {
         INFO(name);

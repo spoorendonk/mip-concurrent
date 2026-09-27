@@ -5,6 +5,7 @@
 
 #include "portfolio.h"
 #include "race.h"
+#include "race_board.h"
 
 #include <array>
 #include <chrono>
@@ -21,15 +22,17 @@ class HighsLp;
 namespace mip_concurrent {
 
 class ExchangePool;
+class RaceBoard;
 
 // Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
 
-// Options a config may not set.  The first seven the worker sets itself.  The
+// Options a config may not set.  The first nine the worker sets itself, the
+// two gaps from the race's, which every worker shares.  The
 // rest make HiGHS write a file, the same one from every worker: the file names,
 // and the switches that write the model, solution, basis or matrix image.
-inline constexpr std::array<std::string_view, 18> kRefusedOptions = {
+inline constexpr std::array<std::string_view, 20> kRefusedOptions = {
     "threads",
     "parallel",
     "random_seed",
@@ -37,6 +40,8 @@ inline constexpr std::array<std::string_view, 18> kRefusedOptions = {
     "output_flag",
     "log_to_console",
     "log_file",
+    "mip_rel_gap",
+    "mip_abs_gap",
     "solution_file",
     "write_solution_to_file",
     "write_model_file",
@@ -52,8 +57,8 @@ inline constexpr std::array<std::string_view, 18> kRefusedOptions = {
 
 // Checks `options` against HiGHS on the calling thread: every name must exist
 // and take its value, and none may be one the worker sets itself (threads,
-// parallelism, seed, time limit and logging) or one that makes HiGHS write a
-// file, which K workers would all write to.
+// parallelism, seed, time limit, logging and the race's gaps) or one that
+// makes HiGHS write a file, which K workers would all write to.
 std::expected<void, std::string> check_options(std::span<const OptionSetting> options);
 
 // `check_options` for every seat of `portfolio`, each with the common options
@@ -74,11 +79,14 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 //
 // With a `pool`, the worker exchanges solutions through it as `worker`: it
 // publishes each new incumbent HiGHS reports and imports the best pooled
-// solution it did not publish whenever HiGHS asks for a user solution.  The
-// pool must outlive the call.  Without one it races alone.
+// solution it did not publish whenever HiGHS asks for a user solution.  With
+// a `board`, it runs at the board's gaps and reports its dual bound and checks
+// the race's gap at every MIP callback; without one, at HiGHS's default gaps.
+// Both must outlive the call; without either it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
-                              ExchangePool* pool = nullptr, int worker = 0);
+                              ExchangePool* pool = nullptr, int worker = 0,
+                              RaceBoard* board = nullptr);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any of `configs` runs with, HiGHS's
@@ -88,14 +96,18 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 // its own HiGHS judges infeasible, which its `import_rejected` count shows.
 double exchange_tolerance(std::span<const WorkerConfig> configs);
 
-// Races one HiGHS worker per entry of `configs` on `model` (see `race`).
-// `model` must outlive the call; every worker copies it on its own thread.
-// With `exchange`, the workers share solutions through one pool the race
-// owns, worker i publishing as i; without it, which is the ablation, each
-// races alone.  Throws `std::invalid_argument` when `model` cannot be
-// exchanged (see `to_original_model`).
-std::vector<WorkerResult> race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
-                                     double time_limit_s, std::stop_source stop,
-                                     bool exchange = true);
+// Races one HiGHS worker per entry of `configs` on `model` (see `race`) and
+// returns what the race found (see `summarize`).  `model` must outlive the
+// call; every worker copies it on its own thread.  With `exchange`, the
+// workers share solutions through one pool the race owns, worker i
+// publishing as i; without it, which is the ablation, each races alone.
+// The race stops when a worker proves optimality, infeasibility or
+// unboundedness, when the pool's best objective and the best dual bound meet
+// `gaps`, at the time limit, or when every worker has returned.  Throws
+// `std::invalid_argument` when `model` has columns the race cannot check
+// solutions over (see `to_original_model`).
+RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
+                      double time_limit_s, std::stop_source stop, bool exchange = true,
+                      GapLimits gaps = {});
 
 }  // namespace mip_concurrent

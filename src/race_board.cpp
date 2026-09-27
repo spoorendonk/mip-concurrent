@@ -1,0 +1,268 @@
+#include "race_board.h"
+
+#include "exchange_pool.h"
+#include "original_model.h"
+#include "race.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <stop_token>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace mip_concurrent {
+
+namespace {
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// How far a dual bound in minimisation form may sit above the primal one and
+// still count as consistent: the gap tolerance, which is what the two are
+// compared under anyway.
+double consistency_slack(double primal_key, const GapLimits& gaps) {
+    return std::max(gaps.absolute, gaps.relative * std::max(1.0, std::abs(primal_key)));
+}
+
+bool consistent(double dual_key, double primal_key, const GapLimits& gaps) {
+    return std::isfinite(dual_key) &&
+           (!std::isfinite(primal_key) ||
+            dual_key <= primal_key + consistency_slack(primal_key, gaps));
+}
+
+}  // namespace
+
+std::string_view to_string(StopReason reason) {
+    switch (reason) {
+        case StopReason::kNone:
+            return "none";
+        case StopReason::kOptimal:
+            return "a worker proved optimality";
+        case StopReason::kGapLimit:
+            return "gap limit reached";
+        case StopReason::kInfeasible:
+            return "a worker proved infeasibility";
+        case StopReason::kUnbounded:
+            return "a worker proved unboundedness";
+        case StopReason::kUnboundedOrInfeasible:
+            return "a worker proved unboundedness or infeasibility";
+        case StopReason::kWorkersDone:
+            return "every MIP worker returned";
+    }
+    return "none";
+}
+
+std::string_view to_string(RaceStatus status) {
+    switch (status) {
+        case RaceStatus::kOptimal:
+            return "optimal";
+        case RaceStatus::kInfeasible:
+            return "infeasible";
+        case RaceStatus::kUnbounded:
+            return "unbounded";
+        case RaceStatus::kUnboundedOrInfeasible:
+            return "unbounded or infeasible";
+        case RaceStatus::kTimeLimit:
+            return "time limit";
+        case RaceStatus::kInterrupted:
+            return "interrupted";
+        case RaceStatus::kError:
+            return "error";
+    }
+    return "error";
+}
+
+double relative_gap(double primal_key, double dual_key) {
+    if (!std::isfinite(primal_key)) {
+        return kInf;
+    }
+    if (primal_key == 0.0) {
+        return dual_key == 0.0 ? 0.0 : kInf;
+    }
+    return (primal_key - dual_key) / std::abs(primal_key);
+}
+
+bool within_gap(double primal_key, double dual_key, const GapLimits& gaps) {
+    if (!std::isfinite(primal_key) || !std::isfinite(dual_key)) {
+        return false;
+    }
+    return primal_key - dual_key <= gaps.absolute ||
+           relative_gap(primal_key, dual_key) <= gaps.relative;
+}
+
+RaceBoard::RaceBoard(const ExchangePool* pool, OriginalModel::Sense sense, std::stop_source stop,
+                     GapLimits gaps, std::size_t mip_workers)
+    : pool_(pool),
+      sense_(static_cast<double>(sense)),
+      stop_(std::move(stop)),
+      gaps_(gaps),
+      dual_key_(kInf),
+      mip_running_(mip_workers) {}
+
+double RaceBoard::pool_key() const {
+    return pool_ != nullptr ? sense_ * pool_->best_objective() : kInf;
+}
+
+void RaceBoard::report_dual(double dual_bound) {
+    const double key = sense_ * dual_bound;
+    if (!consistent(key, pool_key(), gaps_)) {
+        return;
+    }
+    // Stored negated, so lowering the stored value raises the bound.
+    lower_to(dual_key_, -key);
+}
+
+double RaceBoard::best_dual() const {
+    return sense_ * -dual_key_.load(std::memory_order_acquire);
+}
+
+void RaceBoard::check_gap() {
+    const double dual_key = -dual_key_.load(std::memory_order_acquire);
+    if (within_gap(pool_key(), dual_key, gaps_)) {
+        stop(StopReason::kGapLimit);
+    }
+}
+
+void RaceBoard::worker_done(WorkerStatus status, bool imported) {
+    switch (status) {
+        case WorkerStatus::kOptimal:
+            stop(StopReason::kOptimal);
+            break;
+        case WorkerStatus::kInfeasible:
+            stop(imported ? StopReason::kOptimal : StopReason::kInfeasible);
+            break;
+        case WorkerStatus::kUnbounded:
+            if (!imported) {
+                stop(StopReason::kUnbounded);
+            }
+            break;
+        case WorkerStatus::kUnboundedOrInfeasible:
+            if (!imported) {
+                stop(StopReason::kUnboundedOrInfeasible);
+            }
+            break;
+        case WorkerStatus::kStopped:
+        case WorkerStatus::kOtherLimit:
+        case WorkerStatus::kError:
+            break;
+    }
+    if (mip_running_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        stop(StopReason::kWorkersDone);
+    }
+}
+
+void RaceBoard::stop(StopReason reason) {
+    StopReason expected = StopReason::kNone;
+    reason_.compare_exchange_strong(expected, reason, std::memory_order_acq_rel,
+                                    std::memory_order_acquire);
+    stop_.request_stop();
+}
+
+namespace {
+
+// The solution to report and its publisher: the pool's best if it passes the
+// check, else the best worker solution that does.
+void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel& model) {
+    const auto sense = static_cast<double>(model.sense);
+    if (pool != nullptr) {
+        if (std::optional<ExchangePool::BestEntry> best = pool->best_entry();
+            best && model.checked_objective(best->solution)) {
+            result.objective = best->objective;
+            result.winner = static_cast<std::size_t>(best->worker);
+            result.solution = std::move(best->solution);
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < result.workers.size(); ++i) {
+        const WorkerResult& worker = result.workers[i];
+        if (worker.solution.empty() || !model.checked_objective(worker.solution)) {
+            continue;
+        }
+        if (!result.winner || sense * worker.primal_bound < sense * result.objective) {
+            result.objective = worker.primal_bound;
+            result.winner = i;
+        }
+    }
+    if (result.winner) {
+        result.solution = result.workers[*result.winner].solution;
+    }
+}
+
+bool any_worker(const std::vector<WorkerResult>& workers, WorkerStatus status,
+                bool imported_counts) {
+    return std::ranges::any_of(workers, [&](const WorkerResult& w) {
+        return w.status == status && (w.exchange.imported > 0) == imported_counts;
+    });
+}
+
+RaceStatus decide_status(const RaceResult& result, bool time_limit_reached) {
+    const std::vector<WorkerResult>& workers = result.workers;
+    const bool has_solution = !result.solution.empty();
+    const bool proved_optimal =
+        std::ranges::any_of(
+            workers, [](const WorkerResult& w) { return w.status == WorkerStatus::kOptimal; }) ||
+        result.reason == StopReason::kOptimal || result.reason == StopReason::kGapLimit ||
+        any_worker(workers, WorkerStatus::kInfeasible, /*imported_counts=*/true);
+    if (proved_optimal && has_solution) {
+        return RaceStatus::kOptimal;
+    }
+    if (any_worker(workers, WorkerStatus::kUnbounded, false)) {
+        return RaceStatus::kUnbounded;
+    }
+    if (!has_solution && any_worker(workers, WorkerStatus::kUnboundedOrInfeasible, false)) {
+        return RaceStatus::kUnboundedOrInfeasible;
+    }
+    if (!has_solution && any_worker(workers, WorkerStatus::kInfeasible, false)) {
+        return RaceStatus::kInfeasible;
+    }
+    if (time_limit_reached) {
+        return RaceStatus::kTimeLimit;
+    }
+    if (!workers.empty() && std::ranges::all_of(workers, [](const WorkerResult& w) {
+            return w.status == WorkerStatus::kError;
+        })) {
+        return RaceStatus::kError;
+    }
+    return RaceStatus::kInterrupted;
+}
+
+}  // namespace
+
+RaceResult summarize(std::vector<WorkerResult> workers, ExchangePool* pool,
+                     const OriginalModel& model, const RaceBoard& board, bool time_limit_reached) {
+    const auto sense = static_cast<double>(model.sense);
+    RaceResult result;
+    result.reason = board.reason();
+    result.workers = std::move(workers);
+    result.objective = sense * kInf;
+    choose_solution(result, pool, model);
+    result.status = decide_status(result, time_limit_reached);
+
+    const double objective_key = sense * result.objective;
+    double dual_key = -kInf;
+    if (result.status == RaceStatus::kInfeasible) {
+        dual_key = kInf;
+    } else {
+        const auto take = [&](double dual_bound) {
+            const double key = sense * dual_bound;
+            if (consistent(key, objective_key, board.gaps())) {
+                dual_key = std::max(dual_key, std::min(key, objective_key));
+            }
+        };
+        take(board.best_dual());
+        for (const WorkerResult& worker : result.workers) {
+            if (worker.status != WorkerStatus::kError) {
+                take(worker.dual_bound);
+            }
+        }
+    }
+    result.dual_bound = sense * dual_key;
+    result.gap = result.solution.empty() ? kInf : relative_gap(objective_key, dual_key);
+    return result;
+}
+
+}  // namespace mip_concurrent

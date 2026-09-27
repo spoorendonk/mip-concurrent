@@ -127,6 +127,8 @@ add_library(mip_concurrent STATIC
     src/portfolio.h
     src/race.cpp
     src/race.h
+    src/race_board.cpp
+    src/race_board.h
     src/version.h
 )
 target_include_directories(mip_concurrent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -196,9 +198,11 @@ add_executable(mip_concurrent_tests
     tests/test_highs_link.cpp
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
+    tests/test_highs_termination.cpp
     tests/test_original_model.cpp
     tests/test_portfolio.cpp
     tests/test_race.cpp
+    tests/test_race_board.cpp
     tests/test_version.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

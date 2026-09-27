@@ -54,6 +54,13 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
                 std::format("--seed must be an integer from 0 to 2147483647, got '{}'", value));
         }
         cli.seed = *seed;
+    } else if (arg == "--mip-rel-gap" || arg == "--mip-abs-gap") {
+        const auto gap = parse_number<double>(value);
+        if (!gap || !std::isfinite(*gap) || *gap < 0.0) {
+            return std::unexpected(
+                std::format("{} must be a non-negative number, got '{}'", arg, value));
+        }
+        (arg == "--mip-rel-gap" ? cli.gaps.relative : cli.gaps.absolute) = *gap;
     } else if (arg == "--config") {
         cli.config_path = value;
     } else if (arg == "--log-dir") {

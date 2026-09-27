@@ -125,18 +125,25 @@ TEST_CASE("the built-in portfolio runs the chain in three seats", "[portfolio][h
     CHECK(built_in().seats.front().options.empty());
 }
 
-TEST_CASE("eight workers on the built-in seats each solve flugpl", "[portfolio][highs][race]") {
+TEST_CASE("eight workers on the built-in seats race flugpl to optimality",
+          "[portfolio][highs][race]") {
     const auto model = mip_concurrent::read_model(kInstancesDir + "/flugpl.mps");
     REQUIRE(model.has_value());
     const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(built_in(), 8, 0);
-    const std::vector<WorkerResult> results =
+    const mip_concurrent::RaceResult race =
         mip_concurrent::race_highs(*model, configs, std::numeric_limits<double>::infinity(), {});
+    CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kFlugplOptimum));
+    const std::vector<WorkerResult>& results = race.workers;
     REQUIRE(results.size() == 8);
+    // Every seat runs: each proved the optimum or was stopped by a proof.
     for (std::size_t i = 0; i < results.size(); ++i) {
         INFO(configs[i].name << ": " << results[i].detail);
-        CHECK(results[i].status == WorkerStatus::kOptimal);
-        CHECK(results[i].primal_bound == Catch::Approx(kFlugplOptimum));
-        CHECK(is_feasible(*model, results[i].solution));
+        CHECK((results[i].status == WorkerStatus::kOptimal ||
+               results[i].status == WorkerStatus::kStopped));
+        if (!results[i].solution.empty()) {
+            CHECK(is_feasible(*model, results[i].solution));
+        }
     }
 }
 
@@ -150,7 +157,7 @@ TEST_CASE("check_portfolio checks every seat, not only the first K", "[portfolio
         INFO((checked ? std::string() : checked.error()));
         return checked.has_value();
     };
-    CHECK(check("mip_rel_gap = 0.01\n[a]\n[b]\npresolve = off\n"));
+    CHECK(check("mip_heuristic_effort = 0.1\n[a]\n[b]\npresolve = off\n"));
     // A refused option in the last seat, and an unknown one in the second:
     // a race of K = 1 would take neither seat.
     CHECK_FALSE(check("[a]\n[b]\n[c]\nthreads = 4\n"));

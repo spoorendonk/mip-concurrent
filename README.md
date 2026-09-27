@@ -26,9 +26,10 @@ To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` 
 
 ```
 mip-concurrent <model> [--time-limit s] [--workers k] [--seed s] [--config file] [--log-dir dir]
+               [--mip-rel-gap g] [--mip-abs-gap g]
 ```
 
-Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), each on a seat of a settings portfolio, until each finishes or the shared wall-clock limit passes, and prints each worker's seat, status, primal and dual bound and run time. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
+Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), each on a seat of a settings portfolio. The race stops when a worker proves the model optimal, infeasible or unbounded, when the best shared solution and the best proven dual bound are within the race's gap (`--mip-rel-gap`, default 1e-4, and `--mip-abs-gap`, default 1e-6, HiGHS's own options and defaults, held race-wide), at the wall-clock limit, or when every worker has returned. It prints each worker's seat, status, primal and dual bound, run time and exchange counts (solutions published, imported, and imported but rejected), then the race's status and why it stopped, the objective of the best solution (re-checked against the model), the best dual bound, the gap and the worker whose solution it is. A worker that ends infeasible after importing a solution has proved that solution optimal, as in SCIP's concurrent mode. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
 
 ### Portfolio
 
@@ -47,7 +48,7 @@ The built-in portfolio has eight seats. It follows the ten-setting SCIP portfoli
 | 6 | `heuristic-heavy` | `mip_heuristic_effort = 0.5`, ZI round and shifting on | off |
 | 7 | `fast-branching` | no strong branching, no symmetry detection | off |
 
-`--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats and `seed = n` setting a seat's offset (default: its index). Seat names are unique, and `seed` appears at most once per seat, inside it, with a value from 0 to 2^20 - 1. Seats in the file replace the built-in ones, and options before its first header are shared by its seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them in a config, as it refuses every option that makes HiGHS write a file.
+`--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats and `seed = n` setting a seat's offset (default: its index). Seat names are unique, and `seed` appears at most once per seat, inside it, with a value from 0 to 2^20 - 1. Seats in the file replace the built-in ones, and options before its first header are shared by its seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit`, the logging options and the gaps `mip_rel_gap` and `mip_abs_gap` itself and refuses them in a config, as it refuses every option that makes HiGHS write a file.
 
 ## Known limitations
 

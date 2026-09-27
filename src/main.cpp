@@ -7,6 +7,7 @@
 #include "lp_data/HighsLp.h"
 #include "portfolio.h"
 #include "race.h"
+#include "race_board.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -47,6 +48,34 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
         return std::unexpected(std::move(checked.error()));
     }
     return portfolio;
+}
+
+// One line per worker, with its exchange counts, then the race's result.
+void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs) {
+    std::println("{:>6}  {:<18}  {:<24}  {:>16}  {:>16}  {:>9}  {:>9}  {:>8}  {:>8}", "worker",
+                 "seat", "status", "primal bound", "dual bound", "time (s)", "published",
+                 "imported", "rejected");
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        std::println("{:>6}  {:<18}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}  {:>9}  {:>8}  {:>8}",
+                     i, configs[i].name, mip_concurrent::to_string(r.status), r.primal_bound,
+                     r.dual_bound, r.run_time_s, r.exchange.published, r.exchange.imported,
+                     r.exchange.import_rejected);
+        if (r.status == mip_concurrent::WorkerStatus::kError) {
+            std::println(stderr, "worker {}: {}", i, r.detail);
+        }
+    }
+    std::println("");
+    std::println("status      {} ({})", mip_concurrent::to_string(race.status),
+                 mip_concurrent::to_string(race.reason));
+    std::println("objective   {:.10g}", race.objective);
+    std::println("dual bound  {:.10g}", race.dual_bound);
+    std::println("gap         {:.4g}%", 100.0 * race.gap);
+    if (race.winner) {
+        std::println("winner      worker {} ({})", *race.winner, configs[*race.winner].name);
+    } else {
+        std::println("winner      none");
+    }
 }
 
 int fail(std::string_view message) {
@@ -93,22 +122,12 @@ int run(std::span<const std::string_view> args) {
                 (std::filesystem::path(cli->log_dir) / std::format("worker_{}.log", i)).string();
         }
     }
-    const std::vector<mip_concurrent::WorkerResult> results =
-        mip_concurrent::race_highs(*model, configs, cli->time_limit_s, std::stop_source{});
-
-    std::println("{:>6}  {:<18}  {:<24}  {:>16}  {:>16}  {:>9}", "worker", "seat", "status",
-                 "primal bound", "dual bound", "time (s)");
-    for (std::size_t i = 0; i < results.size(); ++i) {
-        const mip_concurrent::WorkerResult& r = results[i];
-        std::println("{:>6}  {:<18}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}", i, configs[i].name,
-                     mip_concurrent::to_string(r.status), r.primal_bound, r.dual_bound,
-                     r.run_time_s);
-        if (r.status == mip_concurrent::WorkerStatus::kError) {
-            std::println(stderr, "worker {}: {}", i, r.detail);
-        }
-    }
-    const bool all_failed = std::ranges::all_of(
-        results, [](const auto& r) { return r.status == mip_concurrent::WorkerStatus::kError; });
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        *model, configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps);
+    print_result(race, configs);
+    const bool all_failed = std::ranges::all_of(race.workers, [](const auto& r) {
+        return r.status == mip_concurrent::WorkerStatus::kError;
+    });
     return all_failed ? 1 : 0;
 }
 
