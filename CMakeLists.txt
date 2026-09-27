@@ -142,4 +142,20 @@ catch_discover_tests(mip_concurrent_tests
     TEST_SPEC "~[serial]"
     TEST_LIST mip_concurrent_tests_PARALLEL)
 
+# bench/stage0.py's correctness tests (bench/test_stage0.py): its dry run,
+# its refusals, the harness's scoring of a hand-made results tree, and one
+# end-to-end run on two bundled models.  No MIPLIB instance is solved.  One
+# ctest entry per unittest class so they run in parallel; the end-to-end
+# class reports SKIP where no unpatched HiGHS is installed.
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+foreach(_case DryRun Failures Scoring EndToEnd)
+    add_test(NAME bench_stage0_${_case}
+        COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stage0.${_case}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bench")
+    set_tests_properties(bench_stage0_${_case} PROPERTIES
+        LABELS bench
+        SKIP_REGULAR_EXPRESSION "OK \\(skipped="
+        ENVIRONMENT "STAGE0_BUILD_DIR=${CMAKE_BINARY_DIR};STAGE0_INSTANCES_DIR=${MIP_CONCURRENT_INSTANCES_DIR}")
+endforeach()
+
 include(cmake/Lint.cmake)
