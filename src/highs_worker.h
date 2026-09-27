@@ -5,6 +5,7 @@
 
 #include "race.h"
 
+#include <chrono>
 #include <cstddef>
 #include <expected>
 #include <span>
@@ -22,15 +23,22 @@ std::expected<HighsLp, std::string> read_model(const std::string& path);
 
 // Checks `options` against HiGHS on the calling thread: every name must exist
 // and take its value, and none may be one the worker sets itself (threads,
-// parallelism, seed, time limit and logging).
+// parallelism, seed, time limit and logging) or one that makes HiGHS write a
+// file, which K workers would all write to.
 std::expected<void, std::string> check_options(std::span<const OptionSetting> options);
 
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
-// calling thread, until it finishes, `stop` is requested or `time_limit_s`
-// passes.  `stop` is polled at HiGHS's MIP interrupt points; the time limit is
-// HiGHS's own and also covers the phases before them, presolve among them.
+// calling thread, until it finishes, `stop` is requested or `deadline` passes.
+// `stop` is polled at HiGHS's MIP interrupt points only; the deadline becomes
+// HiGHS's own time limit, set just before the run, so it also covers the
+// phases the interrupt does not reach, presolve among them.  `deadline` of
+// `time_point::max()` is no limit.
+//
+// The calling thread must not have run HiGHS with a `threads` value other
+// than 1: HiGHS's scheduler is thread-local and keeps the size of the first
+// run on its thread, and the run then fails.  A fresh thread is always safe.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
-                              std::stop_token stop, double time_limit_s);
+                              std::stop_token stop, std::chrono::steady_clock::time_point deadline);
 
 // Races one HiGHS worker per entry of `configs` on `model` (see `race`).
 // `model` must outlive the call; every worker copies it on its own thread.

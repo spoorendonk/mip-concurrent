@@ -11,6 +11,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <format>
@@ -55,6 +56,43 @@ std::vector<WorkerConfig> seeded_configs(std::size_t workers) {
         configs[i].seed = static_cast<int>(i);
     }
     return configs;
+}
+
+constexpr auto kNoDeadline = std::chrono::steady_clock::time_point::max();
+
+// A worker run on a thread of its own, as the race runs it.  Catch2's main
+// thread may already hold a HiGHS scheduler of another size from an earlier
+// test case, which a worker cannot run on (see `run_highs_worker`).
+WorkerResult solve_on_fresh_thread(const HighsLp& model, std::stop_token stop,
+                                   std::chrono::steady_clock::time_point deadline,
+                                   const WorkerConfig& config = {}) {
+    WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_highs_worker(model, config, std::move(stop), deadline);
+    }).join();
+    return result;
+}
+
+// Two integer columns in [0, upper] with objective x + y and one row
+// row_lower <= x + y <= row_upper.
+HighsLp two_integer_mip(ObjSense sense, double row_lower, double row_upper, double upper) {
+    HighsLp model;
+    model.num_col_ = 2;
+    model.num_row_ = 1;
+    model.sense_ = sense;
+    model.col_cost_ = {1.0, 1.0};
+    model.col_lower_ = {0.0, 0.0};
+    model.col_upper_ = {upper, upper};
+    model.row_lower_ = {row_lower};
+    model.row_upper_ = {row_upper};
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_col_ = 2;
+    model.a_matrix_.num_row_ = 1;
+    model.a_matrix_.start_ = {0, 1, 2};
+    model.a_matrix_.index_ = {0, 0};
+    model.a_matrix_.value_ = {1.0, 1.0};
+    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
+    return model;
 }
 
 std::string read_file(const std::filesystem::path& path) {
@@ -110,7 +148,7 @@ TEST_CASE("a stop requested mid-solve ends every HiGHS worker", "[highs][race]")
         configs.size(), kUnlimited, stop, [&](std::size_t worker, std::stop_token token) {
             started.count_down();
             return mip_concurrent::run_highs_worker(model, configs[worker], std::move(token),
-                                                    kUnlimited);
+                                                    kNoDeadline);
         });
     for (const WorkerResult& result : results) {
         INFO(result.detail);
@@ -171,38 +209,53 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
 
 TEST_CASE("a maximization's bounds are in its own sense", "[highs][race]") {
     // max x + y  s.t.  x + y <= 1.5,  x, y binary: optimum 1.
-    HighsLp model;
-    model.num_col_ = 2;
-    model.num_row_ = 1;
-    model.sense_ = ObjSense::kMaximize;
-    model.col_cost_ = {1.0, 1.0};
-    model.col_lower_ = {0.0, 0.0};
-    model.col_upper_ = {1.0, 1.0};
-    model.row_lower_ = {-kInf};
-    model.row_upper_ = {1.5};
-    model.a_matrix_.format_ = MatrixFormat::kColwise;
-    model.a_matrix_.num_col_ = 2;
-    model.a_matrix_.num_row_ = 1;
-    model.a_matrix_.start_ = {0, 1, 2};
-    model.a_matrix_.index_ = {0, 0};
-    model.a_matrix_.value_ = {1.0, 1.0};
-    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
+    const HighsLp model = two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0);
 
-    const WorkerResult solved =
-        mip_concurrent::run_highs_worker(model, WorkerConfig{}, std::stop_token{}, kUnlimited);
+    const WorkerResult solved = solve_on_fresh_thread(model, {}, kNoDeadline);
     INFO(solved.detail);
     CHECK(solved.status == WorkerStatus::kOptimal);
     CHECK(solved.primal_bound == Catch::Approx(1.0));
     CHECK(solved.dual_bound >= solved.primal_bound - 1e-9);
 
     // No solution and no bound: the infinities are the maximization's worst.
-    std::stop_source stop;
-    stop.request_stop();
-    const WorkerResult stopped =
-        mip_concurrent::run_highs_worker(model, WorkerConfig{}, stop.get_token(), 0.0);
+    const WorkerResult stopped = solve_on_fresh_thread(
+        model, {}, std::chrono::steady_clock::now() - std::chrono::seconds(1));
     CHECK(stopped.status == WorkerStatus::kStopped);
     CHECK(stopped.primal_bound == -kInf);
     CHECK(stopped.dual_bound == kInf);
+}
+
+TEST_CASE("an infeasible MIP reports infeasible", "[highs][race]") {
+    // x + y >= 3 with x, y binary.
+    const WorkerResult result = solve_on_fresh_thread(
+        two_integer_mip(ObjSense::kMinimize, 3.0, kInf, 1.0), {}, kNoDeadline);
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kInfeasible);
+    CHECK(result.solution.empty());
+}
+
+TEST_CASE("an unbounded MIP reports unbounded", "[highs][race]") {
+    // max x + y  s.t.  x + y >= 0,  x, y non-negative integers.  HiGHS says
+    // unbounded, not unbounded-or-infeasible, only when it holds a solution
+    // as the root LP proves unbounded: presolve off keeps it from concluding
+    // earlier, and x = y = 0 is found before the root LP.
+    WorkerConfig config;
+    config.options = {{.name = "presolve", .value = "off"}};
+    const WorkerResult result = solve_on_fresh_thread(
+        two_integer_mip(ObjSense::kMaximize, 0.0, kInf, kInf), {}, kNoDeadline, config);
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kUnbounded);
+}
+
+TEST_CASE("an expired deadline stops a HiGHS worker before it solves", "[highs][race]") {
+    // flugpl solves in well under a second, so only a limit taken from the
+    // deadline, not the race's full limit or none, stops it.
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const WorkerResult result = solve_on_fresh_thread(
+        model, {}, std::chrono::steady_clock::now() - std::chrono::seconds(1));
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kStopped);
+    CHECK(result.solution.empty());
 }
 
 TEST_CASE("read_model takes MIPs only", "[highs]") {
@@ -225,4 +278,9 @@ TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]")
     CHECK_FALSE(check("threads", "1"));
     CHECK_FALSE(check("random_seed", "7"));
     CHECK_FALSE(check("log_file", "x.log"));
+    // Would make every worker write the same file.
+    CHECK_FALSE(check("solution_file", "x.sol"));
+    CHECK_FALSE(check("write_solution_to_file", "true"));
+    CHECK_FALSE(check("mip_improving_solution_file", "x.sol"));
+    CHECK_FALSE(check("write_model_file", "x.mps"));
 }
