@@ -28,7 +28,7 @@ To move to a newer mip-heuristics, replace the full commit SHA in the `GIT_TAG` 
 mip-concurrent <model> [--time-limit s] [--workers k] [--seed s] [--config file] [--log-dir dir]
 ```
 
-Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), worker `i` seeded with `s + i`, until each finishes or the shared wall-clock limit passes, and prints each worker's status, primal and dual bound and run time. `--config` takes a HiGHS options file (`name = value` per line) applied to every worker; the driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them there. `--log-dir` gives each worker its own log file; without it the workers log nothing.
+Races `k` single-threaded HiGHS workers on the model (default: half the hardware threads), worker `i` seeded with `s + i`, until each finishes or the shared wall-clock limit passes, and prints each worker's status, primal and dual bound and run time. `--config` takes a HiGHS options file (`name = value` per line) applied to every worker; the driver sets `threads`, `parallel`, `random_seed`, `time_limit` and the logging options itself and refuses them there, as it refuses every option that makes HiGHS write a file. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one worker ended without an error, 1 when every worker failed or the model or config could not be used, and 2 for a usage error.
 
 ## Benchmarks
 

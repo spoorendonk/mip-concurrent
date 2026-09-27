@@ -107,7 +107,9 @@ int run(std::span<const std::string_view> args) {
             std::println(stderr, "worker {}: {}", i, r.detail);
         }
     }
-    return 0;
+    const bool all_failed = std::ranges::all_of(
+        results, [](const auto& r) { return r.status == mip_concurrent::WorkerStatus::kError; });
+    return all_failed ? 1 : 0;
 }
 
 }  // namespace

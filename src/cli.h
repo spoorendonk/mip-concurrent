@@ -17,7 +17,10 @@ inline constexpr std::string_view kUsage =
     "  --workers k     number of racing workers (default: half the hardware threads)\n"
     "  --seed s        worker i runs with random seed s + i (default: 0)\n"
     "  --config file   engine options applied to every worker, one 'name = value' per line\n"
-    "  --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)\n";
+    "  --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)\n"
+    "\n"
+    "Exit status: 0 when at least one worker ended without an error, 1 when every\n"
+    "worker failed or the model or config could not be used, 2 for a usage error.\n";
 
 struct CliArgs {
     std::string model_path;
