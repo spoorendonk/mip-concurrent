@@ -1,0 +1,200 @@
+// HiGHS workers in the race: each solves its own copy of a bundled model to a
+// valid status with a feasible solution, the shared stop signal ends every one
+// of them, config options and log files reach each worker, and bounds follow
+// the model's sense.  Outcomes are fixed by the model and the seeds, not by the
+// clock: HiGHS is deterministic single-threaded.
+
+#include "feasibility.h"
+#include "Highs.h"
+#include "highs_worker.h"
+#include "race.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <stop_token>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+using mip_concurrent::OptionSetting;
+using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerResult;
+using mip_concurrent::WorkerStatus;
+
+namespace {
+
+const std::string kInstancesDir = INSTANCES_DIR;
+constexpr double kUnlimited = std::numeric_limits<double>::infinity();
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// flugpl's optimal objective (MIPLIB 3).
+constexpr double kFlugplOptimum = 1201500.0;
+
+// bell5 is not solved by presolve or at the root, so its workers reach HiGHS's
+// MIP limit checks before they could finish.
+const std::string kBranchingModel = kInstancesDir + "/bell5.mps";
+
+HighsLp read(const std::string& path) {
+    auto model = mip_concurrent::read_model(path);
+    REQUIRE(model.has_value());
+    return *model;
+}
+
+std::vector<WorkerConfig> seeded_configs(std::size_t workers) {
+    std::vector<WorkerConfig> configs(workers);
+    for (std::size_t i = 0; i < workers; ++i) {
+        configs[i].seed = static_cast<int>(i);
+    }
+    return configs;
+}
+
+std::string read_file(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+}  // namespace
+
+TEST_CASE("four HiGHS workers each solve flugpl to optimality", "[highs][race]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, {});
+    REQUIRE(results.size() == 4);
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOptimal);
+        CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
+        CHECK(result.dual_bound <= result.primal_bound);
+        CHECK(result.run_time_s > 0.0);
+        CHECK(is_feasible(model, result.solution));
+    }
+}
+
+TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    std::stop_source stop;
+    stop.request_stop();
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, seeded_configs(4), kUnlimited, stop);
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("the race's time limit ends every HiGHS worker", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    // So small that the time left at each worker's start is nothing: HiGHS's
+    // own limit then ends the run at its first check, whatever the load.
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, seeded_configs(4), 1e-9, {});
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("config options reach every HiGHS worker", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    std::vector<WorkerConfig> configs = seeded_configs(2);
+    for (WorkerConfig& config : configs) {
+        config.options = {{.name = "mip_max_nodes", .value = "0"}};
+    }
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    for (const WorkerResult& result : results) {
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOtherLimit);
+    }
+}
+
+TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / std::format("mip_concurrent_logs_{}", ::getpid());
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::vector<WorkerConfig> configs = seeded_configs(2);
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        configs[i].log_file = (dir / std::format("worker_{}.log", i)).string();
+    }
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        CHECK(results[i].status == WorkerStatus::kOptimal);
+        const std::string log = read_file(configs[i].log_file);
+        INFO(log);
+        // Exactly one run's banner: no worker writes to another's file.
+        const std::string banner = "Running HiGHS";
+        const std::size_t first = log.find(banner);
+        CHECK(first != std::string::npos);
+        CHECK(log.find(banner, first + 1) == std::string::npos);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a maximization's bounds are in its own sense", "[highs][race]") {
+    // max x + y  s.t.  x + y <= 1.5,  x, y binary: optimum 1.
+    HighsLp model;
+    model.num_col_ = 2;
+    model.num_row_ = 1;
+    model.sense_ = ObjSense::kMaximize;
+    model.col_cost_ = {1.0, 1.0};
+    model.col_lower_ = {0.0, 0.0};
+    model.col_upper_ = {1.0, 1.0};
+    model.row_lower_ = {-kInf};
+    model.row_upper_ = {1.5};
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_col_ = 2;
+    model.a_matrix_.num_row_ = 1;
+    model.a_matrix_.start_ = {0, 1, 2};
+    model.a_matrix_.index_ = {0, 0};
+    model.a_matrix_.value_ = {1.0, 1.0};
+    model.integrality_ = {HighsVarType::kInteger, HighsVarType::kInteger};
+
+    const WorkerResult solved =
+        mip_concurrent::run_highs_worker(model, WorkerConfig{}, std::stop_token{}, kUnlimited);
+    INFO(solved.detail);
+    CHECK(solved.status == WorkerStatus::kOptimal);
+    CHECK(solved.primal_bound == Catch::Approx(1.0));
+    CHECK(solved.dual_bound >= solved.primal_bound - 1e-9);
+
+    // No solution and no bound: the infinities are the maximization's worst.
+    std::stop_source stop;
+    stop.request_stop();
+    const WorkerResult stopped =
+        mip_concurrent::run_highs_worker(model, WorkerConfig{}, stop.get_token(), 0.0);
+    CHECK(stopped.status == WorkerStatus::kStopped);
+    CHECK(stopped.primal_bound == -kInf);
+    CHECK(stopped.dual_bound == kInf);
+}
+
+TEST_CASE("read_model takes MIPs only", "[highs]") {
+    CHECK(mip_concurrent::read_model(kInstancesDir + "/flugpl.mps").has_value());
+    CHECK_FALSE(mip_concurrent::read_model(kInstancesDir + "/afiro.mps").has_value());
+    CHECK_FALSE(mip_concurrent::read_model(kInstancesDir + "/no_such_model.mps").has_value());
+}
+
+TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]") {
+    const auto check = [](const std::string& name, const std::string& value) {
+        const std::vector<OptionSetting> options = {{.name = name, .value = value}};
+        return mip_concurrent::check_options(options).has_value();
+    };
+    CHECK(check("mip_rel_gap", "0.01"));
+    CHECK(check("presolve", "off"));
+    CHECK(check("mip_detect_symmetry", "false"));
+    CHECK_FALSE(check("no_such_option", "1"));
+    CHECK_FALSE(check("mip_rel_gap", "tight"));
+    // Set by the worker itself.
+    CHECK_FALSE(check("threads", "1"));
+    CHECK_FALSE(check("random_seed", "7"));
+    CHECK_FALSE(check("log_file", "x.log"));
+}

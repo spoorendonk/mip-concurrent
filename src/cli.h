@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstddef>
+#include <expected>
+#include <limits>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace mip_concurrent {
+
+inline constexpr std::string_view kUsage =
+    "usage: mip-concurrent <model> [--time-limit s] [--workers k] [--seed s]\n"
+    "                      [--config file] [--log-dir dir]\n"
+    "\n"
+    "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
+    "  --workers k     number of racing workers (default: half the hardware threads)\n"
+    "  --seed s        worker i runs with random seed s + i (default: 0)\n"
+    "  --config file   engine options applied to every worker, one 'name = value' per line\n"
+    "  --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)\n";
+
+struct CliArgs {
+    std::string model_path;
+    double time_limit_s = std::numeric_limits<double>::infinity();
+    // 0 until the caller resolves it to half the hardware threads.
+    std::size_t workers = 0;
+    int seed = 0;
+    std::string config_path;
+    std::string log_dir;
+    bool help = false;
+};
+
+// `args` excludes the program name.
+std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args);
+
+}  // namespace mip_concurrent

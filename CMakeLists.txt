@@ -101,14 +101,22 @@ if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
         "the tests read them from there.")
 endif()
 
-# The exchange pool builds on mip-heuristics' `SolutionPool` behind a
-# pointer: linked privately, so no HiGHS or mip-heuristics header reaches a
-# target through `mip_concurrent`'s own headers.
+# The race, its configuration, the command line and the exchange pool, whose
+# headers name no HiGHS type.  The exchange pool builds on mip-heuristics'
+# `SolutionPool` behind a pointer: linked privately, so no HiGHS or
+# mip-heuristics header reaches a target through `mip_concurrent`'s own
+# headers.
 add_library(mip_concurrent STATIC
+    src/cli.cpp
+    src/cli.h
     src/exchange_pool.cpp
     src/exchange_pool.h
+    src/options_file.cpp
+    src/options_file.h
     src/original_model.cpp
     src/original_model.h
+    src/race.cpp
+    src/race.h
     src/version.h
 )
 target_include_directories(mip_concurrent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -138,6 +146,20 @@ add_library(mip_concurrent_public_headers OBJECT
 target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
 set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 
+# The worker adapter: the one library that links HiGHS.
+add_library(mip_concurrent_highs STATIC src/highs_worker.cpp src/highs_worker.h)
+target_link_libraries(mip_concurrent_highs PUBLIC mip_concurrent highs::highs)
+
+add_executable(mip-concurrent src/main.cpp)
+target_link_libraries(mip-concurrent PRIVATE mip_concurrent_highs)
+
+foreach(_target mip_concurrent_highs mip-concurrent)
+    set_target_properties(${_target} PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${_target} PRIVATE -Werror=unused-result -Werror=switch)
+    endif()
+endforeach()
+
 # --- Tests ---
 FetchContent_Declare(Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
@@ -150,10 +172,13 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/test_cli.cpp
     tests/test_exchange_pool.cpp
     tests/test_heuristics_core.cpp
     tests/test_highs_link.cpp
+    tests/test_highs_race.cpp
     tests/test_original_model.cpp
+    tests/test_race.cpp
     tests/test_version.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -162,7 +187,7 @@ endif()
 target_compile_definitions(mip_concurrent_tests PRIVATE
     INSTANCES_DIR="${MIP_CONCURRENT_INSTANCES_DIR}")
 target_link_libraries(mip_concurrent_tests PRIVATE
-    mip_concurrent highs::highs mip_heuristics_core Catch2::Catch2WithMain)
+    mip_concurrent_highs mip_heuristics_core Catch2::Catch2WithMain)
 # A name that is not a target is an error at generate time, not a `-l` flag
 # the linker rejects after the HiGHS compile.
 set_target_properties(mip_concurrent_tests PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)

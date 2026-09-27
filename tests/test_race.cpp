@@ -1,0 +1,109 @@
+// The race's mechanism with stand-in workers, no engine: results land by
+// index, one stop signal reaches every worker whoever requests it, the time
+// limit requests it, a finished worker does not, and an escaping exception
+// stops the rest and reaches the caller.  No wall-clock outcome is asserted.
+
+#include "race.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <condition_variable>
+#include <cstddef>
+#include <latch>
+#include <mutex>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <vector>
+
+using mip_concurrent::race;
+using mip_concurrent::WorkerResult;
+using mip_concurrent::WorkerStatus;
+
+namespace {
+
+constexpr std::size_t kWorkers = 4;
+constexpr double kUnlimited = mip_concurrent::kNoTimeLimit;
+
+// Blocks until `stop` is requested, then reports it.
+WorkerResult wait_for_stop(const std::stop_token& stop) {
+    std::mutex mutex;
+    std::condition_variable_any woken;
+    std::unique_lock lock(mutex);
+    woken.wait(lock, stop, [] { return false; });
+    return {.status = WorkerStatus::kStopped};
+}
+
+}  // namespace
+
+TEST_CASE("race returns each worker's result at its index", "[race]") {
+    const std::vector<WorkerResult> results =
+        race(kWorkers, kUnlimited, {}, [](std::size_t worker, const std::stop_token&) {
+            return WorkerResult{.status = WorkerStatus::kOptimal, .detail = std::to_string(worker)};
+        });
+    REQUIRE(results.size() == kWorkers);
+    for (std::size_t i = 0; i < kWorkers; ++i) {
+        CHECK(results[i].status == WorkerStatus::kOptimal);
+        CHECK(results[i].detail == std::to_string(i));
+    }
+}
+
+TEST_CASE("one stop request ends every worker", "[race]") {
+    std::stop_source stop;
+    std::latch started(kWorkers);
+    // Requests the stop once every worker is inside its body, so each one
+    // must see it while running rather than at its start.
+    const std::jthread requester([&] {
+        started.wait();
+        stop.request_stop();
+    });
+    const std::vector<WorkerResult> results =
+        race(kWorkers, kUnlimited, stop, [&](std::size_t, const std::stop_token& token) {
+            started.count_down();
+            return wait_for_stop(token);
+        });
+    for (const WorkerResult& result : results) {
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("the time limit requests the stop", "[race]") {
+    const std::stop_source stop;
+    const std::vector<WorkerResult> results =
+        race(kWorkers, 0.0, stop,
+             [](std::size_t, const std::stop_token& token) { return wait_for_stop(token); });
+    CHECK(stop.stop_requested());
+    for (const WorkerResult& result : results) {
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
+TEST_CASE("a worker that returns does not stop the others", "[race]") {
+    std::latch first_returned(1);
+    const std::stop_source stop;
+    const std::vector<WorkerResult> results =
+        race(kWorkers, kUnlimited, stop, [&](std::size_t worker, const std::stop_token& token) {
+            if (worker == 0) {
+                first_returned.count_down();
+                return WorkerResult{.status = WorkerStatus::kOptimal};
+            }
+            first_returned.wait();
+            return WorkerResult{.status = token.stop_requested() ? WorkerStatus::kStopped
+                                                                 : WorkerStatus::kOptimal};
+        });
+    for (const WorkerResult& result : results) {
+        CHECK(result.status == WorkerStatus::kOptimal);
+    }
+    // Requested only once every worker had returned.
+    CHECK(stop.stop_requested());
+}
+
+TEST_CASE("an exception in one worker stops the others and is rethrown", "[race]") {
+    const auto body = [](std::size_t worker, const std::stop_token& token) {
+        if (worker == 1) {
+            throw std::runtime_error("worker 1 failed");
+        }
+        return wait_for_stop(token);
+    };
+    REQUIRE_THROWS_AS(race(kWorkers, kUnlimited, {}, body), std::runtime_error);
+}

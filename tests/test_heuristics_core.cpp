@@ -5,6 +5,7 @@
 // misread the model cannot vouch for its own answer.
 
 #include "deadline.h"
+#include "feasibility.h"
 #include "fj_worker.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
@@ -22,7 +23,6 @@ namespace {
 
 const std::string kInstancesDir = INSTANCES_DIR;
 
-constexpr double kFeasTol = 1e-6;
 constexpr double kEpsilon = 1e-9;
 // A worker budget that cannot bind, and the one attempt's own cap.  An
 // attempt spends its whole cap, improving after its first feasible point, so
@@ -31,35 +31,6 @@ constexpr double kEpsilon = 1e-9;
 // pinned mip-heuristics the first point on egout arrives between 2^23 and 2^24.
 constexpr size_t kBudget = size_t{1} << 30;
 constexpr size_t kAttemptBudget = size_t{1} << 25;
-
-// Bounds, integrality and every row, from `lp`'s own column-wise matrix.
-bool is_feasible(const HighsLp& lp, const std::vector<double>& x) {
-    REQUIRE(lp.a_matrix_.isColwise());  // the loop below walks columns
-    if (x.size() != static_cast<size_t>(lp.num_col_)) {
-        return false;
-    }
-    std::vector<double> activity(static_cast<size_t>(lp.num_row_), 0.0);
-    for (HighsInt j = 0; j < lp.num_col_; ++j) {
-        if (x[j] < lp.col_lower_[j] - kFeasTol || x[j] > lp.col_upper_[j] + kFeasTol) {
-            return false;
-        }
-        const bool integer =
-            !lp.integrality_.empty() && lp.integrality_[j] != HighsVarType::kContinuous;
-        if (integer && std::abs(x[j] - std::round(x[j])) > kFeasTol) {
-            return false;
-        }
-        for (HighsInt k = lp.a_matrix_.start_[j]; k < lp.a_matrix_.start_[j + 1]; ++k) {
-            activity[lp.a_matrix_.index_[k]] += lp.a_matrix_.value_[k] * x[j];
-        }
-    }
-    for (HighsInt i = 0; i < lp.num_row_; ++i) {
-        if (activity[i] < lp.row_lower_[i] - kFeasTol ||
-            activity[i] > lp.row_upper_[i] + kFeasTol) {
-            return false;
-        }
-    }
-    return true;
-}
 
 }  // namespace
 
