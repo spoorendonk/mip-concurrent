@@ -215,13 +215,17 @@ endif()
 # Two registrations partitioning the suite on the reserved `[serial]` tag (see
 # CLAUDE.md, Testing): timing-dependent cases run alone, everything else in
 # parallel.  The specs are complements, so every case is registered once.
+#
+# Every case finishes in seconds; the timeout turns one that stops ignoring
+# the race's stop signal or its deadline into a failure instead of a hang.
 catch_discover_tests(mip_concurrent_tests
     TEST_SPEC "[serial]"
     TEST_LIST mip_concurrent_tests_SERIAL
-    PROPERTIES RUN_SERIAL TRUE)
+    PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 catch_discover_tests(mip_concurrent_tests
     TEST_SPEC "~[serial]"
-    TEST_LIST mip_concurrent_tests_PARALLEL)
+    TEST_LIST mip_concurrent_tests_PARALLEL
+    PROPERTIES TIMEOUT 120)
 
 # bench/stage0.py's correctness tests (bench/test_stage0.py): its dry run,
 # its refusals, resume, budget and lock behaviour against a fake vanilla
