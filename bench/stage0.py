@@ -544,6 +544,11 @@ def cmd_report(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    # No bytecode, here or in the harness processes: the harness lies in the
+    # staged tree or the fetched build tree, and a `__pycache__` there would
+    # be a file that a resume or a report changed.
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

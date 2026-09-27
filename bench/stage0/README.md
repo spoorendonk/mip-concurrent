@@ -23,8 +23,8 @@ The Stage 0 measurement pipeline (issues #3 and #4): two arms, single-thread, sc
 bench/stage0.py run --dry-run --jobs 8
 
 # #4: the functionality check (below), into a scratch tree; delete it afterwards.
-# On Simon's workstation, share the lock the other benchmark suites there use:
-export BENCH_LOCK=/tmp/lsndp-bench.lock
+# Set BENCH_LOCK to the lock the machine's other benchmark suites use:
+export BENCH_LOCK=<that suite's lock file>
 bench/stage0.py run --output bench/results/stage0-func \
     --instances bench/stage0/instances_functional.txt --time-limit 60 --jobs 8
 bench/stage0.py report --output bench/results/stage0-func
