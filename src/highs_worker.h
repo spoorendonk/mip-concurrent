@@ -90,8 +90,11 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // `stop` reaches HiGHS as its MIP terminator, polled at every MIP limit
 // check, sub-MIPs and strong branching included, and in the LP relaxations'
 // simplex; the deadline becomes HiGHS's own time limit, set just before the
-// run, so it also covers the phases the terminator does not reach, presolve
-// among them.  `deadline` of `time_point::max()` is no limit.
+// run, so it also covers the phases the terminator does not reach: presolve,
+// LPs solved by an interior point method (IPX, HiPO), and the separate HiGHS
+// instances mip-heuristics' heuristics run (its FPR LP, PDLP).  A stop
+// reaches the MIP at its next limit check after those return.  `deadline` of
+// `time_point::max()` is no limit.
 //
 // The calling thread must not have run HiGHS with a `threads` value other
 // than 1: HiGHS's scheduler is thread-local and keeps the size of the first

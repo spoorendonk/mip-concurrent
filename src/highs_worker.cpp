@@ -248,13 +248,13 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 
     // The race's stop, as HiGHS's MIP terminator: HiGHS polls it at every
     // limit check, in sub-MIPs, RINS/RENS and strong branching too, and in
-    // its LP relaxations' simplex.  Owned here, and outlives the run and the
-    // bridge below.  Written by the bridge, on whichever thread requests the
-    // race's stop (a release store; at construction, on this thread, if the
-    // stop came first), and by HiGHS itself as the run ends; read by HiGHS on
-    // this thread (acquire).  The stop carries no data, so the ordering only
-    // makes the store visible at the next poll.  The bridge's destructor waits
-    // for a store in flight on another thread.
+    // its LP relaxations' simplex (not in IPM LPs or mip-heuristics' own
+    // HiGHS instances: see `run_highs_worker` in the header).  Owned here, and outlives the run and
+    // the bridge below.  Written by the bridge, on whichever thread requests the race's stop (a
+    // release store; at construction, on this thread, if the stop came first), and by HiGHS itself
+    // as the run ends; read by HiGHS on this thread (acquire).  The stop carries no data, so the
+    // ordering only makes the store visible at the next poll.  The bridge's destructor waits for a
+    // store in flight on another thread.
     std::atomic<HighsModelStatus> terminator{HighsModelStatus::kNotset};
     highs.setMipTerminator(&terminator);
     const std::stop_callback stop_bridge(std::move(stop), [&terminator] {

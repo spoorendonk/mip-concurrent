@@ -172,7 +172,12 @@ endfunction()
 # activates it, and its record is a plain array.  The blocks below make the
 # record atomic, let a caller attach one through `Highs::setMipTerminator`,
 # and have the LP relaxations' simplex poll the same terminator, so one
-# store from any thread stops the whole solve, sub-MIPs included.
+# store from any thread stops the solve, sub-MIPs included.  Only the
+# simplex polls it: an LP solved by an interior point method (IPX or HiPO:
+# an IPM seat's root LP, the iteration-limit fallback) and the separate
+# Highs instances mip-heuristics' heuristics run (its FPR LP, PDLP) are not
+# interrupted; they end on the time limit, and the MIP stops at its next
+# limit check after they return.
 
 set(LP_DATA_DIR "${SOURCE_DIR}/highs/lp_data")
 set(SIMPLEX_DIR "${SOURCE_DIR}/highs/simplex")
@@ -210,7 +215,7 @@ if(_found EQUAL -1)
     set(_anchor "  /**\n   * @brief Set the callback method to use for HiGHS\n   */\n")
     mc_replace_once(HIGHS_H_CONTENT
       "${_anchor}"
-      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in sub-MIPs, RINS/RENS, strong\n   * branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
+      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in sub-MIPs, RINS/RENS, strong\n   * branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  LPs solved\n   * by IPX or HiPO, and the separate Highs instances of mip-heuristics'\n   * heuristics (its FPR LP, PDLP), do not poll it: they end on the time\n   * limit, and the MIP stops at its next limit check.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
       "the terminator setters in Highs.h (#17)")
     mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the terminator setters in Highs.h (#17)")
     file(WRITE "${SOURCE_DIR}/highs/Highs.h" "${HIGHS_H_CONTENT}")

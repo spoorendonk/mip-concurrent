@@ -262,16 +262,20 @@ TEST_CASE("a stop from another thread ends a worker mid-solve through HiGHS's te
     // answers no interrupt callback and HiGHS cannot finish this model on
     // its own, so the run ends only because the terminator reached the code
     // running at the stop; kHighsInterrupt is the status only the terminator
-    // sets.
+    // sets.  A node limit the stop always beats bounds the run's effort, so
+    // a terminator that fails to reach HiGHS fails the test at that limit
+    // instead of hanging it.
     const HighsLp model = market_split(5, 40);
     auto original = mip_concurrent::to_original_model(model, kFeasTol);
     REQUIRE(original.has_value());
     ExchangePool pool(*original, 10);
+    WorkerConfig config;
+    config.options = {{.name = "mip_max_nodes", .value = "100000"}};
     std::stop_source stop;
     std::atomic<bool> returned{false};
     WorkerResult result;
     std::jthread worker([&] {
-        result = mip_concurrent::run_highs_worker(model, WorkerConfig{}, stop.get_token(),
+        result = mip_concurrent::run_highs_worker(model, config, stop.get_token(),
                                                   std::chrono::steady_clock::time_point::max(),
                                                   &pool, 0);
         returned.store(true, std::memory_order_release);
@@ -283,6 +287,7 @@ TEST_CASE("a stop from another thread ends a worker mid-solve through HiGHS's te
     stop.request_stop();
     worker.join();
     INFO(result.detail);
+    CHECK(result.status != WorkerStatus::kOtherLimit);  // not the node limit
     CHECK(result.status == WorkerStatus::kStopped);
     CHECK(result.detail == Highs{}.modelStatusToString(HighsModelStatus::kHighsInterrupt));
     CHECK(std::isfinite(result.primal_bound));
