@@ -52,8 +52,8 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
 }
 
 // One line per worker, with its exchange counts, then the race's result and
-// whether its workers shared solutions, then its incumbent trace (the format
-// is in `kUsage`).
+// whether its workers shared solutions, then each HiGHS worker's exchange
+// overhead, then its incumbent trace (the formats are in `kUsage`).
 // A worker's seat is named from `configs`; a worker the race added beyond
 // them, as heuristic workers will be, prints without one.
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
@@ -91,6 +91,15 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
         std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
     } else {
         std::println("winner      none");
+    }
+    // Each HiGHS worker's exchange overhead: seconds polling and importing,
+    // beside its run time (see `ExchangeCounts`).
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        if (r.kind == mip_concurrent::WorkerKind::kMip) {
+            std::println("overhead    {} {:.17g} {:.17g} {:.17g}", i, r.exchange.poll_s,
+                         r.exchange.import_s, r.run_time_s);
+        }
     }
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
         std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
