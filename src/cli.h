@@ -16,6 +16,7 @@ inline constexpr std::string_view kUsage =
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--local-mip n] [--fj n] [--no-heuristics]\n"
+    "                      [--no-exchange]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --workers k     racing workers; they take the portfolio's first k seats, cycling\n"
@@ -33,6 +34,10 @@ inline constexpr std::string_view kUsage =
     "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
     "                  (default: 1)\n"
     "  --no-heuristics neither, whatever --local-mip and --fj say\n"
+    "  --no-exchange   the ablation: each HiGHS worker races alone, sharing no\n"
+    "                  solutions; LocalMIP and FJ workers only work through the\n"
+    "                  exchange, so it is a usage error without --no-heuristics\n"
+    "                  (or --local-mip 0 --fj 0)\n"
     "\n"
     "LocalMIP and FJ workers run until the race ends, which it does when its last\n"
     "HiGHS worker returns if nothing ends it before.\n"
@@ -53,6 +58,8 @@ struct CliArgs {
     // Heuristic worker threads beside the HiGHS workers.
     std::size_t local_mip = 1;
     std::size_t fj = 1;
+    // Whether the workers share solutions; off only without heuristic workers.
+    bool exchange = true;
     bool help = false;
 };
 

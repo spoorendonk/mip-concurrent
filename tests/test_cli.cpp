@@ -96,6 +96,31 @@ TEST_CASE("parse_args takes the heuristic worker counts", "[cli]") {
     CHECK_FALSE(parse({"m.mps", "--fj"}).has_value());
 }
 
+TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->exchange);
+
+    // Wherever either switch stands, and with the counts set to zero by hand.
+    for (const auto& alone : {parse({"m.mps", "--no-exchange", "--no-heuristics"}),
+                              parse({"--no-heuristics", "m.mps", "--fj", "2", "--no-exchange"}),
+                              parse({"m.mps", "--no-exchange", "--local-mip", "0", "--fj", "0"})}) {
+        REQUIRE(alone.has_value());
+        CHECK_FALSE(alone->exchange);
+        CHECK(alone->local_mip == 0);
+        CHECK(alone->fj == 0);
+    }
+
+    // Heuristic workers only work through the exchange: refused, not
+    // dropped, and the error says how to race without them.
+    for (const auto& refused :
+         {parse({"m.mps", "--no-exchange"}), parse({"m.mps", "--no-exchange", "--fj", "0"}),
+          parse({"m.mps", "--no-exchange", "--local-mip", "0"})}) {
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().contains("--no-heuristics"));
+    }
+}
+
 TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());

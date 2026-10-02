@@ -50,10 +50,12 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
     return portfolio;
 }
 
-// One line per worker, with its exchange counts, then the race's result.
+// One line per worker, with its exchange counts, then the race's result and
+// whether its workers shared solutions.
 // A worker's seat is named from `configs`; a worker the race added beyond
 // them, as heuristic workers will be, prints without one.
-void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs) {
+void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
+                  bool exchange) {
     const auto seat = [&](std::size_t i) -> std::string_view {
         return i < configs.size() ? std::string_view(configs[i].name) : std::string_view("-");
     };
@@ -77,6 +79,8 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("dual bound  {:.10g}", race.dual_bound);
     // A gap below 1e-9 is rounding, printed as none.
     std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
+    // Off, every worker's exchange counts above are zero by construction.
+    std::println("exchange    {}", exchange ? "on" : "off");
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
     } else {
@@ -131,8 +135,8 @@ int run(std::span<const std::string_view> args) {
     }
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        *model, configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps);
-    print_result(race, configs);
+        *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps);
+    print_result(race, configs, cli->exchange);
     return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }
 
