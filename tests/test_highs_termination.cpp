@@ -11,6 +11,7 @@
 #include "highs_original_model.h"
 #include "highs_worker.h"
 #include "mip/HighsMipSolver.h"
+#include "mip/HighsMipSolverData.h"
 #include "original_model.h"
 #include "race.h"
 #include "race_board.h"
@@ -298,6 +299,150 @@ TEST_CASE("a terminator set before the run stops the MIP at its first limit chec
     highs.run();
     CHECK(highs.getModelStatus() == HighsModelStatus::kHighsInterrupt);
     CHECK(highs.getInfo().mip_node_count == 0);
+}
+
+namespace {
+
+// A sub-MIP as HiGHS's solveSubMip (HighsPrimalHeuristics.cpp) builds one:
+// a HighsMipSolver with `submip` set, one level down, sharing its parent's
+// callback and profiling, its terminator taken from the parent's through
+// `initialiseTerminator(parent)`.  A sub-MIP answers no user interrupt and
+// the options set no time limit, so its limit checks and its LP
+// relaxations' simplex can stop it only through that terminator.  The
+// parent is a top-level HighsMipSolver on the same model, given `record`
+// already terminated, so it stops at its first limit check with its solver
+// data built.
+//
+// With `stop_at_line` 0 the sub-MIP inherits the record terminated.
+// Otherwise the record is reset, and another thread stores the stop, as
+// the race's stop bridge does, once the sub-MIP has logged `stop_at_line`
+// lines: its log is timeless, one line per display call, so that point is
+// fixed by the solve's own effort, not by the clock, and the stop lands in
+// the running sub-MIP.  The log is only the trigger; the stop itself goes
+// through the record alone.  Both solvers run on a fresh thread whose HiGHS
+// scheduler has one thread, as a worker's does.
+struct SubMipRun {
+    HighsModelStatus parent_status = HighsModelStatus::kNotset;
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    HighsModelStatus termination_status = HighsModelStatus::kNotset;
+    int64_t nodes = -1;
+    int64_t lp_iterations = -1;
+    int lines = 0;             // the sub-MIP's log lines
+    std::string trigger_line;  // the one after which the stop was requested
+};
+
+SubMipRun run_sub_mip(const HighsLp& model, HighsInt max_nodes, int stop_at_line) {
+    SubMipRun run;
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kHighsInterrupt};
+    std::atomic<bool> request{false};
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", true);
+        highs.setOptionValue("log_to_console", false);
+        highs.setOptionValue("timeless_log", true);
+        highs.setOptionValue("mip_min_logging_interval", 0.0);
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("mip_max_nodes", max_nodes);
+        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        // Called on this thread only, from the solvers' logging.
+        bool counting = false;
+        highs.setCallback([&](int /*type*/, const std::string& message,
+                              const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
+                              void* /*data*/) {
+            if (!counting) {
+                return;
+            }
+            if (++run.lines == stop_at_line) {
+                run.trigger_line = message;
+                request.store(true, std::memory_order_release);
+                request.notify_one();
+            }
+        });
+        highs.startCallback(kCallbackLogging);
+        HighsProfiling profiling;
+        highs.initializeProfiling(&profiling);
+        HighsCallback callback(&highs);
+        HighsSolution none;
+        none.value_valid = false;
+
+        HighsMipSolver parent(callback, highs.getOptions(), model, none);
+        parent.setProfiling(&profiling);
+        parent.initialiseTerminator(1, 0, &record);
+        parent.run();
+        run.parent_status = parent.modelstatus_;
+
+        HighsMipSolver sub(callback, highs.getOptions(), model, none, /*submip=*/true,
+                           /*submip_level=*/1);
+        sub.initialiseTerminator(parent);
+        sub.setProfiling(&profiling);
+        std::jthread stopper;
+        if (stop_at_line > 0) {
+            record.store(HighsModelStatus::kNotset, std::memory_order_release);
+            stopper = std::jthread([&](const std::stop_token& cancel) {
+                const std::stop_callback wake(cancel, [&] {
+                    request.store(true, std::memory_order_release);
+                    request.notify_one();
+                });
+                request.wait(false, std::memory_order_acquire);
+                if (!cancel.stop_requested()) {
+                    record.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+                }
+            });
+        }
+        counting = true;
+        sub.run();
+        counting = false;
+        stopper = {};  // a stop never requested is cancelled, then joined
+        run.status = sub.modelstatus_;
+        run.termination_status = sub.terminationStatus();
+        run.nodes = sub.mipdata_->num_nodes;
+        run.lp_iterations = sub.mipdata_->total_lp_iterations;
+        highs.clearProfiling();
+    }).join();
+    return run;
+}
+
+}  // namespace
+
+TEST_CASE("a sub-MIP inherits its parent's terminated terminator and stops at once",
+          "[highs][termination]") {
+    // Its first limit check, after presolve and setup and before the root
+    // LP, ends it.
+    const SubMipRun run = run_sub_mip(market_split(5, 40), kHighsIInf, 0);
+    REQUIRE(run.parent_status == HighsModelStatus::kHighsInterrupt);
+    CHECK(run.status == HighsModelStatus::kHighsInterrupt);
+    CHECK(run.termination_status == HighsModelStatus::kHighsInterrupt);
+    CHECK(run.nodes == 0);
+    CHECK(run.lp_iterations == 0);
+}
+
+TEST_CASE("a stop from another thread ends a running sub-MIP through its terminator",
+          "[highs][race][termination]") {
+    // The sub-MIP solves a market-split model it cannot finish, its effort
+    // bounded by a node limit that would end it with kSolutionLimit had the
+    // stop not reached it.  The stop is requested in its tree search, after
+    // `kTriggerLine` log lines.  kHighsInterrupt is set only by the
+    // terminator, and it is the termination status solveSubMip hands back to
+    // the parent's worker (setHeurTerminationStatus), which ends the parent
+    // too.
+    constexpr HighsInt kNodeBound = 100000;
+    constexpr int kTriggerLine = 100;
+    const SubMipRun run = run_sub_mip(market_split(5, 40), kNodeBound, kTriggerLine);
+    REQUIRE(run.parent_status == HighsModelStatus::kHighsInterrupt);
+    INFO("nodes " << run.nodes << ", LP iterations " << run.lp_iterations << ", log lines "
+                  << run.lines << ", stop requested after: " << run.trigger_line);
+    REQUIRE(run.lines >= kTriggerLine);
+    // The trigger is a display line, its first number the nodes explored:
+    // the stop was requested in the tree, past the root.
+    const std::size_t digits = run.trigger_line.find_first_of("0123456789");
+    REQUIRE(digits != std::string::npos);
+    const int64_t nodes_at_request = std::stoll(run.trigger_line.substr(digits));
+    CHECK(nodes_at_request > 0);
+    CHECK(run.status == HighsModelStatus::kHighsInterrupt);
+    CHECK(run.termination_status == HighsModelStatus::kHighsInterrupt);
+    CHECK(run.nodes >= nodes_at_request);
+    CHECK(run.nodes < kNodeBound);
 }
 
 TEST_CASE("the simplex bails out on its terminator", "[highs][termination]") {
