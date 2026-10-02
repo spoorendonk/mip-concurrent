@@ -2,24 +2,35 @@
 // per condition.  Which one fires is fixed by construction, not by timing:
 // a race without exchange has no gap stop of its own; one worker at a gap
 // of 100% meets the race's gap at its first incumbent; a limit of 1e-9 s
-// has expired before any worker starts.  Bundled instances only.
+// has expired before any worker starts.  Bundled instances only, and one
+// generated market-split model no test solves.
 
+#include "exchange_pool.h"
 #include "feasibility.h"
 #include "Highs.h"
+#include "highs_original_model.h"
 #include "highs_worker.h"
+#include "mip/HighsMipSolver.h"
+#include "original_model.h"
 #include "race.h"
 #include "race_board.h"
 
+#include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
+using mip_concurrent::ExchangePool;
 using mip_concurrent::GapLimits;
 using mip_concurrent::RaceResult;
 using mip_concurrent::RaceStatus;
@@ -41,6 +52,60 @@ HighsLp read(const std::string& name) {
     auto model = mip_concurrent::read_model(kInstancesDir + "/" + name);
     REQUIRE(model.has_value());
     return *model;
+}
+
+// A market-split instance (Cornuejols and Dawande): `rows` equations
+// sum_j a_ij x_j + s+_i - s-_i = floor(sum_j a_ij / 2) over binary x, with
+// a_ij in [0, 99] from a fixed LCG, minimising the slacks.  At 5 x 40 no
+// branch-and-bound proves it in a test's lifetime, so a solve on it ends only
+// on a stop; x = 0 is feasible, so the first incumbent comes at once.
+HighsLp market_split(int rows, int cols) {
+    HighsLp lp;
+    lp.num_col_ = cols + (2 * rows);
+    lp.num_row_ = rows;
+    lp.sense_ = ObjSense::kMinimize;
+    std::uint64_t state = 12345;
+    std::vector<std::vector<double>> a(rows, std::vector<double>(cols));
+    for (std::vector<double>& row : a) {
+        double sum = 0.0;
+        for (double& value : row) {
+            state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+            value = static_cast<double>((state >> 33) % 100);
+            sum += value;
+        }
+        lp.row_lower_.push_back(std::floor(sum / 2.0));
+        lp.row_upper_.push_back(std::floor(sum / 2.0));
+    }
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = lp.num_col_;
+    lp.a_matrix_.num_row_ = rows;
+    lp.a_matrix_.start_ = {0};
+    const auto add_column = [&lp](double cost, double upper, HighsVarType type,
+                                  const std::vector<std::pair<int, double>>& entries) {
+        lp.col_cost_.push_back(cost);
+        lp.col_lower_.push_back(0.0);
+        lp.col_upper_.push_back(upper);
+        lp.integrality_.push_back(type);
+        for (const auto& [row, value] : entries) {
+            lp.a_matrix_.index_.push_back(row);
+            lp.a_matrix_.value_.push_back(value);
+        }
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+    };
+    for (int j = 0; j < cols; ++j) {
+        std::vector<std::pair<int, double>> entries;
+        for (int i = 0; i < rows; ++i) {
+            if (a[i][j] != 0.0) {
+                entries.emplace_back(i, a[i][j]);
+            }
+        }
+        add_column(0.0, 1.0, HighsVarType::kInteger, entries);
+    }
+    for (int i = 0; i < rows; ++i) {
+        add_column(1.0, kInf, HighsVarType::kContinuous, {{i, 1.0}});
+        add_column(1.0, kInf, HighsVarType::kContinuous, {{i, -1.0}});
+    }
+    return lp;
 }
 
 std::vector<WorkerConfig> seeded(std::size_t workers) {
@@ -185,4 +250,77 @@ TEST_CASE("seats all tighter than the default still prove infeasibility",
     const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
     CHECK(race.reason == StopReason::kInfeasible);
     CHECK(race.status == RaceStatus::kInfeasible);
+}
+
+TEST_CASE("a stop from another thread ends a worker mid-solve through HiGHS's terminator",
+          "[highs][race][termination]") {
+    // The worker publishes its first incumbent from inside HiGHS's solve,
+    // and the stop comes from this thread only after that, so it lands in
+    // the running solve: in the root's LPs, a RINS/RENS sub-MIP, strong
+    // branching or the tree, wherever HiGHS happens to be.  The worker
+    // answers no interrupt callback and HiGHS cannot finish this model on
+    // its own, so the run ends only because the terminator reached the code
+    // running at the stop; kHighsInterrupt is the status only the terminator
+    // sets.
+    const HighsLp model = market_split(5, 40);
+    auto original = mip_concurrent::to_original_model(model, kFeasTol);
+    REQUIRE(original.has_value());
+    ExchangePool pool(*original, 10);
+    std::stop_source stop;
+    std::atomic<bool> returned{false};
+    WorkerResult result;
+    std::jthread worker([&] {
+        result = mip_concurrent::run_highs_worker(model, WorkerConfig{}, stop.get_token(),
+                                                  std::chrono::steady_clock::time_point::max(),
+                                                  &pool, 0);
+        returned.store(true, std::memory_order_release);
+    });
+    while (pool.version() == 0 && !returned.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    REQUIRE_FALSE(returned.load(std::memory_order_acquire));  // published, still solving
+    stop.request_stop();
+    worker.join();
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kStopped);
+    CHECK(result.detail == Highs{}.modelStatusToString(HighsModelStatus::kHighsInterrupt));
+    CHECK(std::isfinite(result.primal_bound));
+}
+
+TEST_CASE("a terminator set before the run stops the MIP at its first limit check",
+          "[highs][termination]") {
+    const HighsLp model = read("bell5.mps");
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+    std::atomic<HighsModelStatus> terminator{HighsModelStatus::kHighsInterrupt};
+    highs.setMipTerminator(&terminator);
+    highs.run();
+    CHECK(highs.getModelStatus() == HighsModelStatus::kHighsInterrupt);
+    CHECK(highs.getInfo().mip_node_count == 0);
+}
+
+TEST_CASE("the simplex bails out on its terminator", "[highs][termination]") {
+    // What HighsLpRelaxation attaches to each LP relaxation: its MIP
+    // solver's terminator, here a one-instance one, already terminated.
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs.setOptionValue("presolve", kHighsOffString);
+    highs.setOptionValue("solver", kSimplexString);
+    REQUIRE(highs.readModel(kInstancesDir + "/25fv47.mps") == HighsStatus::kOk);
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kHighsInterrupt};
+    HighsTerminator terminator{};
+    terminator.initialise(1, 0, &record);
+    REQUIRE(terminator.terminated());
+    highs.setSimplexTerminator(&terminator);
+    highs.run();
+    CHECK(highs.getModelStatus() == HighsModelStatus::kInterrupt);
+    const HighsInt interrupted_iterations = highs.getInfo().simplex_iteration_count;
+
+    // Detached, the same solve runs on, to optimality.
+    highs.setSimplexTerminator(nullptr);
+    highs.clearSolver();
+    highs.run();
+    CHECK(highs.getModelStatus() == HighsModelStatus::kOptimal);
+    CHECK(interrupted_iterations < highs.getInfo().simplex_iteration_count);
 }

@@ -10,6 +10,7 @@
 #include "race_board.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -100,8 +101,11 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
             return WorkerStatus::kUnbounded;
         case HighsModelStatus::kUnboundedOrInfeasible:
             return WorkerStatus::kUnboundedOrInfeasible;
+        // The race's stop reaches HiGHS through its MIP terminator
+        // (`run_highs_worker`), which ends the run with kHighsInterrupt.
         case HighsModelStatus::kTimeLimit:
         case HighsModelStatus::kInterrupt:
+        case HighsModelStatus::kHighsInterrupt:
             return WorkerStatus::kStopped;
         case HighsModelStatus::kObjectiveBound:
         case HighsModelStatus::kObjectiveTarget:
@@ -117,33 +121,31 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
         case HighsModelStatus::kPostsolveError:
         case HighsModelStatus::kModelEmpty:
         case HighsModelStatus::kUnknown:
-        // Set only by the MIP solver's terminator, which starts empty and
-        // which nothing in the pinned HiGHS activates (sub-MIPs copy their
-        // parent's), so a worker cannot end with it.
-        case HighsModelStatus::kHighsInterrupt:
             return WorkerStatus::kError;
     }
     return WorkerStatus::kError;
 }
 
-// The one callback.  HiGHS polls the interrupt at its MIP limit checks,
-// answered from the race's shared stop signal; with an exchange, it reports
-// each new incumbent, which is published, and asks for a user solution after
+// The one callback.  HiGHS calls it at each of its MIP limit checks (the
+// interrupt callback, never answered: the race's stop reaches HiGHS through
+// its terminator, see `run_highs_worker`); with an exchange, it reports each
+// new incumbent, which is published, and asks for a user solution after
 // setup, at five root points and before each dive, which is pulled.  Every
 // MIP callback carries the current primal bound, which settles a pending
 // import.  With a board, every MIP callback also reports the worker's dual
-// bound and checks the race's gap; the interrupt's answer is read after
-// that, so a gap stop reaches this worker at the same callback.  Without an
-// exchange but with a `trace`, each new incumbent is recorded there as
-// `worker`.  The callback holds `exchange`, `board` and `trace` by reference:
-// HiGHS invokes it only inside `Highs::run`, and all outlive that call,
-// `exchange` as a local of `run_highs_worker`, the others as the race's.
-void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeSide>& exchange,
-                     RaceBoard* board, bool at_race_tolerance, IncumbentTrace* trace, int worker) {
+// bound and checks the race's gap; a gap stop sets every worker's
+// terminator before the check returns, so this worker stops at its next
+// limit check.  Without an exchange but with a `trace`, each new incumbent
+// is recorded there as `worker`.  The callback holds `exchange`, `board`
+// and `trace` by reference: HiGHS invokes it only inside `Highs::run`, and
+// all outlive that call, `exchange` as a local of `run_highs_worker`, the
+// others as the race's.
+void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBoard* board,
+                     bool at_race_tolerance, IncumbentTrace* trace, int worker) {
     if (exchange) {
         trace = nullptr;  // the pool records improvements
     }
-    highs.setCallback([stop = std::move(stop), &exchange, board, at_race_tolerance, trace, worker](
+    highs.setCallback([&exchange, board, at_race_tolerance, trace, worker](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
@@ -155,9 +157,6 @@ void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeS
         if (board != nullptr) {
             board->report_dual(data_out->mip_dual_bound, at_race_tolerance);
             board->check_gap();
-        }
-        if (callback_type == kCallbackMipInterrupt) {
-            data_in->user_interrupt = stop.stop_requested();
         }
     });
     highs.startCallback(kCallbackMipInterrupt);
@@ -238,7 +237,22 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     if (pool != nullptr) {
         exchange.emplace(*pool, worker, model.sense_);
     }
-    start_callbacks(highs, std::move(stop), exchange, board, at_race_tolerance, trace, worker);
+    start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker);
+
+    // The race's stop, as HiGHS's MIP terminator: HiGHS polls it at every
+    // limit check, in sub-MIPs, RINS/RENS and strong branching too, and in
+    // its LP relaxations' simplex.  Owned here, and outlives the run and the
+    // bridge below.  Written by the bridge, on whichever thread requests the
+    // race's stop (a release store; at construction, on this thread, if the
+    // stop came first), and by HiGHS itself as the run ends; read by HiGHS on
+    // this thread (acquire).  The stop carries no data, so the ordering only
+    // makes the store visible at the next poll.  The bridge's destructor waits
+    // for a store in flight on another thread.
+    std::atomic<HighsModelStatus> terminator{HighsModelStatus::kNotset};
+    highs.setMipTerminator(&terminator);
+    const std::stop_callback stop_bridge(std::move(stop), [&terminator] {
+        terminator.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+    });
 
     // HiGHS's clock starts inside `run`, so the limit is what is left of the
     // deadline now, after the setup and the model copy above.

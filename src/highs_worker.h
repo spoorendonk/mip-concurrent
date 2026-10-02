@@ -87,10 +87,11 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
-// `stop` is polled at HiGHS's MIP interrupt points only; the deadline becomes
-// HiGHS's own time limit, set just before the run, so it also covers the
-// phases the interrupt does not reach, presolve among them.  `deadline` of
-// `time_point::max()` is no limit.
+// `stop` reaches HiGHS as its MIP terminator, polled at every MIP limit
+// check, sub-MIPs and strong branching included, and in the LP relaxations'
+// simplex; the deadline becomes HiGHS's own time limit, set just before the
+// run, so it also covers the phases the terminator does not reach, presolve
+// among them.  `deadline` of `time_point::max()` is no limit.
 //
 // The calling thread must not have run HiGHS with a `threads` value other
 // than 1: HiGHS's scheduler is thread-local and keeps the size of the first
