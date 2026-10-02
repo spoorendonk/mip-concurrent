@@ -15,6 +15,8 @@ class Xoshiro256PlusPlus;
 
 namespace mip_concurrent {
 
+class IncumbentTrace;
+
 // What one publish did.
 enum class PublishResult {
     kInvalid,      // failed the publisher-side check; the pool is untouched
@@ -71,14 +73,18 @@ inline bool lower_to(std::atomic<double>& target, double value) {
 //
 // Both atomics are lock-free (asserted below), so the fast lane and the
 // version check never block on a publisher holding the pool lock.
+//
+// With a trace, the publisher whose publish lowered the fast lane records it
+// there (see `IncumbentTrace` for its synchronisation), so the trace holds
+// every improvement of the pool's best, each a checked solution.
 class ExchangePool {
 public:
     // `model` must outlive the pool; it is read concurrently by every
     // publisher and never written.  `capacity` is the number of entries
     // kept (mip-heuristics' own heuristics use its `kPoolCapacity`, 10).
     // Throws `std::invalid_argument` on an inconsistent model or a capacity
-    // below 1.
-    ExchangePool(const OriginalModel& model, int capacity);
+    // below 1.  `trace`, when given, must outlive the pool.
+    ExchangePool(const OriginalModel& model, int capacity, IncumbentTrace* trace = nullptr);
     ~ExchangePool();
 
     ExchangePool(const ExchangePool&) = delete;
@@ -161,6 +167,7 @@ private:
     const OriginalModel& model_;
     const double sense_;
     const std::unique_ptr<SolutionPool> pool_;
+    IncumbentTrace* const trace_;
     std::atomic<double> best_key_;
     std::atomic<std::uint64_t> version_{0};
 

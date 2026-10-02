@@ -7,11 +7,13 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_worker.h"
+#include "incumbent_trace.h"
 #include "race.h"
 #include "small_models.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -309,4 +311,68 @@ TEST_CASE("race_highs refuses a heuristic worker without the solution pool", "[h
     configs[1].kind = mip_concurrent::WorkerKind::kLocalMip;
     CHECK_THROWS_AS(mip_concurrent::race_highs(model, configs, kUnlimited, {}, /*exchange=*/false),
                     std::invalid_argument);
+}
+
+namespace {
+
+// The trace's mechanism, whatever the race found: strictly improving in the
+// model's sense, times non-decreasing, ending at the reported objective, and
+// empty exactly when there is no solution.
+void check_trace(const RaceResult& race, ObjSense sense) {
+    const double s = sense == ObjSense::kMinimize ? 1.0 : -1.0;
+    if (race.solution.empty()) {
+        CHECK(race.trace.empty());
+        return;
+    }
+    REQUIRE(!race.trace.empty());
+    for (std::size_t i = 1; i < race.trace.size(); ++i) {
+        INFO("entry " << i);
+        CHECK(s * race.trace[i].objective < s * race.trace[i - 1].objective);
+        CHECK(race.trace[i].time_s >= race.trace[i - 1].time_s);
+    }
+    CHECK(race.trace.front().time_s >= 0.0);
+    CHECK(race.trace.back().time_s <= race.run_time_s);
+    CHECK(race.trace.back().objective == race.objective);
+    for (const mip_concurrent::Incumbent& entry : race.trace) {
+        CHECK(entry.worker < race.workers.size());
+    }
+}
+
+}  // namespace
+
+TEST_CASE("the race's incumbent trace, with and without exchange", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    const bool exchange = GENERATE(true, false);
+    INFO("exchange " << exchange);
+    const RaceResult race =
+        mip_concurrent::race_highs(model, seeded_configs(3), kUnlimited, {}, exchange);
+    REQUIRE(!race.solution.empty());
+    check_trace(race, model.sense_);
+}
+
+TEST_CASE("heuristic workers' improvements reach the trace", "[highs][race]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs = seeded_configs(3);
+    configs[1].kind = mip_concurrent::WorkerKind::kLocalMip;
+    configs[2].kind = mip_concurrent::WorkerKind::kFj;
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    CHECK(race.objective == Catch::Approx(kFlugplOptimum));
+    check_trace(race, model.sense_);
+}
+
+TEST_CASE("a maximising race's trace rises", "[highs][race]") {
+    const HighsLp model = two_integer_mip(ObjSense::kMaximize, -kInf, 1.5, 1.0);
+    const RaceResult race = mip_concurrent::race_highs(model, seeded_configs(2), kUnlimited, {});
+    CHECK(race.objective == Catch::Approx(1.0));
+    check_trace(race, model.sense_);
+}
+
+TEST_CASE("a race without a solution has an empty trace", "[highs][race]") {
+    const HighsLp model = two_integer_mip(ObjSense::kMinimize, 3.0, kInf, 1.0);
+    const bool exchange = GENERATE(true, false);
+    INFO("exchange " << exchange);
+    const RaceResult race =
+        mip_concurrent::race_highs(model, seeded_configs(2), kUnlimited, {}, exchange);
+    CHECK(race.status == RaceStatus::kInfeasible);
+    CHECK(race.trace.empty());
 }

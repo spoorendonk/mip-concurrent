@@ -4,6 +4,7 @@
 #include "cli.h"
 #include "highs_portfolio.h"
 #include "highs_worker.h"
+#include "incumbent_trace.h"
 #include "lp_data/HighsLp.h"
 #include "portfolio.h"
 #include "race.h"
@@ -51,7 +52,8 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
 }
 
 // One line per worker, with its exchange counts, then the race's result and
-// whether its workers shared solutions.
+// whether its workers shared solutions, then its incumbent trace (the format
+// is in `kUsage`).
 // A worker's seat is named from `configs`; a worker the race added beyond
 // them, as heuristic workers will be, prints without one.
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
@@ -79,12 +81,17 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("dual bound  {:.10g}", race.dual_bound);
     // A gap below 1e-9 is rounding, printed as none.
     std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
+    std::println("time        {:.3f}", race.run_time_s);
     // Off, every worker's exchange counts above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
     } else {
         std::println("winner      none");
+    }
+    for (const mip_concurrent::Incumbent& incumbent : race.trace) {
+        std::println("incumbent   {:.3f} {:.10g} {}", incumbent.time_s, incumbent.objective,
+                     incumbent.worker);
     }
 }
 

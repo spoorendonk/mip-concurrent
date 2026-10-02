@@ -154,6 +154,8 @@ add_library(mip_concurrent STATIC
     src/cli.h
     src/exchange_pool.cpp
     src/exchange_pool.h
+    src/incumbent_trace.cpp
+    src/incumbent_trace.h
     src/original_model.cpp
     src/original_model.h
     src/portfolio.cpp
@@ -235,6 +237,7 @@ add_executable(mip_concurrent_tests
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
     tests/test_highs_termination.cpp
+    tests/test_incumbent_trace.cpp
     tests/test_original_model.cpp
     tests/test_portfolio.cpp
     tests/test_race.cpp

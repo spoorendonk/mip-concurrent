@@ -1,0 +1,76 @@
+#pragma once
+
+// The race's incumbent trace: each improvement of the race's best objective,
+// when it happened and which worker made it.  What a primal integral is
+// computed from.  Engine-free, like the race.
+
+#include "original_model.h"
+
+#include <chrono>
+#include <cstddef>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace mip_concurrent {
+
+// One improvement of the race's best objective.
+struct Incumbent {
+    // Wall-clock seconds since the race started.
+    double time_s = 0.0;
+    // In the model's sense, offset included.
+    double objective = 0.0;
+    // The worker that found it.
+    std::size_t worker = 0;
+};
+
+// Shared state.  Owned by the race driver, which outlives every worker
+// thread.  Written by whichever thread improves the race's best objective:
+// with exchange, the publisher whose publish lowered the pool's best
+// (`ExchangePool`), so every entry is a solution the pool checked; without
+// it, each HiGHS worker on a new incumbent of its own.  Read by the driver
+// once every worker has joined (`finish`).
+//
+// `mutex_` guards `entries_`.  It is taken only on an improvement, which is
+// rare next to anything else a worker does, and held for one comparison, one
+// clock read and one push_back into reserved storage; no I/O.  Comparing and
+// reading the clock under the lock makes the trace strictly improving in
+// objective and non-decreasing in time whatever order concurrent
+// improvements arrive in: one that arrives after a better one is dropped.
+class IncumbentTrace {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    // `start` is the race's start, which every entry's time counts from.
+    IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start);
+
+    IncumbentTrace(const IncumbentTrace&) = delete;
+    IncumbentTrace& operator=(const IncumbentTrace&) = delete;
+
+    // Records `objective`, found by `worker`, if it strictly beats the last
+    // entry in the model's sense.  Thread-safe.
+    void record(std::size_t worker, double objective);
+
+    // The trace, once no thread records any more.  `objective` and `winner`
+    // are the race's reported result.  When the reported objective beats the
+    // last entry, it is appended at the current time: the race may report a
+    // worker's own final solution that no publish ranked, a pool refusal or a
+    // solution HiGHS never passed through its callback, and the trace's last
+    // entry is the reported objective in every other case.  Without a winner
+    // nothing is appended.
+    [[nodiscard]] std::vector<Incumbent> finish(double objective,
+                                                std::optional<std::size_t> winner);
+
+private:
+    // Minimisation form, so lower is better in either sense.
+    [[nodiscard]] double key(double objective) const { return sense_ * objective; }
+    // Appends under `mutex_`, which the caller holds.
+    void append_locked(std::size_t worker, double objective);
+
+    const double sense_;
+    const Clock::time_point start_;
+    std::mutex mutex_;
+    std::vector<Incumbent> entries_;
+};
+
+}  // namespace mip_concurrent

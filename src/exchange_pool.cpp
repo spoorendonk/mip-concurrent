@@ -1,5 +1,6 @@
 #include "exchange_pool.h"
 
+#include "incumbent_trace.h"
 #include "original_model.h"
 #include "rng.h"
 #include "solution_pool.h"
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -41,10 +43,11 @@ std::unique_ptr<SolutionPool> make_pool(const OriginalModel& model, int capacity
 
 }  // namespace
 
-ExchangePool::ExchangePool(const OriginalModel& model, int capacity)
+ExchangePool::ExchangePool(const OriginalModel& model, int capacity, IncumbentTrace* trace)
     : model_(model),
       sense_(static_cast<double>(model.sense)),
       pool_(make_pool(model, capacity)),
+      trace_(trace),
       best_key_(std::numeric_limits<double>::infinity()) {}
 
 ExchangePool::~ExchangePool() = default;
@@ -79,6 +82,9 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     // pool's own `improved_best` is not used: it applies a 1e-9 margin, and
     // the fast lane must equal the pool's best entry exactly.
     const bool lowered = lower_to(best_key_, k);
+    if (lowered && trace_ != nullptr) {
+        trace_->record(static_cast<std::size_t>(worker), objective);
+    }
     // After the insertion and the fast lane, so a consumer that sees this
     // version sees both.
     version_.fetch_add(1, std::memory_order_release);

@@ -42,6 +42,11 @@ inline constexpr std::string_view kUsage =
     "LocalMIP and FJ workers run until the race ends, which it does when its last\n"
     "HiGHS worker returns if nothing ends it before.\n"
     "\n"
+    "Output: a line per worker, then the race's status, objective, dual bound, gap,\n"
+    "time (s), exchange and winner, then one line per improvement of the race's\n"
+    "best objective, in order, the last one the objective reported:\n"
+    "  incumbent   <seconds since the race started> <objective> <worker>\n"
+    "\n"
     "Exit status: 0 when at least one HiGHS worker ended without an error, 1 when\n"
     "every HiGHS worker failed or the model or config could not be used, 2 for a\n"
     "usage error.\n";

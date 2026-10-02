@@ -4,6 +4,7 @@
 // reports to, and the result read off the workers and the pool once they
 // are done.  Engine-free, like the race itself.
 
+#include "incumbent_trace.h"
 #include "original_model.h"
 #include "race.h"
 
@@ -170,6 +171,16 @@ struct RaceResult {
     // Re-checked against the original model; empty without a solution.
     std::vector<double> solution;
     std::vector<WorkerResult> workers;
+    // Every improvement of the race's best objective, in order (see
+    // `IncumbentTrace`).  Its last entry is `objective`, with one exception:
+    // without exchange the entries are the HiGHS workers' incumbents as HiGHS
+    // reports them, unchecked, and one that then fails the re-check leaves
+    // the trace better than the solution reported.  Empty without a
+    // solution.  Filled by the race driver, not by `summarize`.
+    std::vector<Incumbent> trace;
+    // Wall-clock seconds from the race's start, which the trace's times and
+    // the time limit count from, to its result.
+    double run_time_s = 0.0;
 };
 
 // The race's result once every worker has returned and reported to

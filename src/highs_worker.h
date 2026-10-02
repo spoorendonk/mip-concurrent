@@ -22,6 +22,7 @@ class HighsLp;
 namespace mip_concurrent {
 
 class ExchangePool;
+class IncumbentTrace;
 class RaceBoard;
 
 // Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
@@ -103,11 +104,14 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // `at_race_tolerance` says whether its feasibility tolerance is the race's
 // loosest; below it, its dual bounds are not bounds at the race's tolerance
 // and are not reported (see `RaceBoard::report_dual`).
-// Both must outlive the call; without either it races alone.
+// With a `trace` and no `pool`, it records each new incumbent there as
+// `worker`; with a pool, the pool records improvements itself.
+// All three must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool = nullptr, int worker = 0,
-                              RaceBoard* board = nullptr, bool at_race_tolerance = true);
+                              RaceBoard* board = nullptr, bool at_race_tolerance = true,
+                              IncumbentTrace* trace = nullptr);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any HiGHS worker of `configs` runs
@@ -131,7 +135,9 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 
 // Races one worker per entry of `configs` on `model` (see `race`) and
 // returns what the race found (see `summarize`).  `model` must outlive the
-// call; every worker copies it on its own thread.  With `exchange`, the
+// call; every worker copies it on its own thread.  The race's clock starts
+// with the call: the time limit covers the setup before the workers start,
+// and the result's trace and run time count from the same point.  With `exchange`, the
 // workers share solutions through one pool the race owns, worker i
 // publishing as i; without it, which is the ablation, each races alone.
 // The race stops when a worker proves optimality, infeasibility or

@@ -5,6 +5,7 @@
 #include "highs_exchange.h"
 #include "highs_heuristic_worker.h"
 #include "highs_original_model.h"
+#include "incumbent_trace.h"
 #include "original_model.h"
 #include "race_board.h"
 
@@ -132,18 +133,24 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // MIP callback carries the current primal bound, which settles a pending
 // import.  With a board, every MIP callback also reports the worker's dual
 // bound and checks the race's gap; the interrupt's answer is read after
-// that, so a gap stop reaches this worker at the same callback.  The callback
-// holds `exchange` and `board` by reference: HiGHS invokes it only inside
-// `Highs::run`, and both outlive that call, `exchange` as a local of
-// `run_highs_worker` and `board` as the race's.
+// that, so a gap stop reaches this worker at the same callback.  Without an
+// exchange but with a `trace`, each new incumbent is recorded there as
+// `worker`.  The callback holds `exchange`, `board` and `trace` by reference:
+// HiGHS invokes it only inside `Highs::run`, and all outlive that call,
+// `exchange` as a local of `run_highs_worker`, the others as the race's.
 void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeSide>& exchange,
-                     RaceBoard* board, bool at_race_tolerance) {
-    highs.setCallback([stop = std::move(stop), &exchange, board, at_race_tolerance](
+                     RaceBoard* board, bool at_race_tolerance, IncumbentTrace* trace, int worker) {
+    if (exchange) {
+        trace = nullptr;  // the pool records improvements
+    }
+    highs.setCallback([stop = std::move(stop), &exchange, board, at_race_tolerance, trace, worker](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
         if (exchange) {
             exchange->on_callback(callback_type, *data_out, *data_in);
+        } else if (trace != nullptr && callback_type == kCallbackMipImprovingSolution) {
+            trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value);
         }
         if (board != nullptr) {
             board->report_dual(data_out->mip_dual_bound, at_race_tolerance);
@@ -154,8 +161,10 @@ void start_callbacks(Highs& highs, std::stop_token stop, std::optional<ExchangeS
         }
     });
     highs.startCallback(kCallbackMipInterrupt);
-    if (exchange) {
+    if (exchange || trace != nullptr) {
         highs.startCallback(kCallbackMipImprovingSolution);
+    }
+    if (exchange) {
         highs.startCallback(kCallbackMipUserSolution);
     }
 }
@@ -205,7 +214,7 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
-                              bool at_race_tolerance) {
+                              bool at_race_tolerance, IncumbentTrace* trace) {
     WorkerResult result;
     result.at_race_tolerance = at_race_tolerance;
     Highs highs;
@@ -229,7 +238,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     if (pool != nullptr) {
         exchange.emplace(*pool, worker, model.sense_);
     }
-    start_callbacks(highs, std::move(stop), exchange, board, at_race_tolerance);
+    start_callbacks(highs, std::move(stop), exchange, board, at_race_tolerance, trace, worker);
 
     // HiGHS's clock starts inside `run`, so the limit is what is left of the
     // deadline now, after the setup and the model copy above.
@@ -332,6 +341,15 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps) {
+    using Clock = std::chrono::steady_clock;
+    // The race's clock: the deadline every worker's own HiGHS limit counts
+    // down to, and the origin of the trace's times.
+    const Clock::time_point start = Clock::now();
+    const bool limited = time_limit_s < kNoTimeLimit;
+    const Clock::time_point deadline =
+        limited ? start + std::chrono::duration_cast<Clock::duration>(
+                              std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
+                : Clock::time_point::max();
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
     const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));
     const bool has_heuristics = mip_workers < configs.size();
@@ -343,7 +361,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // Heuristic workers return only on the race's stop, which the board
     // requests once its last MIP worker returns; with none, only the time
     // limit would end the race.
-    if (has_heuristics && mip_workers == 0 && !(time_limit_s < kNoTimeLimit)) {
+    if (has_heuristics && mip_workers == 0 && !limited) {
         throw std::invalid_argument(
             "a race of heuristic workers alone needs a time limit: nothing else ends it");
     }
@@ -357,12 +375,14 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
     }
     const OriginalModel original = std::move(*made);
-    // The pool and the board, owned here for the race's duration.  The board
-    // counts the MIP workers only: a heuristic worker proves nothing and
-    // returns only on the race's stop.
+    // The trace, the pool and the board, owned here for the race's duration,
+    // the trace declared first so it outlives the pool that writes to it.
+    // The board counts the MIP workers only: a heuristic worker proves
+    // nothing and returns only on the race's stop.
+    IncumbentTrace trace(original.sense, start);
     std::optional<ExchangePool> pool;
     if (exchange) {
-        pool.emplace(original, kExchangeCapacity);
+        pool.emplace(original, kExchangeCapacity, &trace);
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
     RaceBoard board(shared, original.sense, stop, gaps, mip_workers);
@@ -385,36 +405,34 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         }
     }
 
-    using Clock = std::chrono::steady_clock;
-    // The race's deadline, which every worker's own HiGHS limit counts down to.
-    const Clock::time_point deadline =
-        time_limit_s < kNoTimeLimit
-            ? Clock::now() + std::chrono::duration_cast<Clock::duration>(
-                                 std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
-            : Clock::time_point::max();
-    std::vector<WorkerResult> workers =
-        race(configs.size(), time_limit_s, std::move(stop),
-             [&](std::size_t worker, std::stop_token token) {
-                 const WorkerConfig& config = configs[worker];
-                 if (!is_mip(config)) {
-                     if (!heuristics) {
-                         return WorkerResult{.kind = config.kind,
-                                             .status = WorkerStatus::kError,
-                                             .detail = heuristics_refused};
-                     }
-                     return run_heuristic_worker(*heuristics, config, token, *shared,
-                                                 static_cast<int>(worker), check_gap);
-                 }
-                 const bool at_race_tolerance = tolerances[worker] == loosest;
-                 WorkerResult result =
-                     run_highs_worker(model, config, std::move(token), deadline, shared,
-                                      static_cast<int>(worker), &board, at_race_tolerance);
-                 board.worker_done(result.status, result.exchange.imported > 0, at_race_tolerance);
-                 return result;
-             });
-    const bool time_limit_reached =
-        deadline != Clock::time_point::max() && Clock::now() >= deadline;
-    return summarize(std::move(workers), shared, original, board, time_limit_reached);
+    // What the setup above left of the limit.
+    const double left_s =
+        limited ? std::max(std::chrono::duration<double>(deadline - Clock::now()).count(), 0.0)
+                : time_limit_s;
+    std::vector<WorkerResult> workers = race(
+        configs.size(), left_s, std::move(stop), [&](std::size_t worker, std::stop_token token) {
+            const WorkerConfig& config = configs[worker];
+            if (!is_mip(config)) {
+                if (!heuristics) {
+                    return WorkerResult{.kind = config.kind,
+                                        .status = WorkerStatus::kError,
+                                        .detail = heuristics_refused};
+                }
+                return run_heuristic_worker(*heuristics, config, token, *shared,
+                                            static_cast<int>(worker), check_gap);
+            }
+            const bool at_race_tolerance = tolerances[worker] == loosest;
+            WorkerResult result =
+                run_highs_worker(model, config, std::move(token), deadline, shared,
+                                 static_cast<int>(worker), &board, at_race_tolerance, &trace);
+            board.worker_done(result.status, result.exchange.imported > 0, at_race_tolerance);
+            return result;
+        });
+    const bool time_limit_reached = limited && Clock::now() >= deadline;
+    RaceResult result = summarize(std::move(workers), shared, original, board, time_limit_reached);
+    result.trace = trace.finish(result.objective, result.winner);
+    result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
+    return result;
 }
 
 }  // namespace mip_concurrent
