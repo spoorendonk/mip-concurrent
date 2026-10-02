@@ -810,7 +810,9 @@ def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
     if not rows:
         return
     print("\n### Exchange overhead\n")
-    print("Poll and import time of the HiGHS workers as a share of their run time.\n")
+    print(
+        "Cutoff and import time of the HiGHS workers as a share of their run time; polls of an unchanged pool are not timed.\n"
+    )
     print("| arm | seed | instances | median | max |\n|---|---|---|---|---|")
     for a, seed, n, mid, worst in rows:
         print(f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} |")
