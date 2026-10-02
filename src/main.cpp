@@ -77,8 +77,11 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("");
     std::println("status      {} ({})", mip_concurrent::to_string(race.status),
                  mip_concurrent::to_string(race.reason));
-    std::println("objective   {:.10g}", race.objective);
-    std::println("dual bound  {:.10g}", race.dual_bound);
+    // Bounds and the trace at full precision: the benchmark compares
+    // objectives across arms within 1e-6 absolute, which a rounded print
+    // would turn into wins and losses at large objectives.
+    std::println("objective   {:.17g}", race.objective);
+    std::println("dual bound  {:.17g}", race.dual_bound);
     // A gap below 1e-9 is rounding, printed as none.
     std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
     std::println("time        {:.3f}", race.run_time_s);
@@ -90,7 +93,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
         std::println("winner      none");
     }
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
-        std::println("incumbent   {:.3f} {:.10g} {}", incumbent.time_s, incumbent.objective,
+        std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
                      incumbent.worker);
     }
 }
