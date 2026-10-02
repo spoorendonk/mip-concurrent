@@ -301,12 +301,12 @@ TEST_CASE("the pool checks at the loosest tolerance any worker runs with", "[hig
 }
 
 // Imports into a worker that already has an incumbent: the MIP start at
-// flugpl's first incumbent, with the optimum in the pool.  HiGHS v1.15.1
-// screens a supplied solution by comparing its original-space objective with
-// its reduced upper bound (mip-concurrent #32), so whether the import lands
-// depends on the model's offset and sense.  The dropped cases below pin that
-// defect: when the Stage 2 patch lands they flip to imported == 1, and these
-// expectations change with it.
+// flugpl's first incumbent, with the optimum in the pool.  Unpatched HiGHS
+// v1.15.1 screens a supplied solution by comparing its original-space
+// objective with its reduced upper bound, and drops the import at a positive
+// offset when minimising and with positive objectives when maximising; this
+// repository's HiGHS patch screens it in the reduced space (mip-concurrent
+// #32), so it lands at every offset and sense.
 TEST_CASE("an import into a worker with an incumbent, by offset and sense", "[highs][exchange]") {
     const HighsLp flugpl = read(kInstancesDir + "/flugpl.mps");
     const FlugplPoints points = flugpl_points(flugpl);
@@ -315,13 +315,12 @@ TEST_CASE("an import into a worker with an incumbent, by offset and sense", "[hi
         const char* name;
         ObjSense sense;
         double offset;
-        bool dropped;  // by HiGHS's screen, #32
     };
     // Maximisations negate the costs, so the optimum stays the same point.
-    const Case c = GENERATE(Case{"min_offset0", ObjSense::kMinimize, 0.0, false},
-                            Case{"max_negative", ObjSense::kMaximize, 0.0, false},
-                            Case{"min_offset_positive", ObjSense::kMinimize, 1e7, true},
-                            Case{"max_positive", ObjSense::kMaximize, 1e7, true});
+    const Case c = GENERATE(Case{"min_offset0", ObjSense::kMinimize, 0.0},
+                            Case{"max_negative", ObjSense::kMaximize, 0.0},
+                            Case{"min_offset_positive", ObjSense::kMinimize, 1e7},
+                            Case{"max_positive", ObjSense::kMaximize, 1e7});
     INFO(c.name);
     HighsLp model = flugpl;
     model.sense_ = c.sense;
@@ -343,15 +342,8 @@ TEST_CASE("an import into a worker with an incumbent, by offset and sense", "[hi
     REQUIRE(importer.status == WorkerStatus::kOptimal);
     // The start was the worker's incumbent, and it published it.
     REQUIRE(importer.exchange.published >= 1);
-    if (c.dropped) {
-        // Pinned HiGHS defect (#32): the optimum is supplied and dropped, and
-        // the worker reaches the optimum by its own search.
-        REQUIRE(importer.exchange.imported == 0);
-        REQUIRE(importer.exchange.import_rejected >= 1);
-    } else {
-        REQUIRE(importer.exchange.imported == 1);
-        REQUIRE(importer.exchange.import_rejected == 0);
-    }
+    REQUIRE(importer.exchange.imported == 1);
+    REQUIRE(importer.exchange.import_rejected == 0);
     REQUIRE(importer.primal_bound == Catch::Approx(pool.best_objective()));
 }
 

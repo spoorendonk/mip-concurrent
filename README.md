@@ -64,9 +64,10 @@ Deviations from the paper:
 - The heuristic workers search the original model, not a minimally presolved one, so every solution is already in the pool's space.
 - A race without solution exchange refuses heuristic workers, since they only feed and read the pool. The "no exchange" ablation therefore also drops LocalMIP and FJ: `--no-exchange` is a usage error unless `--no-heuristics` (or `--local-mip 0 --fj 0`) comes with it, so the second change is never made silently.
 
-## Known limitations
+## HiGHS changes
 
-- **Imports into a worker that already has an incumbent** (HiGHS v1.15.1, [#32](https://github.com/spoorendonk/mip-concurrent/issues/32)). HiGHS screens a supplied solution by comparing its original-space objective p with its own upper bound in reduced minimisation form, without converting p first. Once a worker has an incumbent of value V, an improving import is therefore dropped when minimising if its improvement V − p is at most the offset f1 of the model after presolve (so never when that offset is zero or negative), and when maximising if p + V is at least −f1, which without presolve is the model's own offset. Imports before a worker's first incumbent are unaffected. Each worker's `import_rejected` count shows the drops. Fixing it needs a HiGHS patch, which Stage 2 brings.
+This repository's HiGHS patch changes the engine beyond mip-heuristics' heuristics:
+- **Imports into a worker that already has an incumbent** ([#32](https://github.com/spoorendonk/mip-concurrent/issues/32)). HiGHS v1.15.1 screens a supplied solution by comparing its original-space objective with its own upper bound in reduced minimisation form, without converting it first, so once a worker had an incumbent an improving import could be dropped silently, depending on the model's offset and sense. The patch converts the objective first, as HiGHS's MIP-start path does, so an import that beats the worker's incumbent lands.
 
 ## Benchmarks
 

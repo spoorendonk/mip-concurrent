@@ -42,19 +42,13 @@ inline constexpr double kImportMargin = 1e-9;
 // refused what, and each offer counts.  The counts are statistics; nothing
 // depends on them.
 //
-// Known Stage 1 limitation (HiGHS v1.15.1, mip-concurrent #32).  HiGHS
-// screens a supplied solution with p < z, where p is its objective in the
-// original space (sense and offset included) and z is HiGHS's upper bound in
-// reduced minimisation form: z = s*V - f1 for an incumbent of original value
-// V, with s the sense (+1 min, -1 max) and f1 the offset of the model after
-// presolve, in minimisation form.  The right screen is s*p - f1 < z.  So once
-// the worker has an incumbent, an improving import is dropped:
-// - minimising, whenever its improvement V - p is at most f1 (never when
-//   f1 <= 0);
-// - maximising, whenever p + V >= -f1; without presolve -f1 is the model's
-//   own offset, so at offset 0 any two non-negative objective values.
-// Before the first incumbent z is +inf and every import passes.  The fix is
-// a HiGHS patch, which Stage 2 brings.
+// HiGHS screens a supplied solution against its upper bound z, which is in
+// reduced minimisation form.  Unpatched v1.15.1 compares the solution's
+// original-space objective p there, so once a worker has an incumbent an
+// improving import can be dropped; this repository's HiGHS patch screens
+// s*p - f1 instead (s the sense, f1 the reduced model's offset), as HiGHS's
+// MIP-start path does (mip-concurrent #32).  An import that beats the
+// incumbent therefore lands at any offset and sense.
 class ExchangeSide {
 public:
     ExchangeSide(ExchangePool& pool, int worker, ObjSense sense);
