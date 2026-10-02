@@ -1,0 +1,33 @@
+# The smoke benchmark: 10 MIPFEAS instances at 60 s, seed 0, run for every
+# stage's arms into one results tree (bench/README.md).  A preliminary signal
+# of progress, not a significance test.
+#
+# Selection rule, read off the per-instance table of mip-heuristics' 600 s
+# MIPFEAS headline run (bench/headline/tables.txt in mip-heuristics: vanilla
+# and patched HiGHS 1.15.1 at its default 16 threads, branch-and-bound at one
+# worker), keeping instances where:
+# - vanilla's first incumbent came within 1 s, so single-thread HiGHS is
+#   feasible well inside 60 s (T1st 0 to 0.9 s);
+# - the primal gap at 60 s is above 0 in at least one arm (0.008 to 0.97), so
+#   60 s does not see the instance solved and an arm that finds better
+#   solutions sooner scores better.  At 600 s only ns1830653 is proven
+#   optimal (both arms); cvs16r128-89 and graphdraw-domain reach the
+#   reference unproven, and the other seven are still open;
+# - the .mps.gz is at most 1.1 MB, so reading the model is a negligible part
+#   of the 60 s;
+# - one instance per family, across MIPLIB's tags (lot sizing, timetabling,
+#   network design, scheduling, set partitioning and packing, general
+#   integers), and a mix of instances where the heuristics led at 60 s and
+#   where they did not.
+#
+# instance              T1st van  gap@60 all / van   gap@600 all / van
+CMS750_4              # 0.2       0.094 / 0.557      0.008 / 0.034
+comp21-2idx           # 0.6       0.500 / 0.747      0.378 / 0.570
+cvs16r128-89          # 0.1       0.062 / 0.969      0     / 0
+nexp-150-20-8-5       # 0.2       0.296 / 0.706      0.009 / 0.004
+neos-4300652-rahue    # 0.9       0.388 / 0.666      0.270 / 0.457
+rococoB10-011000      # 0.1       0.078 / 0.150      0.030 / 0.031
+b1c1s1                # 0.3       0.126 / 0.126      0.017 / 0.028
+supportcase40         # 0.5       0.039 / 0.072      0.007 / 0.008
+graphdraw-domain      # 0.0       0.008 / 0.050      0     / 0
+ns1830653             # 0.2       0.258 / 0.201      0     / 0
