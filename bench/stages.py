@@ -10,7 +10,7 @@ dependency (never copied into this repository):
 
 Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, single
 thread, run by the harness's own `run_benchmark.py`.  The race arms
-(`stage1`, `stage1-noexchange`, `stage1-noheur`) run `mip-concurrent`, whose
+(`stage1`, `stage1-noexchange`, `stage1-noheur`, `stage2`) run `mip-concurrent`, whose
 incumbent trace this driver turns into the harness's own `SolveResult`, so
 every arm is scored by the same harness functions.
 
@@ -53,6 +53,7 @@ import tarfile
 import threading
 import time
 from datetime import datetime, timezone
+from statistics import median
 from types import ModuleType
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +69,7 @@ RACE_ARMS = {
     "stage1": (),
     "stage1-noexchange": ("--no-exchange", "--no-heuristics"),
     "stage1-noheur": ("--no-heuristics",),
+    "stage2": (),
 }
 ARMS = ("vanilla", "all", *RACE_ARMS)
 HEURISTIC_THREADS = 2
@@ -93,6 +95,8 @@ PIN_RE = re.compile(
 )
 # The race's output lines this driver reads (src/cli.h documents them).
 RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
+# A HiGHS worker's exchange cost: `overhead <worker> <poll s> <import s> <run s>`.
+OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
 # status rules (time limit, optimal) read a race as they read HiGHS.
 RACE_STATUS = {
@@ -737,6 +741,16 @@ def parse_race_log(ph: ModuleType, path: str):
     return r
 
 
+def exchange_overhead(path: str) -> float | None:
+    """A race's exchange overhead: its workers' poll and import time as a
+    share of their run time, or None for a log without overhead lines (a
+    build from before Stage 2, a killed race)."""
+    with open(path) as f:
+        rows = [tuple(map(float, m)) for m in OVERHEAD_RE.findall(f.read())]
+    run = sum(r[2] for r in rows)
+    return sum(r[0] + r[1] for r in rows) / run if run > 0 else None
+
+
 def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
     """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays them out."""
     out: dict[int, dict] = {}
@@ -752,6 +766,30 @@ def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
             if f.endswith(".log")
         }
     return out
+
+
+def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
+    """Exchange overhead per race arm that reports it, seed by seed: the
+    median and the largest share of solve time over the instances."""
+    rows = []
+    for a in (a for a in arms if a in RACE_ARMS):
+        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            logs = os.path.join(output, a, seed_dir)
+            shares = [
+                s
+                for i in instances
+                if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
+                and (s := exchange_overhead(log)) is not None
+            ]
+            if seed_dir.startswith("seed") and shares:
+                rows.append((a, seed_dir, len(shares), median(shares), max(shares)))
+    if not rows:
+        return
+    print("\n### Exchange overhead\n")
+    print("Poll and import time of the HiGHS workers as a share of their run time.\n")
+    print("| arm | seed | instances | median | max |\n|---|---|---|---|---|")
+    for a, seed, n, mid, worst in rows:
+        print(f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} |")
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -871,6 +909,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             else:
                 origin = rec["binary"]
             print(f"| {a} | {rec['sha256'][:12]} | {origin} |")
+    print_overhead(output, arms, instances)
     print("\n### Primal integral per instance\n")
     print(f"| instance | {' | '.join(arms)} |")
     print(f"|---|{'---|' * len(arms)}")

@@ -41,7 +41,7 @@ RACE = os.path.join(BUILD, "mip-concurrent")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
 HARNESS_ARMS = ("all", "vanilla")
-RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur")
+RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur", "stage2")
 
 
 def stages(*args: str) -> subprocess.CompletedProcess[str]:
@@ -390,7 +390,7 @@ class Resume(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
-        for arm, threads in zip(RACE_ARMS, (5, 3, 3)):
+        for arm, threads in zip(RACE_ARMS, (5, 3, 3, 5), strict=True):
             record = arms[arm]
             self.assertEqual(record["workers"], 3)
             self.assertEqual(record["threads"], threads)
@@ -859,6 +859,31 @@ class RaceScoring(unittest.TestCase):
         # One per-instance row per instance, a column per arm.
         per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
         self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
+
+    def test_exchange_overhead(self) -> None:
+        # Two workers per race: shares 0.01, 0.02 and 0.04 on three instances,
+        # none on the others (no overhead lines, or a killed race).
+        for inst, rows in (
+            ("30n20b8", [(0.1, 0.4, 50), (0.0, 0.5, 50)]),
+            ("air05", [(1, 1, 100), (1, 1, 100)]),
+            ("cbs-cta", [(2, 2, 100), (2, 2, 100)]),
+        ):
+            with open(
+                os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
+            ) as f:
+                f.writelines(
+                    f"overhead    {w} {p:.17g} {i:.17g} {r:.17g}\n"
+                    for w, (p, i, r) in enumerate(rows)
+                )
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        table = proc.stdout.split("### Exchange overhead", 1)[1].split("###", 1)[0]
+        self.assertRegex(table, r"(?m)^\| stage1 \| 0 \| 3 \| 2\.0000% \| 4\.0000% \|$")
+
+    def test_no_overhead_lines_no_overhead_table(self) -> None:
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("### Exchange overhead", proc.stdout)
 
     def test_another_reference_arm(self) -> None:
         proc = self.report("--reference", "stage1")
