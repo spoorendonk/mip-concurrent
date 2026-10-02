@@ -21,6 +21,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -169,6 +170,21 @@ class StagesCase(unittest.TestCase):
                 stderr=subprocess.STDOUT,
             )
 
+    def fake_build(self, race: bool = False) -> str:
+        """A build with the pinned source and the patched binary; with `race`,
+        also a race binary that works but differs from the real build's."""
+        build = os.path.join(self.dir, "b")
+        os.makedirs(os.path.join(build, "_deps"))
+        os.makedirs(os.path.join(build, "bin"))
+        os.symlink(MH_SRC, os.path.join(build, "_deps", "mip_heuristics-src"))
+        os.symlink(PATCHED, os.path.join(build, "bin", "highs"))
+        if race:
+            other = os.path.join(build, "mip-concurrent")
+            shutil.copy2(RACE, other)
+            with open(other, "ab") as f:
+                f.write(b"\0")
+        return build
+
     def assertFails(self, proc: subprocess.CompletedProcess[str], message: str) -> None:
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn(message, proc.stderr)
@@ -216,6 +232,8 @@ class DryRun(StagesCase):
         binary = staged[0].split(" -> ")[1].split(" ")[0]
         self.assertRegex(binary, rf"^{out}/_harness/mip-concurrent-[0-9a-f]{{12}}$")
         self.assertIn("races  one at a time, 5 workers", lines)
+        # With races in the run, the HiGHS arms run alone too by default.
+        self.assertIn("jobs   1 (one harness process per pending instance)", lines)
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         expected = [
             (name, arm_flags)
@@ -303,15 +321,6 @@ class Failures(StagesCase):
     def test_instance_missing_from_miplib_dir(self) -> None:
         proc = self.dry_run(instances=self.instance_list("flugpl", "nosuch"))
         self.assertFails(proc, "1 of 2 instances not found")
-
-    def fake_build(self) -> str:
-        """A build with the pinned source and the patched binary, no race binary."""
-        build = os.path.join(self.dir, "b")
-        os.makedirs(os.path.join(build, "_deps"))
-        os.makedirs(os.path.join(build, "bin"))
-        os.symlink(MH_SRC, os.path.join(build, "_deps", "mip_heuristics-src"))
-        os.symlink(PATCHED, os.path.join(build, "bin", "highs"))
-        return build
 
     def test_missing_race_binary(self) -> None:
         self.arms = ("stage1",)
@@ -407,6 +416,18 @@ class Resume(StagesCase):
             f.write(b"\0")
         proc = self.stages_run("--wall-time-budget", "0")
         self.assertFails(proc, "stage1 sha256: tree has")
+
+    def test_refuses_a_stage_arm_from_another_build(self) -> None:
+        # stage1's ablations are compared with stage1: all from one build.
+        self.arms = ("stage1",)
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.arms = ("stage1-noheur",)
+        proc = self.stages_run(
+            "--wall-time-budget", "0", build_dir=self.fake_build(race=True)
+        )
+        self.assertFails(proc, "a stage's arms share one binary")
+        self.assertIn("new --output", proc.stderr)
 
     def test_manifest_records_every_invocation(self) -> None:
         proc = self.stages_run(
@@ -749,7 +770,7 @@ def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     if status == KILLED:
         rows += ["", "--- runner ---", "TIMEOUT: process killed after 270.0s"]
         return "\n".join(rows) + "\n"
-    objective = f"{timeline[-1][1]:.10g}" if timeline else "inf"
+    objective = f"{timeline[-1][1]:.17g}" if timeline else "inf"
     rows += [
         "worker  seat     status   primal bound  dual bound  time (s)",
         "     0  default  stopped  1  0  1.00",
@@ -763,7 +784,7 @@ def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
         "winner      worker 0 (default)",
     ]
     rows += [
-        f"incumbent   {t:.3f} {z:.10g} {i % 2}" for i, (t, z) in enumerate(timeline)
+        f"incumbent   {t:.3f} {z:.17g} {i % 2}" for i, (t, z) in enumerate(timeline)
     ]
     return "\n".join(rows) + "\n"
 
@@ -824,6 +845,8 @@ class RaceScoring(unittest.TestCase):
             self.assertEqual(float(row["solve_time"]), t, inst)
         self.assertEqual(got["stage1", "air05"]["status"], "Time limit reached")
         self.assertEqual(got["stage1", "neos-911970"]["killed"], "True")
+        # The harness's word for a killed run, as for a killed HiGHS log.
+        self.assertEqual(got["stage1", "neos-911970"]["status"], "Killed (timeout)")
 
         rows = arm_rows(proc.stdout)
         self.assertEqual(list(rows), ["all", "stage1"])
@@ -898,6 +921,21 @@ class RaceEndToEnd(StagesCase):
         self.assertEqual(len(runs), 6)
         flugpl = [r for r in runs if r["instance"] == "flugpl"]
         self.assertEqual({float(r["primal_bound"]) for r in flugpl}, {1201500.0})
+        # Each arm's binary, short hash and the commit it was built at.
+        with open(os.path.join(out, "_harness", "manifest.json")) as f:
+            record = json.load(f)["arms"]["stage1"]
+        binaries = proc.stdout.split("### Binaries", 1)[1]
+        self.assertIn(
+            f"| stage1 | {record['sha256'][:12]} | "
+            f"mip-concurrent {record['mip_concurrent']['commit'][:12]}",
+            binaries,
+        )
+
+        # An arm the tree does not have is refused, not a traceback.
+        proc = stages("report", "--output", out, "--arms", "stage1", "all")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("no runs of all in", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
 
 
 @unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.15.1 at {VANILLA}")

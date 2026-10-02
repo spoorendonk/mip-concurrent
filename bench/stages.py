@@ -27,7 +27,8 @@ and a resume refuses an arm whose binary changed.
 
 The harness's arms run one harness process per instance, `--jobs` at a time
 (each a single thread).  The race arms then run one race at a time, since a
-race uses `--workers` + 2 threads.  See bench/README.md.
+race uses `--workers` + 2 threads; with race arms in the run `--jobs`
+defaults to 1, so every arm runs alone on the machine.  See bench/README.md.
 """
 
 from __future__ import annotations
@@ -205,6 +206,10 @@ def checkout_state() -> dict[str, object]:
     return {"commit": git("-C", REPO, "rev-parse", "HEAD"), "dirty": bool(dirty)}
 
 
+def quarter_of_threads() -> int:
+    return max(1, (os.cpu_count() or 4) // 4)
+
+
 def race_threads(arm: str, workers: int) -> int:
     return workers + (0 if "--no-heuristics" in RACE_ARMS[arm] else HEURISTIC_THREADS)
 
@@ -239,6 +244,33 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
             "refusing to resume into a tree measured differently:\n  "
             + "\n  ".join(mismatches)
         )
+
+
+def stage_prefix(arm: str) -> str:
+    """The stage a race arm belongs to: `stage1` for `stage1-noheur`."""
+    return arm.split("-", 1)[0]
+
+
+def check_stage_binary(known: dict, new: dict[str, str]) -> None:
+    """Refuse a new race arm built from another binary than its stage's arms.
+
+    A stage's arms are ablations of one build and are compared with each
+    other; staged from two builds, their difference would be the build's as
+    much as the flags'.
+    """
+    for arm, binary in new.items():
+        digest = sha256(binary)
+        for other, record in known.items():
+            if (
+                other in RACE_ARMS
+                and stage_prefix(other) == stage_prefix(arm)
+                and record["sha256"] != digest
+            ):
+                die(
+                    f"{arm} would run {binary} ({digest[:12]}), but {other} in this "
+                    f"tree ran {record['sha256'][:12]}; a stage's arms share one "
+                    "binary: start a new --output to measure this build"
+                )
 
 
 def stage_harness(harness: str, src: str, pin: str) -> None:
@@ -352,11 +384,14 @@ def preflight(
 def bench_lock(path: str | None):
     """Hold an exclusive flock for the whole run, so timed runs do not overlap.
 
-    Yields the locked descriptor, which every solver process inherits: a
-    flock belongs to the open file, so it stays held until the driver *and*
-    every process it started have exited.  A driver killed with SIGKILL
-    therefore cannot free the lock under running solves, and a rerun waits
-    for the orphans instead of starting a second process on their instances.
+    Yields the locked descriptor, which every `run_benchmark.py` process and
+    every race inherits (the harness's own HiGHS processes do not: it starts
+    them with `subprocess.run`, which closes inherited descriptors).  A flock
+    belongs to the open file, so it stays held until the driver *and* every
+    process holding it have exited.  A driver killed with SIGKILL therefore
+    cannot free the lock under a running harness process or race, and a
+    rerun waits for the orphans instead of starting a second process on
+    their instances.
     """
     if not path:
         yield None
@@ -396,8 +431,10 @@ def run_race(
     A completed race is a `.log`; a failed one a `.log.err`, retried on
     resume; one the runner had to kill, at the harness's own limit of
     1.5 x the time limit + 120 s, a `.log` with the harness's kill marker,
-    scored as killed.  The race prints its trace only at the end, so a
-    killed race has no incumbents.
+    scored as killed and reported as a failure, as the harness's
+    `run_single` reports a killed HiGHS run.  The race prints its trace only
+    at the end, so a killed race has no incumbents and scores as finding
+    nothing.  The race stops itself at the limit; the kill is for a hang.
     """
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = race_command(binary, model, args, arm, seed)
@@ -417,7 +454,7 @@ def run_race(
         if isinstance(partial, bytes):
             partial = partial.decode(errors="replace")
         rb.record_partial(log, header + partial, kill_after)
-        return True
+        return False
     output = header + proc.stdout
     if proc.stderr:
         output += "\n--- stderr ---\n" + proc.stderr
@@ -479,6 +516,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     }
     if manifest is not None:
         check_resume(manifest, binaries, args.workers, args.time_limit)
+        check_stage_binary(known, {a: binaries[a] for a in new if a in RACE_ARMS})
     instances = load_instances(
         args.instances or os.path.join(bench, "instances_mipfeas.txt")
     )
@@ -642,7 +680,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
                 break
             log = log_path(output, arm, seed, name)
             ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
-            report(f"{name} {arm} seed{seed}", ok, f"{log}.err")
+            report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
     except KeyboardInterrupt:
         # The running solves got the SIGINT too; launch nothing more.
         stop.set()
@@ -692,6 +730,10 @@ def parse_race_log(ph: ModuleType, path: str):
         else:
             t, z, _worker = value.split()
             r.incumbents.append(ph.Incumbent(float(t), float(z), "", 0))
+    # The harness's word for a killed run without a report, as its parser
+    # sets it, so the per-run table agrees across arm types.
+    if r.killed and not r.status:
+        r.status = "Killed (timeout)"
     return r
 
 
@@ -718,6 +760,11 @@ def cmd_report(args: argparse.Namespace) -> None:
     resolve_defaults(args, output)
     bench = harness_bench(output, args.build_dir)
     arms = args.arms or [a for a in ARMS if os.path.isdir(os.path.join(output, a))]
+    absent = [a for a in arms if not os.path.isdir(os.path.join(output, a))]
+    if absent:
+        die(f"no runs of {' '.join(absent)} in {output}")
+    if not arms:
+        die(f"no arm's runs in {output}")
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     selection = ["--instances", args.instances] if args.instances else []
     if harness_arms:
@@ -805,6 +852,25 @@ def cmd_report(args: argparse.Namespace) -> None:
         "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
         " worse final objective than the reference arm."
     )
+    # What each arm ran, from the manifest of a tree `run` made.
+    records = (read_manifest(output) or {}).get("arms", {})
+    if records:
+        print("\n### Binaries\n")
+        print("| arm | binary sha256 | built from |\n|---|---|---|")
+        for a in arms:
+            rec = records.get(a)
+            if rec is None:
+                continue
+            if "mip_concurrent" in rec:
+                state = rec["mip_concurrent"]
+                origin = f"mip-concurrent {state['commit'][:12]}" + (
+                    " (dirty)" if state["dirty"] else ""
+                )
+            elif "mip_heuristics" in rec:
+                origin = f"mip-heuristics {rec['mip_heuristics'][:12]}"
+            else:
+                origin = rec["binary"]
+            print(f"| {a} | {rec['sha256'][:12]} | {origin} |")
     print("\n### Primal integral per instance\n")
     print(f"| instance | {' | '.join(arms)} |")
     print(f"|---|{'---|' * len(arms)}")
@@ -885,8 +951,9 @@ def main() -> None:
     run.add_argument(
         "--jobs",
         type=int,
-        default=max(1, (os.cpu_count() or 4) // 4),
-        help="harness instances in parallel, one thread each (default: a quarter of the hardware threads, %(default)s)",
+        help="harness instances in parallel, one thread each (default: 1 with race "
+        "arms, which run alone, so every arm runs under the same load; else a "
+        f"quarter of the hardware threads, {quarter_of_threads()})",
     )
     run.add_argument(
         "--wall-time-budget",
@@ -934,6 +1001,11 @@ def main() -> None:
     args.output = args.output or suite["output"]
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
+        if args.jobs is None:
+            # The races run alone, so the HiGHS arms beside them must too:
+            # the primal integral is wall-clock and load slows every run.
+            racing = any(a in RACE_ARMS for a in args.arms)
+            args.jobs = 1 if racing else quarter_of_threads()
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:
