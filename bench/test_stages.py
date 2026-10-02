@@ -228,12 +228,12 @@ class DryRun(StagesCase):
         # One copy of the race binary, named by its hash, for every race arm.
         staged = [ln for ln in lines if ln.startswith(f"stage  {RACE} -> ")]
         self.assertEqual(len(staged), 1, lines)
-        self.assertTrue(staged[0].endswith(" (stage1 stage1-noexchange stage1-noheur)"))
+        self.assertTrue(staged[0].endswith(f" ({' '.join(RACE_ARMS)})"))
         binary = staged[0].split(" -> ")[1].split(" ")[0]
         self.assertRegex(binary, rf"^{out}/_harness/mip-concurrent-[0-9a-f]{{12}}$")
-        self.assertIn("races  one at a time, 5 workers", lines)
-        # With races in the run, the HiGHS arms run alone too by default.
-        self.assertIn("jobs   1 (one harness process per pending instance)", lines)
+        self.assertIn("races  4 at a time, 5 workers", lines)
+        # Every arm at the same number of concurrent runs by default.
+        self.assertIn("jobs   4 (one harness process per pending instance)", lines)
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         expected = [
             (name, arm_flags)
@@ -242,6 +242,7 @@ class DryRun(StagesCase):
                 [],
                 ["--no-exchange", "--no-heuristics"],
                 ["--no-heuristics"],
+                [],
             )
         ]
         self.assertEqual(len(cmds), len(expected))
@@ -943,7 +944,7 @@ class RaceEndToEnd(StagesCase):
             self.assertEqual(rows[arm][1:4], ["2", "0", "2"], arm)
         with open(os.path.join(out, "runs.csv")) as f:
             runs = list(csv.DictReader(f))
-        self.assertEqual(len(runs), 6)
+        self.assertEqual(len(runs), 2 * len(RACE_ARMS))
         flugpl = [r for r in runs if r["instance"] == "flugpl"]
         self.assertEqual({float(r["primal_bound"]) for r in flugpl}, {1201500.0})
         # Each arm's binary, short hash and the commit it was built at.

@@ -26,9 +26,9 @@ mid-run; the staged copies also pin which binary each arm was measured with,
 and a resume refuses an arm whose binary changed.
 
 The harness's arms run one harness process per instance, `--jobs` at a time
-(each a single thread).  The race arms then run one race at a time, since a
-race uses `--workers` + 2 threads; with race arms in the run `--jobs`
-defaults to 1, so every arm runs alone on the machine.  See bench/README.md.
+(each a single thread); the race arms then run `--jobs` races at a time.
+`--jobs` defaults to 4 for every arm, so every arm is measured at the same
+number of concurrent runs.  See bench/README.md.
 """
 
 from __future__ import annotations
@@ -74,6 +74,7 @@ RACE_ARMS = {
 ARMS = ("vanilla", "all", *RACE_ARMS)
 HEURISTIC_THREADS = 2
 DEFAULT_WORKERS = 8
+DEFAULT_JOBS = 4
 SUITES = {
     "smoke": {
         "instances": os.path.join(REPO, "bench", "smoke", "instances.txt"),
@@ -208,10 +209,6 @@ def write_manifest(output: str, manifest: dict) -> None:
 def checkout_state() -> dict[str, object]:
     dirty = git("-C", REPO, "status", "--porcelain", "--untracked-files=no")
     return {"commit": git("-C", REPO, "rev-parse", "HEAD"), "dirty": bool(dirty)}
-
-
-def quarter_of_threads() -> int:
-    return max(1, (os.cpu_count() or 4) // 4)
 
 
 def race_threads(arm: str, workers: int) -> int:
@@ -585,7 +582,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         print(f"arms   {' '.join(arms)}")
         print(f"jobs   {args.jobs} (one harness process per pending instance)")
         if race_arms:
-            print(f"races  one at a time, {args.workers} workers")
+            print(f"races  {args.jobs} at a time, {args.workers} workers")
         print(f"pending {len(todo)}/{len(instances)}")
         for name in harness_todo if harness_arms else []:
             print("$ " + shlex.join(harness_command(name)))
@@ -678,13 +675,17 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         if harness_arms:
             with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
                 list(pool.map(one, harness_todo))
-        # One race at a time: each takes --workers + 2 threads.
-        for name, arm, seed in race_todo:
+
+        def race(todo: tuple[str, str, int]) -> None:
+            name, arm, seed = todo
             if not launchable():
-                break
+                return
             log = log_path(output, arm, seed, name)
             ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
             report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
+
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            list(pool.map(race, race_todo))
     except KeyboardInterrupt:
         # The running solves got the SIGINT too; launch nothing more.
         stop.set()
@@ -990,9 +991,9 @@ def main() -> None:
     run.add_argument(
         "--jobs",
         type=int,
-        help="harness instances in parallel, one thread each (default: 1 with race "
-        "arms, which run alone, so every arm runs under the same load; else a "
-        f"quarter of the hardware threads, {quarter_of_threads()})",
+        default=DEFAULT_JOBS,
+        help="harness instances, one thread each, then races, in parallel "
+        "(default: %(default)s)",
     )
     run.add_argument(
         "--wall-time-budget",
@@ -1040,11 +1041,6 @@ def main() -> None:
     args.output = args.output or suite["output"]
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
-        if args.jobs is None:
-            # The races run alone, so the HiGHS arms beside them must too:
-            # the primal integral is wall-clock and load slows every run.
-            racing = any(a in RACE_ARMS for a in args.arms)
-            args.jobs = 1 if racing else quarter_of_threads()
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:
