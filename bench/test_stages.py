@@ -961,7 +961,14 @@ class RaceEndToEnd(StagesCase):
             runs = list(csv.DictReader(f))
         self.assertEqual(len(runs), 2 * len(RACE_ARMS))
         flugpl = [r for r in runs if r["instance"] == "flugpl"]
-        self.assertEqual({float(r["primal_bound"]) for r in flugpl}, {1201500.0})
+        # The optimum, up to rounding: the race reports the objective of the
+        # winning worker's solution, recomputed in its own arithmetic, so it
+        # can sit an ulp or so from 1201500 depending on which worker won.
+        for r in flugpl:
+            self.assertAlmostEqual(
+                float(r["primal_bound"]), 1201500.0, delta=1e-9 * 1201500.0
+            )
+        self.assertEqual(len(flugpl), len(RACE_ARMS))
         # Each arm's binary, short hash and the commit it was built at.
         with open(os.path.join(out, "_harness", "manifest.json")) as f:
             record = json.load(f)["arms"]["stage1"]
