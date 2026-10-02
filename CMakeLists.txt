@@ -85,7 +85,7 @@ endif()
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
-    GIT_TAG c0ba33dcfc1c48525b3f7cfa3d349bbdd7143115
+    GIT_TAG 13439ef18666e191f64cfc316ea7bdcf66884835
 )
 # A normal variable, which its option() honours (CMP0077) without touching
 # the cache.
