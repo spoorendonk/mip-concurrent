@@ -8,8 +8,8 @@ dependency (never copied into this repository):
     bench/stages.py run --dry-run   print the commands, run nothing
     bench/stages.py report   score every arm in a tree side by side
 
-Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, single
-thread, run by the harness's own `run_benchmark.py`.  The race arms
+Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, at the
+default race's thread count (`--workers` + 2), run by the harness's own `run_benchmark.py`.  The race arms
 (`stage1`, `stage1-noexchange`, `stage1-noheur`, `stage2`) run `mip-concurrent`, whose
 incumbent trace this driver turns into the harness's own `SolveResult`, so
 every arm is scored by the same harness functions.
@@ -25,10 +25,12 @@ campaign that ran binaries and scripts out of `build/` would lose them
 mid-run; the staged copies also pin which binary each arm was measured with,
 and a resume refuses an arm whose binary changed.
 
-The harness's arms run one harness process per instance, `--jobs` at a time
-(each a single thread); the race arms then run `--jobs` races at a time.
-`--jobs` defaults to 4 for every arm, so every arm is measured at the same
-number of concurrent runs.  See bench/README.md.
+Every arm gets the same threads per solve: a race is `--workers` HiGHS
+seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
+`threads` set to that sum, so a single HiGHS and the race are compared at
+equal threads.  The harness's arms run one harness process per instance,
+then the race arms; `--jobs` solves at a time, 1 by default, so each solve
+has the machine to itself.  See bench/README.md.
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ RACE_ARMS = {
 ARMS = ("vanilla", "all", *RACE_ARMS)
 HEURISTIC_THREADS = 2
 DEFAULT_WORKERS = 8
-DEFAULT_JOBS = 4
+DEFAULT_JOBS = 1
 SUITES = {
     "smoke": {
         "instances": os.path.join(REPO, "bench", "smoke", "instances.txt"),
@@ -215,12 +217,19 @@ def race_threads(arm: str, workers: int) -> int:
     return workers + (0 if "--no-heuristics" in RACE_ARMS[arm] else HEURISTIC_THREADS)
 
 
+def highs_threads(workers: int) -> int:
+    """A HiGHS arm's `threads`: the default race's, so they compare at equal threads."""
+    return workers + HEURISTIC_THREADS
+
+
 def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) -> None:
     """Refuse a resume that would mix measurements in one tree.
 
     What decides a run's numbers must match, per arm already in the tree: its
     binary byte for byte (the staged copy, or the vanilla binary), and for a
-    race arm its flags and worker count; and the time limit, tree-wide.  What
+    race arm its flags and worker count; and tree-wide the time limit and the
+    HiGHS arms' threads, which --workers sets, so no race joins a tree whose
+    HiGHS arms ran at another thread count.  What
     only selects or schedules work is recorded per invocation and may change:
     the arms (adding a stage's arms is how the tree grows), seeds, the
     instance list, the MIPLIB directory, --jobs and the checkout state.
@@ -240,6 +249,9 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
         if arm in RACE_ARMS:
             compare(f"{arm} args", known["args"], list(RACE_ARMS[arm]))
             compare(f"{arm} workers", known["workers"], workers)
+    for arm, known in manifest["arms"].items():
+        if arm in HARNESS_ARMS:
+            compare(f"{arm} threads", known["threads"], highs_threads(workers))
     if mismatches:
         die(
             "refusing to resume into a tree measured differently:\n  "
@@ -309,7 +321,7 @@ def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, objec
             "mip_concurrent": checkout_state(),
         }
     else:
-        record["threads"] = 1
+        record["threads"] = highs_threads(workers)
         if arm == "all":
             record["mip_heuristics"] = pin
     return record
@@ -557,7 +569,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         "--seeds",
         *map(str, args.seeds),
         "--threads",
-        "1",
+        str(highs_threads(args.workers)),
         "--skip-existing",
         "--interleave",
     ]
@@ -986,14 +998,15 @@ def main() -> None:
         "--workers",
         type=int,
         default=DEFAULT_WORKERS,
-        help="HiGHS workers per race; the default race adds LocalMIP and FJ (default: %(default)s)",
+        help="HiGHS workers per race; the default race adds LocalMIP and FJ, and the HiGHS "
+        "arms run with that many threads (default: %(default)s)",
     )
     run.add_argument(
         "--jobs",
         type=int,
         default=DEFAULT_JOBS,
-        help="harness instances, one thread each, then races, in parallel "
-        "(default: %(default)s)",
+        help="solves in parallel, harness instances then races (default: %(default)s, "
+        "each solve alone on the machine)",
     )
     run.add_argument(
         "--wall-time-budget",

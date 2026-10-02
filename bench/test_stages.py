@@ -209,7 +209,7 @@ class DryRun(StagesCase):
             self.assertEqual(f["--binary"], [f"{staged}/highs"])
             self.assertEqual(f["--vanilla-binary"], [self.vanilla])
             self.assertEqual(f["--configs"], ["all", "vanilla"])
-            self.assertEqual(f["--threads"], ["1"])
+            self.assertEqual(f["--threads"], ["10"])  # the default race: 8 seats + 2
             self.assertEqual(f["--time-limit"], ["7"])
             self.assertEqual(f["--seeds"], ["3", "4"])
             self.assertEqual(f["--output"], [out])
@@ -231,9 +231,9 @@ class DryRun(StagesCase):
         self.assertTrue(staged[0].endswith(f" ({' '.join(RACE_ARMS)})"))
         binary = staged[0].split(" -> ")[1].split(" ")[0]
         self.assertRegex(binary, rf"^{out}/_harness/mip-concurrent-[0-9a-f]{{12}}$")
-        self.assertIn("races  4 at a time, 5 workers", lines)
-        # Every arm at the same number of concurrent runs by default.
-        self.assertIn("jobs   4 (one harness process per pending instance)", lines)
+        self.assertIn("races  1 at a time, 5 workers", lines)
+        # One solve at a time by default.
+        self.assertIn("jobs   1 (one harness process per pending instance)", lines)
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         expected = [
             (name, arm_flags)
@@ -387,27 +387,34 @@ class Resume(StagesCase):
         # How the smoke tree grows: a later stage's race arms join the tree
         # Stage 0's arms are in, staged from the build of the day.
         self.arms = RACE_ARMS
-        proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
+        proc = self.stages_run("--wall-time-budget", "0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
-        for arm, threads in zip(RACE_ARMS, (5, 3, 3, 5), strict=True):
+        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10), strict=True):
             record = arms[arm]
-            self.assertEqual(record["workers"], 3)
+            self.assertEqual(record["workers"], 8)
             self.assertEqual(record["threads"], threads)
             self.assertTrue(os.path.exists(record["binary"]))
             self.assertEqual(record["sha256"], arms["stage1"]["sha256"])
         self.assertEqual(
             arms["stage1-noexchange"]["args"], ["--no-exchange", "--no-heuristics"]
         )
-        self.assertEqual(arms["all"]["threads"], 1)
+        self.assertEqual(arms["all"]["threads"], 10)  # the default race: 8 seats + 2
 
     def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
         self.arms = ("stage1",)
-        proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
+        proc = self.stages_run("--wall-time-budget", "0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         proc = self.stages_run("--wall-time-budget", "0", "--workers", "4")
-        self.assertFails(proc, "stage1 workers: tree has 3, this run has 4")
+        self.assertFails(proc, "stage1 workers: tree has 8, this run has 4")
+
+    def test_refuses_a_highs_arm_at_another_thread_count(self) -> None:
+        # The HiGHS arms ran at the default race's 10 threads; a race at
+        # another --workers would be compared with them at unequal threads.
+        self.arms = ("stage1",)
+        proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
+        self.assertFails(proc, "all threads: tree has 10, this run has 5")
 
     def test_refuses_a_modified_staged_race_binary(self) -> None:
         self.arms = ("stage1",)
