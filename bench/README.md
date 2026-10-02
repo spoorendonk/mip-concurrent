@@ -43,7 +43,7 @@ bench/stages.py report        # wins and losses against `all`; --reference ARM f
 bench/stages.py run --arms stage2 ...
 ```
 
-Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, every arm, and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables.
+Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, every arm, and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
 
 It takes at most 20 min of HiGHS arms (20 single-thread solves of at most 60 s, one at a time) plus at most 30 min of races (30 races of at most 60 s, one at a time).
 
