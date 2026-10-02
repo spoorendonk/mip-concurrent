@@ -128,7 +128,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (!cli.exchange && (cli.local_mip > 0 || cli.fj > 0)) {
         return std::unexpected(
             "--no-exchange races the HiGHS workers alone, and LocalMIP and FJ workers only "
-            "work through the exchange: add --no-heuristics");
+            "work through the exchange: add --no-heuristics (or --local-mip 0 --fj 0)");
     }
     return cli;
 }
