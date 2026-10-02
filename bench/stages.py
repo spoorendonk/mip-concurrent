@@ -74,6 +74,16 @@ RACE_ARMS = {
     "stage2": (),
 }
 ARMS = ("vanilla", "all", *RACE_ARMS)
+# What `run` runs by default: Stage 0's arms and the newest stage's, the one
+# today's build is.  An earlier stage's arms run only when named, from that
+# stage's build (--build-dir), so a build never lands under an older stage's
+# label.
+NEWEST_STAGE = list(RACE_ARMS)[-1].split("-", 1)[0]
+DEFAULT_RUN_ARMS = (
+    "vanilla",
+    "all",
+    *(a for a in RACE_ARMS if a.split("-", 1)[0] == NEWEST_STAGE),
+)
 HEURISTIC_THREADS = 2
 DEFAULT_WORKERS = 8
 DEFAULT_JOBS = 1
@@ -990,8 +1000,9 @@ def main() -> None:
         "--arms",
         nargs="+",
         choices=ARMS,
-        default=list(ARMS),
-        help="default: all of them",
+        default=list(DEFAULT_RUN_ARMS),
+        help=f"default: {' '.join(DEFAULT_RUN_ARMS)}; an earlier stage's arms only "
+        "from that stage's build (--build-dir)",
     )
     run.add_argument("--seeds", type=int, nargs="+", default=[0], help="default: 0")
     run.add_argument(

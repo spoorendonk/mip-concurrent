@@ -219,6 +219,14 @@ class DryRun(StagesCase):
             self.assertIn("--interleave", f)
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
 
+    def test_default_arms_are_stage0_and_the_newest_stage(self) -> None:
+        # An earlier stage's arms run only when named: today's build is the
+        # newest stage, and must not be recorded under an older one's label.
+        args = self.run_args("--dry-run")
+        proc = stages(*args[: args.index("--arms")], "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("arms   vanilla all stage2", proc.stdout.splitlines())
+
     def test_race_commands_carry_the_configuration(self) -> None:
         out = os.path.join(self.dir, "out")
         self.arms = RACE_ARMS

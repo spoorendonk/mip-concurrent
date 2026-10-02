@@ -42,9 +42,14 @@ bench/stages.py report        # wins and losses against `all`; --reference ARM f
 # A later stage: add its arms to RACE_ARMS, rebuild, and run them into the
 # same tree.  Arms already there keep their staged binaries and their logs.
 bench/stages.py run --arms stage2 ...
+
+# An earlier stage's arms, from that stage's build: by default `run` runs only
+# Stage 0's and the newest stage's, so today's build is never staged under an
+# older stage's label.
+bench/stages.py run --arms stage1 stage1-noexchange stage1-noheur --build-dir build-stage1
 ```
 
-Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, every arm, and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
+Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, Stage 0's arms and the newest stage's (today `vanilla all stage2`), and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
 
 It takes at most 20 min of HiGHS arms (20 solves of at most 60 s, one at a time) plus at most 10 min per race arm (10 races of at most 60 s, one at a time).
 
