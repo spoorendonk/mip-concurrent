@@ -126,7 +126,45 @@ else()
     message(STATUS "User-solution pre-screen fix (#32) already applied, skipping")
 endif()
 
-# ── External stop (#17): what the blocks below do, and two helpers ──
+# ── Helpers for the Stage 2 blocks below (#15, #16, #17) ──
+# mc_count(<out> <content> <needle>): occurrences of the literal `needle`.
+function(mc_count out content needle)
+    string(REPLACE "${needle}" "" _without "${content}")
+    string(LENGTH "${content}" _len)
+    string(LENGTH "${_without}" _len_without)
+    string(LENGTH "${needle}" _len_needle)
+    math(EXPR _count "(${_len} - ${_len_without}) / ${_len_needle}")
+    set(${out} ${_count} PARENT_SCOPE)
+endfunction()
+
+# mc_replace_once(<content_var> <anchor> <replacement> <what>): replaces the
+# one occurrence of the upstream `anchor` in the caller's `content_var`;
+# fatal, naming `what`, unless it occurs exactly once.
+function(mc_replace_once content_var anchor replacement what)
+    mc_count(_count "${${content_var}}" "${anchor}")
+    if(NOT _count EQUAL 1)
+        message(FATAL_ERROR
+            "mip-concurrent HiGHS patch: the anchor for ${what} matches "
+            "${_count} times, not once (upstream reformat?). Update that block "
+            "in cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
+    endif()
+    string(REPLACE "${anchor}" "${replacement}" _content "${${content_var}}")
+    set(${content_var} "${_content}" PARENT_SCOPE)
+endfunction()
+
+# mc_expect(<content> <needle> <count> <file> <what>): the post-patch sanity
+# check, fatal unless `needle` occurs `count` times.
+function(mc_expect content needle count file what)
+    mc_count(_hits "${content}" "${needle}")
+    if(NOT _hits EQUAL ${count})
+        message(FATAL_ERROR
+            "${file} post-patch sanity check failed for ${what} "
+            "(hits=${_hits}, expected ${count}). Update that block in "
+            "cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
+    endif()
+endfunction()
+
+# ── External stop (#17): what the blocks below do ──
 # HiGHS's MIP solver carries a terminator (HighsTerminator): a record of
 # model statuses that checkLimits (strong branching's included), the
 # per-node local limits and RINS/RENS poll, and that every sub-MIP inherits
@@ -135,37 +173,6 @@ endif()
 # record atomic, let a caller attach one through `Highs::setMipTerminator`,
 # and have the LP relaxations' simplex poll the same terminator, so one
 # store from any thread stops the whole solve, sub-MIPs included.
-#
-# Replaces the single occurrence of `old` in the variable named
-# `content_var` by `new`; fatal unless `old` occurs exactly once, which is
-# each block's check that its upstream anchor still matches.  Named
-# parameters keep the snippets' semicolons, which a list would split on.
-function(mc_replace_once content_var what old new)
-    set(_content "${${content_var}}")
-    string(FIND "${_content}" "${old}" _first)
-    string(FIND "${_content}" "${old}" _last REVERSE)
-    if(_first EQUAL -1 OR NOT _first EQUAL _last)
-        message(FATAL_ERROR
-            "mip-concurrent HiGHS patch: the anchor for ${what} does not match "
-            "exactly once (upstream reformat?). Update its block in "
-            "cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
-    endif()
-    string(REPLACE "${old}" "${new}" _content "${_content}")
-    set(${content_var} "${_content}" PARENT_SCOPE)
-endfunction()
-
-# Each block's post-patch sanity check: fatal unless `key`, the text the
-# block inserted and keys its idempotence on, occurs exactly once.
-function(mc_require_once content what key)
-    string(FIND "${content}" "${key}" _first)
-    string(FIND "${content}" "${key}" _last REVERSE)
-    if(_first EQUAL -1 OR NOT _first EQUAL _last)
-        message(FATAL_ERROR
-            "mip-concurrent HiGHS patch: post-patch sanity check failed for "
-            "${what}. Update its block in cmake/highs_patch/apply_patch.cmake. "
-            "${CLEAN_REBUILD}")
-    endif()
-endfunction()
 
 set(LP_DATA_DIR "${SOURCE_DIR}/highs/lp_data")
 set(SIMPLEX_DIR "${SOURCE_DIR}/highs/simplex")
@@ -180,13 +187,15 @@ file(READ "${LP_DATA_DIR}/HighsCallback.h" CALLBACK_CONTENT)
 set(_key "const HighsTerminator* simplex_terminator = nullptr;")
 string(FIND "${CALLBACK_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(CALLBACK_CONTENT "the HighsCallback.h includes (#17)"
+    mc_replace_once(CALLBACK_CONTENT
       "#include <functional>\n\n// forward declaration to avoid circular dependency\nenum class HighsStatus;\nclass Highs;\n"
-      "#include <atomic>\n#include <functional>\n\n// forward declaration to avoid circular dependency\nenum class HighsStatus;\nclass Highs;\nstruct HighsTerminator;  // mip-concurrent #17: mip/HighsMipSolver.h\n")
-    mc_replace_once(CALLBACK_CONTENT "the HighsCallback terminators (#17)"
+      "#include <atomic>\n#include <functional>\n\n// forward declaration to avoid circular dependency\nenum class HighsStatus;\nclass Highs;\nstruct HighsTerminator;  // mip-concurrent #17: mip/HighsMipSolver.h\n"
+      "the HighsCallback.h includes (#17)")
+    mc_replace_once(CALLBACK_CONTENT
       "  HighsCallbackInput data_in;\n"
-      "  HighsCallbackInput data_in;\n  // mip-concurrent #17: the external stop the next MIP solve attaches as\n  // its terminator (Highs::setMipTerminator), and the terminator this\n  // instance's simplex polls in HEkk::bailout (Highs::setSimplexTerminator).\n  std::atomic<HighsModelStatus>* mip_terminator = nullptr;\n  ${_key}\n")
-    mc_require_once("${CALLBACK_CONTENT}" "the HighsCallback terminators (#17)" "${_key}")
+      "  HighsCallbackInput data_in;\n  // mip-concurrent #17: the external stop the next MIP solve attaches as\n  // its terminator (Highs::setMipTerminator), and the terminator this\n  // instance's simplex polls in HEkk::bailout (Highs::setSimplexTerminator).\n  std::atomic<HighsModelStatus>* mip_terminator = nullptr;\n  ${_key}\n"
+      "the HighsCallback terminators (#17)")
+    mc_expect("${CALLBACK_CONTENT}" "${_key}" 1 "HighsCallback.h" "the HighsCallback terminators (#17)")
     file(WRITE "${LP_DATA_DIR}/HighsCallback.h" "${CALLBACK_CONTENT}")
     message(STATUS "Applied the terminator fields (#17) to HighsCallback.h")
 else()
@@ -199,10 +208,11 @@ set(_key "void setMipTerminator(std::atomic<HighsModelStatus>* record)")
 string(FIND "${HIGHS_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "  /**\n   * @brief Set the callback method to use for HiGHS\n   */\n")
-    mc_replace_once(HIGHS_H_CONTENT "the terminator setters in Highs.h (#17)"
+    mc_replace_once(HIGHS_H_CONTENT
       "${_anchor}"
-      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in sub-MIPs, RINS/RENS, strong\n   * branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}")
-    mc_require_once("${HIGHS_H_CONTENT}" "the terminator setters in Highs.h (#17)" "${_key}")
+      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in sub-MIPs, RINS/RENS, strong\n   * branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
+      "the terminator setters in Highs.h (#17)")
+    mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the terminator setters in Highs.h (#17)")
     file(WRITE "${SOURCE_DIR}/highs/Highs.h" "${HIGHS_H_CONTENT}")
     message(STATUS "Applied the terminator setters (#17) to Highs.h")
 else()
@@ -218,10 +228,11 @@ set(_key "solver.initialiseTerminator(1, 0, callback_.mip_terminator);")
 string(FIND "${HIGHS_CPP_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "  HighsMipSolver solver(callback_, options_, lp, solution_);\n  solver.setProfiling(this->profiling_);\n")
-    mc_replace_once(HIGHS_CPP_CONTENT "the MIP terminator in callSolveMip (#17)"
+    mc_replace_once(HIGHS_CPP_CONTENT
       "${_anchor}"
-      "${_anchor}  // mip-concurrent #17: the caller's external stop, if any.\n  if (callback_.mip_terminator)\n    ${_key}\n")
-    mc_require_once("${HIGHS_CPP_CONTENT}" "the MIP terminator in callSolveMip (#17)" "${_key}")
+      "${_anchor}  // mip-concurrent #17: the caller's external stop, if any.\n  if (callback_.mip_terminator)\n    ${_key}\n"
+      "the MIP terminator in callSolveMip (#17)")
+    mc_expect("${HIGHS_CPP_CONTENT}" "${_key}" 1 "Highs.cpp" "the MIP terminator in callSolveMip (#17)")
     file(WRITE "${LP_DATA_DIR}/Highs.cpp" "${HIGHS_CPP_CONTENT}")
     message(STATUS "Applied the MIP terminator (#17) to Highs.cpp")
 else()
@@ -235,16 +246,19 @@ file(READ "${MIP_DIR}/HighsMipSolver.h" MIP_SOLVER_H_CONTENT)
 set(_key "  std::atomic<HighsModelStatus>* record;  // mip-concurrent #17")
 string(FIND "${MIP_SOLVER_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(MIP_SOLVER_H_CONTENT "HighsTerminator::record (#17)"
+    mc_replace_once(MIP_SOLVER_H_CONTENT
       "  HighsModelStatus* record;\n"
-      "${_key}\n")
-    mc_replace_once(MIP_SOLVER_H_CONTENT "HighsTerminator::initialise (#17)"
+      "${_key}\n"
+      "HighsTerminator::record (#17)")
+    mc_replace_once(MIP_SOLVER_H_CONTENT
       "                  HighsModelStatus* record_);\n"
-      "                  std::atomic<HighsModelStatus>* record_);\n")
-    mc_replace_once(MIP_SOLVER_H_CONTENT "HighsMipSolver::initialiseTerminator (#17)"
+      "                  std::atomic<HighsModelStatus>* record_);\n"
+      "HighsTerminator::initialise (#17)")
+    mc_replace_once(MIP_SOLVER_H_CONTENT
       "                            HighsModelStatus* record_ = nullptr);\n"
-      "                            std::atomic<HighsModelStatus>* record_ = nullptr);\n")
-    mc_require_once("${MIP_SOLVER_H_CONTENT}" "the atomic terminator record (#17)" "${_key}")
+      "                            std::atomic<HighsModelStatus>* record_ = nullptr);\n"
+      "HighsMipSolver::initialiseTerminator (#17)")
+    mc_expect("${MIP_SOLVER_H_CONTENT}" "${_key}" 1 "HighsMipSolver.h" "the atomic terminator record (#17)")
     file(WRITE "${MIP_DIR}/HighsMipSolver.h" "${MIP_SOLVER_H_CONTENT}")
     message(STATUS "Applied the atomic terminator record (#17) to HighsMipSolver.h")
 else()
@@ -256,10 +270,11 @@ file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
 set(_key "                                          std::atomic<HighsModelStatus>* record_) {")
 string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(MIP_SOLVER_CPP_CONTENT "HighsMipSolver::initialiseTerminator (#17)"
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT
       "                                          HighsModelStatus* record_) {"
-      "${_key}")
-    mc_require_once("${MIP_SOLVER_CPP_CONTENT}" "HighsMipSolver::initialiseTerminator (#17)" "${_key}")
+      "${_key}"
+      "HighsMipSolver::initialiseTerminator (#17)")
+    mc_expect("${MIP_SOLVER_CPP_CONTENT}" "${_key}" 1 "HighsMipSolver.cpp" "HighsMipSolver::initialiseTerminator (#17)")
     file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${MIP_SOLVER_CPP_CONTENT}")
     message(STATUS "Applied the atomic terminator record (#17) to HighsMipSolver.cpp")
 else()
@@ -275,22 +290,27 @@ file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
 set(_key "bool HighsTerminator::terminated() const {")
 string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(MIP_DATA_CONTENT "HighsTerminator::initialise (#17)"
+    mc_replace_once(MIP_DATA_CONTENT
       "                                 HighsModelStatus* record_) {"
-      "                                 std::atomic<HighsModelStatus>* record_) {")
-    mc_replace_once(MIP_DATA_CONTENT "HighsTerminator::terminate (#17)"
+      "                                 std::atomic<HighsModelStatus>* record_) {"
+      "HighsTerminator::initialise (#17)")
+    mc_replace_once(MIP_DATA_CONTENT
       "  this->record[this->my_instance] = HighsModelStatus::kHighsInterrupt;\n"
-      "  this->record[this->my_instance].store(HighsModelStatus::kHighsInterrupt,\n                                         std::memory_order_release);\n")
-    mc_replace_once(MIP_DATA_CONTENT "HighsTerminator::terminationStatus (#17)"
+      "  this->record[this->my_instance].store(HighsModelStatus::kHighsInterrupt,\n                                         std::memory_order_release);\n"
+      "HighsTerminator::terminate (#17)")
+    mc_replace_once(MIP_DATA_CONTENT
       "    if (this->record[instance] != HighsModelStatus::kNotset)\n      return this->record[instance];\n"
-      "    const HighsModelStatus status =\n        this->record[instance].load(std::memory_order_acquire);\n    if (status != HighsModelStatus::kNotset) return status;\n")
-    mc_replace_once(MIP_DATA_CONTENT "HighsTerminator::report (#17)"
+      "    const HighsModelStatus status =\n        this->record[instance].load(std::memory_order_acquire);\n    if (status != HighsModelStatus::kNotset) return status;\n"
+      "HighsTerminator::terminationStatus (#17)")
+    mc_replace_once(MIP_DATA_CONTENT
       "                 int(this->record[instance]));"
-      "                 int(this->record[instance].load(std::memory_order_acquire)));")
-    mc_replace_once(MIP_DATA_CONTENT "HighsTerminator::terminated (#17)"
+      "                 int(this->record[instance].load(std::memory_order_acquire)));"
+      "HighsTerminator::report (#17)")
+    mc_replace_once(MIP_DATA_CONTENT
       "HighsInt HighsTerminator::concurrency() const { return this->num_instance; }\n"
-      "HighsInt HighsTerminator::concurrency() const { return this->num_instance; }\n\n// mip-concurrent #17: false for an empty terminator.\n${_key}\n  return this->num_instance > 0 &&\n         this->terminationStatus() != HighsModelStatus::kNotset;\n}\n")
-    mc_require_once("${MIP_DATA_CONTENT}" "the terminator's atomic accesses (#17)" "${_key}")
+      "HighsInt HighsTerminator::concurrency() const { return this->num_instance; }\n\n// mip-concurrent #17: false for an empty terminator.\n${_key}\n  return this->num_instance > 0 &&\n         this->terminationStatus() != HighsModelStatus::kNotset;\n}\n"
+      "HighsTerminator::terminated (#17)")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 1 "HighsMipSolverData.cpp" "the terminator's atomic accesses (#17)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
     message(STATUS "Applied the terminator's atomic accesses (#17) to HighsMipSolverData.cpp")
 else()
@@ -308,13 +328,15 @@ set(_key "lpsolver.setSimplexTerminator(&mipsolver.terminator_);")
 string(FIND "${LP_RELAXATION_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "  lpsolver.setOptionValue(\"time_limit\", this_time_limit);\n")
-    mc_replace_once(LP_RELAXATION_CONTENT "the simplex terminator in HighsLpRelaxation::run (#17)"
+    mc_replace_once(LP_RELAXATION_CONTENT
       "${_anchor}"
-      "${_anchor}  // mip-concurrent #17: the MIP's external stop interrupts this LP too.\n  ${_key}\n")
-    mc_replace_once(LP_RELAXATION_CONTENT "the interrupted LP status (#17)"
+      "${_anchor}  // mip-concurrent #17: the MIP's external stop interrupts this LP too.\n  ${_key}\n"
+      "the simplex terminator in HighsLpRelaxation::run (#17)")
+    mc_replace_once(LP_RELAXATION_CONTENT
       "    case HighsModelStatus::kTimeLimit:\n      return Status::kError;\n"
-      "    case HighsModelStatus::kInterrupt:  // mip-concurrent #17: as the time limit\n    case HighsModelStatus::kTimeLimit:\n      return Status::kError;\n")
-    mc_require_once("${LP_RELAXATION_CONTENT}" "the simplex terminator in HighsLpRelaxation (#17)" "${_key}")
+      "    case HighsModelStatus::kInterrupt:  // mip-concurrent #17: as the time limit\n    case HighsModelStatus::kTimeLimit:\n      return Status::kError;\n"
+      "the interrupted LP status (#17)")
+    mc_expect("${LP_RELAXATION_CONTENT}" "${_key}" 1 "HighsLpRelaxation.cpp" "the simplex terminator in HighsLpRelaxation (#17)")
     file(WRITE "${MIP_DIR}/HighsLpRelaxation.cpp" "${LP_RELAXATION_CONTENT}")
     message(STATUS "Applied the simplex terminator (#17) to HighsLpRelaxation.cpp")
 else()
@@ -328,19 +350,333 @@ file(READ "${SIMPLEX_DIR}/HEkk.cpp" EKK_CONTENT)
 set(_key "callback_->simplex_terminator->terminated()")
 string(FIND "${EKK_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(EKK_CONTENT "the HEkk.cpp include (#17)"
+    mc_replace_once(EKK_CONTENT
       "#include \"simplex/HEkk.h\"\n"
-      "#include \"simplex/HEkk.h\"\n\n#include \"mip/HighsMipSolver.h\"  // mip-concurrent #17: HighsTerminator\n")
-    mc_replace_once(EKK_CONTENT "the HEkk::bailout assert (#17)"
+      "#include \"simplex/HEkk.h\"\n\n#include \"mip/HighsMipSolver.h\"  // mip-concurrent #17: HighsTerminator\n"
+      "the HEkk.cpp include (#17)")
+    mc_replace_once(EKK_CONTENT
       "           model_status_ == HighsModelStatus::kObjectiveTarget);\n"
-      "           model_status_ == HighsModelStatus::kObjectiveTarget ||\n           model_status_ == HighsModelStatus::kInterrupt);\n")
+      "           model_status_ == HighsModelStatus::kObjectiveTarget ||\n           model_status_ == HighsModelStatus::kInterrupt);\n"
+      "the HEkk::bailout assert (#17)")
     set(_anchor "  } else if (callback_->user_callback &&\n             callback_->active[kCallbackSimplexInterrupt]) {\n")
-    mc_replace_once(EKK_CONTENT "the HEkk::bailout terminator (#17)"
+    mc_replace_once(EKK_CONTENT
       "${_anchor}"
-      "  } else if (callback_->simplex_terminator &&\n             ${_key}) {\n    // mip-concurrent #17: the MIP's external stop.\n    solve_bailout_ = true;\n    model_status_ = HighsModelStatus::kInterrupt;\n${_anchor}")
-    mc_require_once("${EKK_CONTENT}" "the HEkk::bailout terminator (#17)" "${_key}")
+      "  } else if (callback_->simplex_terminator &&\n             ${_key}) {\n    // mip-concurrent #17: the MIP's external stop.\n    solve_bailout_ = true;\n    model_status_ = HighsModelStatus::kInterrupt;\n${_anchor}"
+      "the HEkk::bailout terminator (#17)")
+    mc_expect("${EKK_CONTENT}" "${_key}" 1 "HEkk.cpp" "the HEkk::bailout terminator (#17)")
     file(WRITE "${SIMPLEX_DIR}/HEkk.cpp" "${EKK_CONTENT}")
     message(STATUS "Applied the simplex terminator (#17) to HEkk.cpp")
 else()
     message(STATUS "Simplex terminator (#17) already applied to HEkk.cpp, skipping")
+endif()
+
+# ── Stage 2: the external exchange hook (#15, #16) ──
+# One hook, set on a Highs instance before its run, through which the MIP
+# solver reads the race's exchange pool at node boundaries:
+#   - `cutoff`, the pool's best objective in minimisation form over the
+#     original model (sense * objective, offset included), applied as an
+#     objective cutoff (#15);
+#   - `version`, the pool's change counter: while it is unchanged a poll is
+#     one acquire load and nothing else;
+#   - `pull`, which hands over the pool's best solution when it beats the
+#     incumbent, imported by a direct path cheaper than the user-solution
+#     callback's (#16).
+# It is polled in HighsSearch::dive after every evaluateNode, and at the top
+# of queryExternalSolution, which HiGHS calls after setup (before the root
+# node), at five root points and in the main loop before each plunge.  None
+# of these sits inside presolve or performRestart, where upper_limit
+# temporarily excludes the reduced model's offset.  Only the top-level
+# solver polls: a sub-MIP shares its parent's HighsCallback but solves a
+# restricted copy of the presolved model, whose offset is not the parent's,
+# and it starts with the parent's upper limit as its objective_bound anyway.
+# Nor is it polled under the parallel lock, which the worker never takes
+# (threads=1).
+#
+# HiGHS v1.15.1 has no Fourier-Motzkin objective reformulation in presolve
+# (none of its presolve rules substitutes the objective into a column), so
+# there is nothing to keep off for #16; a pin bump must check this again,
+# since mapping an original-space solution into presolved space does not
+# handle such a column.
+
+# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16) ──
+set(CALLBACK_H "${SOURCE_DIR}/highs/lp_data/HighsCallback.h")
+file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
+string(FIND "${CALLBACK_H_CONTENT}" "struct HighsExternalExchange" _found)
+if(_found EQUAL -1)
+    mc_replace_once(CALLBACK_H_CONTENT "#include <functional>\n"
+        "#include <atomic>\n#include <cstdint>\n#include <functional>\n#include <vector>\n"
+        "HighsCallback.h includes")
+    set(_struct [=[
+// mip-concurrent #15/#16: an external solution exchange the MIP solver polls
+// at node boundaries, set with Highs::setExternalExchange; nullptr `version`
+// turns it off.  The owner writes the two atomics from any thread, releasing,
+// and keeps them alive for the run; the solver only loads them, acquiring.
+// Everything else is the solver thread's: it calls `pull` and writes the
+// statistics, which the owner reads once the run has returned.  Polled by the
+// top-level MIP solver only, never by a sub-MIP or under the parallel lock.
+struct HighsExternalExchange {
+  // The best objective known outside, in minimisation form over the original
+  // model: sense * objective, offset included; +inf for none.  Applied as an
+  // objective cutoff, never as an incumbent, whenever `version` changes.
+  const std::atomic<double>* cutoff = nullptr;
+  // Bumped by the owner after every change to `cutoff` or to what `pull` can
+  // return; a poll that finds it unchanged does nothing else.
+  const std::atomic<uint64_t>* version = nullptr;
+  // Called when `version` has changed, with the incumbent's objective in the
+  // same minimisation form (+inf for none): writes a solution of the original
+  // model that beats it to `x`, and its objective, in the model's sense with
+  // its offset, to `objective`; false for none.  The solver does not check it
+  // in the original space again (the owner must have), only once mapped.
+  std::function<bool(double primal_key, std::vector<double>& x,
+                     double& objective)>
+      pull;
+  // Statistics.  `polls` counts every poll and `changes` those that saw a new
+  // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
+  // the upper limit beyond what the incumbent set; `imports` and
+  // `import_rejects` the pulled solutions that did and did not become the
+  // incumbent.  `import_time` is the seconds spent in `pull` and the import,
+  // `cutoff_time` those spent applying cutoffs.
+  int64_t polls = 0;
+  int64_t changes = 0;
+  int64_t cutoffs = 0;
+  int64_t imports = 0;
+  int64_t import_rejects = 0;
+  double import_time = 0.0;
+  double cutoff_time = 0.0;
+};
+
+struct HighsCallback {
+]=])
+    mc_replace_once(CALLBACK_H_CONTENT "struct HighsCallback {\n" "${_struct}"
+        "HighsExternalExchange")
+    mc_replace_once(CALLBACK_H_CONTENT "  HighsCallbackInput data_in;\n"
+        "  HighsCallbackInput data_in;\n  // mip-concurrent #15/#16: see HighsExternalExchange.\n  HighsExternalExchange external_exchange;\n"
+        "HighsCallback::external_exchange")
+    mc_expect("${CALLBACK_H_CONTENT}" "HighsExternalExchange external_exchange;" 1
+        "HighsCallback.h" "the external exchange hook (#15, #16)")
+    file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
+    message(STATUS "Applied the external exchange hook (#15, #16) to HighsCallback.h")
+else()
+    message(STATUS "External exchange hook (#15, #16) already in HighsCallback.h, skipping")
+endif()
+
+# ── Highs.h: set and read the hook (#15, #16) ──
+set(HIGHS_H "${SOURCE_DIR}/highs/Highs.h")
+file(READ "${HIGHS_H}" HIGHS_H_CONTENT)
+string(FIND "${HIGHS_H_CONTENT}" "setExternalExchange" _found)
+if(_found EQUAL -1)
+    set(_anchor "  HighsStatus stopCallback(const HighsCallbackType callback_type);\n")
+    set(_methods [=[
+
+  /**
+   * @brief mip-concurrent #15/#16: set the external exchange the MIP solver
+   * polls (see HighsExternalExchange), and read it back, statistics
+   * included, once the run has returned
+   */
+  void setExternalExchange(HighsExternalExchange exchange) {
+    callback_.external_exchange = std::move(exchange);
+  }
+  const HighsExternalExchange& getExternalExchange() const {
+    return callback_.external_exchange;
+  }
+]=])
+    mc_replace_once(HIGHS_H_CONTENT "${_anchor}" "${_anchor}${_methods}" "Highs::setExternalExchange")
+    mc_expect("${HIGHS_H_CONTENT}" "setExternalExchange" 1 "Highs.h"
+        "the external exchange setter (#15, #16)")
+    file(WRITE "${HIGHS_H}" "${HIGHS_H_CONTENT}")
+    message(STATUS "Applied the external exchange setter (#15, #16) to Highs.h")
+else()
+    message(STATUS "External exchange setter (#15, #16) already in Highs.h, skipping")
+endif()
+
+# ── HighsMipSolverData.h: the poll, the cutoff and the import (#15, #16) ──
+set(MIP_DATA_H "${MIP_DIR}/HighsMipSolverData.h")
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+string(FIND "${MIP_DATA_H_CONTENT}" "pollExternalExchange" _found)
+if(_found EQUAL -1)
+    set(_anchor "      const ExternalMipSolutionQueryOrigin external_solution_query_origin);\n")
+    set(_decls [=[
+  // mip-concurrent #15/#16: the external exchange (HighsExternalExchange).
+  // pollExternalExchange returns whether it lowered upper_limit.
+  bool pollExternalExchange();
+  bool applyExternalCutoff(double cutoff);
+  bool importExternalSolution(const std::vector<double>& solution,
+                              double objective);
+  // The version last polled; whether addIncumbent is importing an external
+  // solution, which is dropped rather than repaired or stored when it does
+  // not map; the buffer `pull` writes to.
+  uint64_t external_version_seen = 0;
+  bool external_import = false;
+  std::vector<double> external_solution;
+]=])
+    mc_replace_once(MIP_DATA_H_CONTENT "${_anchor}" "${_anchor}${_decls}"
+        "HighsMipSolverData's external exchange members")
+    mc_expect("${MIP_DATA_H_CONTENT}" "pollExternalExchange" 2 "HighsMipSolverData.h"
+        "the external exchange members (#15, #16)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the external exchange members (#15, #16) to HighsMipSolverData.h")
+else()
+    message(STATUS "External exchange members (#15, #16) already in HighsMipSolverData.h, skipping")
+endif()
+
+# ── HighsMipSolverData.cpp: poll, cutoff, import; no repair for imports (#15, #16) ──
+# The cutoff mirrors addIncumbent's update of the limits without an
+# incumbent: upper_bound, the incumbent's objective, stays as it is.  The
+# import screens the solution's objective against upper_bound in O(1) before
+# mapping it, skips the original-space check queryExternalSolution makes
+# (the pool has checked it), and goes through addIncumbent as a user
+# solution, whose postsolve check is the only one left: a solution that does
+# not map is dropped there, never repaired by an LP or stored infeasible.
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "HighsMipSolverData::pollExternalExchange" _found)
+if(_found EQUAL -1)
+    mc_replace_once(MIP_DATA_CONTENT "#include <random>\n" "#include <chrono>\n#include <random>\n"
+        "the <chrono> include")
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #15/#16: one acquire load while the version is unchanged.
+// On a change, first imports the owner's solution if it beats the incumbent,
+// whose addIncumbent moves the limits itself, then applies the cutoff, which
+// moves them further only when the import did not reach it.
+bool HighsMipSolverData::pollExternalExchange() {
+  HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  if (exchange.version == nullptr || mipsolver.submip || parallelLockActive())
+    return false;
+  ++exchange.polls;
+  const uint64_t version = exchange.version->load(std::memory_order_acquire);
+  if (version == external_version_seen) return false;
+  external_version_seen = version;
+  ++exchange.changes;
+  using Clock = std::chrono::steady_clock;
+  const double upper_limit_before = upper_limit;
+  const Clock::time_point start = Clock::now();
+  double objective = 0.0;
+  if (exchange.pull && !getDomain().infeasible() &&
+      exchange.pull(upper_bound + mipsolver.model_->offset_, external_solution,
+                    objective)) {
+    if (importExternalSolution(external_solution, objective))
+      ++exchange.imports;
+    else
+      ++exchange.import_rejects;
+  }
+  const Clock::time_point imported = Clock::now();
+  exchange.import_time +=
+      std::chrono::duration<double>(imported - start).count();
+  if (exchange.cutoff != nullptr && !getDomain().infeasible()) {
+    // The key less the reduced model's offset, which already carries the
+    // sense flip: the reduced, minimisation-form objective upper_limit is in.
+    const double key = exchange.cutoff->load(std::memory_order_acquire);
+    if (key < kHighsInf &&
+        applyExternalCutoff(key - mipsolver.model_->offset_))
+      ++exchange.cutoffs;
+    exchange.cutoff_time +=
+        std::chrono::duration<double>(Clock::now() - imported).count();
+  }
+  return upper_limit < upper_limit_before;
+}
+
+bool HighsMipSolverData::applyExternalCutoff(double cutoff) {
+  const double new_upper_limit = computeNewUpperLimit(cutoff, 0.0, 0.0);
+  if (!(new_upper_limit < upper_limit)) return false;
+  upper_limit = new_upper_limit;
+  optimality_limit =
+      computeNewUpperLimit(cutoff, mipsolver.options_mip_->mip_abs_gap,
+                           mipsolver.options_mip_->mip_rel_gap);
+  nodequeue.setOptimalityLimit(optimality_limit);
+  for (HighsMipWorker& worker : workers) {
+    worker.upper_limit = upper_limit;
+    worker.optimality_limit = optimality_limit;
+  }
+  getDomain().propagate();
+  if (!getDomain().infeasible()) redcostfixing.propagateRootRedcost(mipsolver);
+  if (getDomain().infeasible()) {
+    pruned_treeweight = 1.0;
+    nodequeue.clear();
+    return true;
+  }
+  cliquetable.extractObjCliques(mipsolver);
+  if (getDomain().infeasible()) {
+    pruned_treeweight = 1.0;
+    nodequeue.clear();
+    return true;
+  }
+  pruned_treeweight += nodequeue.performBounding(upper_limit);
+  return true;
+}
+
+bool HighsMipSolverData::importExternalSolution(
+    const std::vector<double>& solution, double objective) {
+  if (static_cast<HighsInt>(solution.size()) != mipsolver.orig_model_->num_col_)
+    return false;
+  // In the reduced space, as queryExternalSolution's screen (#32).
+  const double reduced_objective =
+      objective * static_cast<HighsInt>(mipsolver.orig_model_->sense_) -
+      mipsolver.model_->offset_;
+  if (!(reduced_objective < upper_bound)) return false;
+  const double upper_bound_before = upper_bound;
+  external_import = true;
+  addIncumbent(postSolveStack.getReducedPrimalSolution(solution),
+               reduced_objective, kSolutionSourceUserSolution,
+               /*print_display_line=*/true, /*is_user_solution=*/true);
+  external_import = false;
+  return upper_bound < upper_bound_before;
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "the external exchange definitions")
+    set(_anchor "  assert(!mipsolver.submip);\n  HighsCallback* callback = mipsolver.callback_;\n")
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
+        "  assert(!mipsolver.submip);\n  pollExternalExchange();  // mip-concurrent #15/#16\n  HighsCallback* callback = mipsolver.callback_;\n"
+        "the poll in queryExternalSolution")
+    mc_replace_once(MIP_DATA_CONTENT "  bool allow_try_again = true;\n"
+        "  // mip-concurrent #16: no repair LP for an external solution.\n  bool allow_try_again = !external_import;\n"
+        "the repair LP switch")
+    mc_replace_once(MIP_DATA_CONTENT "      if (!currentFeasible) {\n"
+        "      // mip-concurrent #16: an external solution that does not map is dropped.\n      if (!currentFeasible && !external_import) {\n"
+        "the infeasible-store switch")
+    mc_expect("${MIP_DATA_CONTENT}" "external_import" 4 "HighsMipSolverData.cpp"
+        "the external exchange (#15, #16)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the external exchange (#15, #16) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "External exchange (#15, #16) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── HighsSearch.cpp: poll after every node of a dive (#15, #16) ──
+# A cutoff or import lowering the limits can prune the node just evaluated:
+# the same checks as evaluateNode's tail, with the new limits.
+file(READ "${MIP_DIR}/HighsSearch.cpp" SEARCH_CONTENT)
+string(FIND "${SEARCH_CONTENT}" "pollExternalExchange" _found)
+if(_found EQUAL -1)
+    set(_anchor "    NodeResult result = evaluateNode();\n\n    if (checkLimits(nnodes)) return result;\n")
+    set(_poll [=[
+    NodeResult result = evaluateNode();
+
+    // mip-concurrent #15/#16: poll the external exchange after every node.
+    if (mipsolver.mipdata_->pollExternalExchange() &&
+        result == NodeResult::kOpen) {
+      NodeData& currnode = nodestack.back();
+      if (currnode.lower_bound > getCutoffBound()) {
+        addBoundExceedingConflict();
+        mipsolver.mipdata_->debugSolution.nodePruned(localdom);
+        treeweight += std::ldexp(1.0, 1 - getCurrentDepth());
+        currnode.opensubtrees = 0;
+        result = NodeResult::kBoundExceeding;
+      } else if (!inheuristic &&
+                 currnode.lower_bound > getOptimalityLimit()) {
+        addBoundExceedingConflict();
+        result = NodeResult::kSubOptimal;
+      }
+    }
+
+    if (checkLimits(nnodes)) return result;
+]=])
+    mc_replace_once(SEARCH_CONTENT "${_anchor}" "${_poll}" "the poll in HighsSearch::dive")
+    mc_expect("${SEARCH_CONTENT}" "pollExternalExchange" 1 "HighsSearch.cpp"
+        "the dive's poll (#15, #16)")
+    file(WRITE "${MIP_DIR}/HighsSearch.cpp" "${SEARCH_CONTENT}")
+    message(STATUS "Applied the dive's poll (#15, #16) to HighsSearch.cpp")
+else()
+    message(STATUS "Dive's poll (#15, #16) already in HighsSearch.cpp, skipping")
 endif()

@@ -4,7 +4,7 @@ Concurrent MIP solving: diversified MIP solvers race one model, exchange solutio
 
 The design follows *Race, Exchange, Improve: Finding high-quality MIP solutions quickly* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). The branch-and-bound engine is [HiGHS](https://github.com/ERGO-Code/HiGHS) with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in.
 
-Status: Stage 1 in progress. The driver races single-threaded HiGHS workers that share their solutions through one pool: each worker publishes every new incumbent and imports the best one it did not find whenever HiGHS asks for a user solution. The build stages are tracked as epics in the issue tracker.
+Status: Stage 1 in progress. The driver races single-threaded HiGHS workers that share their solutions through one pool: each worker publishes every new incumbent and imports the best one it did not find; HiGHS, patched, polls the pool after every node, importing its best solution and applying its best objective as a cutoff. The build stages are tracked as epics in the issue tracker.
 
 ## Build
 

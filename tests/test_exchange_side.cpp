@@ -1,7 +1,8 @@
 // One worker's side of the exchange, driven directly with the callback data
-// HiGHS would pass, so each rule is pinned without a solve: what is
-// published, the import margin and its sign in either sense, the skip of the
-// worker's own solutions, and when a pending import is settled.
+// and hook calls HiGHS would make, so each rule is pinned without a solve:
+// what is published, the import margin and its sign in either sense, the
+// skip of the worker's own solutions, the hook's wiring to the pool, and the
+// counts HiGHS leaves in the hook.
 
 #include "exchange_pool.h"
 #include "Highs.h"
@@ -52,8 +53,9 @@ OriginalModel tiny(ObjSense sense, double scale = 1.0) {
     return *model;
 }
 
-// Callback output carrying what `ExchangeSide` reads: the primal bound, and
-// for a publish the incumbent and its objective.  The rest stays default.
+// Callback output carrying what `ExchangeSide` reads for a publish: the
+// incumbent and its objective, with the primal bound HiGHS reports beside
+// them.  The rest stays default.
 HighsCallbackOutput at_bound(double primal_bound) {
     HighsCallbackOutput out;
     out.mip_primal_bound = primal_bound;
@@ -61,10 +63,16 @@ HighsCallbackOutput at_bound(double primal_bound) {
     return out;
 }
 
-HighsCallbackInput empty_input() {
-    HighsCallbackInput in;
-    in.user_solution.assign(2, 0.0);
-    return in;
+// The worker's incumbent as the hook's `pull` receives it: sense * bound.
+double key_of(ObjSense sense, double primal_bound) {
+    return (sense == ObjSense::kMinimize ? 1.0 : -1.0) * primal_bound;
+}
+
+// Whether `side` pulls a solution for a worker at `primal_bound`.
+bool pulls(ExchangeSide& side, ObjSense sense, double primal_bound) {
+    std::vector<double> x;
+    double objective = 0.0;
+    return side.pull(key_of(sense, primal_bound), x, objective);
 }
 
 }  // namespace
@@ -80,7 +88,7 @@ TEST_CASE("a published incumbent carries HiGHS's objective, not the reported bou
     out.objective_function_value = 2.0;
     side.publish(out);
     REQUIRE(pool.best_objective() == 2.0);
-    const ExchangeCounts counts = side.finish(2.0);
+    const ExchangeCounts counts = side.finish(side.hook());
     REQUIRE(counts.published == 1);
     REQUIRE(counts.new_best == 1);
     REQUIRE(counts.publish_refused == 0);
@@ -98,26 +106,26 @@ TEST_CASE("a publish admitted without improving the best is not a new best", "[e
     worse.mip_solution = {3.0, 0.0};
     worse.objective_function_value = 3.0;
     side.publish(worse);
-    const ExchangeCounts counts = side.finish(1.0);
+    const ExchangeCounts counts = side.finish(side.hook());
     REQUIRE(counts.published == 2);
     REQUIRE(counts.new_best == 1);
 }
 
-TEST_CASE("a supply skips the worker's own solutions", "[exchange]") {
+TEST_CASE("a pull skips the worker's own solutions", "[exchange]") {
     const OriginalModel model = tiny(ObjSense::kMinimize);
     ExchangePool pool(model, kCapacity);
     REQUIRE(pool.publish(0, {1.0, 0.0}) == PublishResult::kNewBest);
     ExchangeSide own(pool, 0, ObjSense::kMinimize);
-    HighsCallbackInput in = empty_input();
-    own.supply(at_bound(kInf), in);
-    REQUIRE_FALSE(in.user_has_solution);
+    std::vector<double> x;
+    double objective = 0.0;
+    REQUIRE_FALSE(own.pull(kInf, x, objective));
     ExchangeSide other(pool, 1, ObjSense::kMinimize);
-    other.supply(at_bound(kInf), in);
-    REQUIRE(in.user_has_solution);
-    REQUIRE(in.user_solution == std::vector<double>{1.0, 0.0});
+    REQUIRE(other.pull(kInf, x, objective));
+    REQUIRE(x == std::vector<double>{1.0, 0.0});
+    REQUIRE(objective == 1.0);
 }
 
-TEST_CASE("a supply takes a solution only past the margin, in either sense", "[exchange]") {
+TEST_CASE("a pull takes a solution only past the margin, in either sense", "[exchange]") {
     const ObjSense sense = GENERATE(ObjSense::kMinimize, ObjSense::kMaximize);
     INFO((sense == ObjSense::kMinimize ? "min" : "max"));
     const OriginalModel model = tiny(sense);
@@ -131,84 +139,18 @@ TEST_CASE("a supply takes a solution only past the margin, in either sense", "[e
     // Behind by half the margin: a strict comparison would take it; the
     // margin does not.
     ExchangeSide near(pool, 0, sense);
-    HighsCallbackInput in = empty_input();
-    near.supply(at_bound(bound_behind_by(kImportMargin / 2)), in);
-    REQUIRE_FALSE(in.user_has_solution);
+    REQUIRE_FALSE(pulls(near, sense, bound_behind_by(kImportMargin / 2)));
 
-    // Behind by twice the margin: taken.
+    // Behind by twice the margin: taken, with its objective in the sense.
     ExchangeSide far(pool, 0, sense);
-    far.supply(at_bound(bound_behind_by(2 * kImportMargin)), in);
-    REQUIRE(in.user_has_solution);
+    std::vector<double> x;
+    double objective = 0.0;
+    REQUIRE(far.pull(key_of(sense, bound_behind_by(2 * kImportMargin)), x, objective));
+    REQUIRE(objective == pooled);
 
-    // No incumbent: the infinite bound in the sense takes anything.
+    // No incumbent: the infinite key takes anything.
     ExchangeSide none(pool, 0, sense);
-    HighsCallbackInput fresh = empty_input();
-    none.supply(at_bound(worse * kInf), fresh);
-    REQUIRE(fresh.user_has_solution);
-}
-
-TEST_CASE("a pending import settles by the next bound, in either sense", "[exchange]") {
-    const ObjSense sense = GENERATE(ObjSense::kMinimize, ObjSense::kMaximize);
-    INFO((sense == ObjSense::kMinimize ? "min" : "max"));
-    const OriginalModel model = tiny(sense);
-    ExchangePool pool(model, kCapacity);
-    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
-    const double pooled = pool.best_objective();
-    const double worse = sense == ObjSense::kMinimize ? 1.0 : -1.0;
-    const double behind = pooled + (worse * 3.0);  // the worker's incumbent
-
-    SECTION("reached: adopted") {
-        ExchangeSide side(pool, 0, sense);
-        HighsCallbackInput in = empty_input();
-        side.supply(at_bound(behind), in);
-        side.settle(pooled);
-        const ExchangeCounts counts = side.finish(pooled);
-        REQUIRE(counts.imported == 1);
-        REQUIRE(counts.import_rejected == 0);
-    }
-    SECTION("not reached: rejected") {
-        ExchangeSide side(pool, 0, sense);
-        HighsCallbackInput in = empty_input();
-        side.supply(at_bound(behind), in);
-        side.settle(behind);
-        const ExchangeCounts counts = side.finish(behind);
-        REQUIRE(counts.imported == 0);
-        REQUIRE(counts.import_rejected == 1);
-    }
-    SECTION("the next supply settles the previous one first") {
-        // Two user-solution queries with no other callback between them:
-        // the second's bound settles the first, before `finish` could
-        // judge it by a later one.
-        ExchangeSide side(pool, 0, sense);
-        HighsCallbackInput in = empty_input();
-        side.supply(at_bound(behind), in);
-        HighsCallbackInput again = empty_input();
-        side.supply(at_bound(behind), again);
-        REQUIRE_FALSE(again.user_has_solution);  // version unchanged
-        const ExchangeCounts counts = side.finish(pooled);
-        REQUIRE(counts.import_rejected == 1);
-        REQUIRE(counts.imported == 0);
-    }
-    SECTION("a publish settles a pending import first") {
-        ExchangeSide side(pool, 0, sense);
-        HighsCallbackInput in = empty_input();
-        side.supply(at_bound(behind), in);
-        HighsCallbackOutput own = at_bound(behind);
-        own.mip_solution = {4.0, 0.0};
-        own.objective_function_value = pooled + (worse * 3.0);
-        side.publish(own);
-        const ExchangeCounts counts = side.finish(pooled);
-        REQUIRE(counts.import_rejected == 1);
-        REQUIRE(counts.imported == 0);
-    }
-    SECTION("finish settles what is still pending") {
-        ExchangeSide side(pool, 0, sense);
-        HighsCallbackInput in = empty_input();
-        side.supply(at_bound(behind), in);
-        const ExchangeCounts counts = side.finish(pooled);
-        REQUIRE(counts.imported == 1);
-        REQUIRE(counts.import_rejected == 0);
-    }
+    REQUIRE(none.pull(kInf, x, objective));
 }
 
 TEST_CASE("the margin is relative to the objective's size", "[exchange]") {
@@ -225,35 +167,63 @@ TEST_CASE("the margin is relative to the objective's size", "[exchange]") {
     const double margin = kImportMargin * scale;
 
     ExchangeSide near(pool, 0, sense);
-    HighsCallbackInput in = empty_input();
-    near.supply(at_bound(pooled + (worse * margin / 2)), in);
-    REQUIRE_FALSE(in.user_has_solution);
-
+    REQUIRE_FALSE(pulls(near, sense, pooled + (worse * margin / 2)));
     ExchangeSide far(pool, 0, sense);
-    far.supply(at_bound(pooled + (worse * margin * 2)), in);
-    REQUIRE(in.user_has_solution);
-    // HiGHS reporting the imported objective within the margin of the
-    // pooled one settles it as adopted.
-    const ExchangeCounts counts = far.finish(pooled + (worse * margin / 2));
-    REQUIRE(counts.imported == 1);
-    REQUIRE(counts.import_rejected == 0);
+    REQUIRE(pulls(far, sense, pooled + (worse * margin * 2)));
 }
 
-TEST_CASE("every MIP callback the worker starts settles a pending import", "[exchange]") {
+TEST_CASE("a pull offers again only after the pool's version changes", "[exchange]") {
     const OriginalModel model = tiny(ObjSense::kMinimize);
     ExchangePool pool(model, kCapacity);
-    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
-    const double behind = 4.0;
+    REQUIRE(pool.publish(1, {2.0, 0.0}) == PublishResult::kNewBest);
     ExchangeSide side(pool, 0, ObjSense::kMinimize);
-    HighsCallbackInput in = empty_input();
-    side.on_callback(kCallbackMipUserSolution, at_bound(behind), in);
-    REQUIRE(in.user_has_solution);
-    // The interrupt, the most frequent of them, carries the bound that
-    // judges the import: still behind, so rejected, whatever comes later.
-    HighsCallbackInput unused = empty_input();
-    side.on_callback(kCallbackMipInterrupt, at_bound(behind), unused);
-    REQUIRE_FALSE(unused.user_has_solution);
-    const ExchangeCounts counts = side.finish(1.0);
+    REQUIRE(pulls(side, ObjSense::kMinimize, kInf));
+    // Refused by the engine, say: the same version offers nothing more.
+    REQUIRE_FALSE(pulls(side, ObjSense::kMinimize, kInf));
+    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
+    REQUIRE(pulls(side, ObjSense::kMinimize, kInf));
+}
+
+TEST_CASE("the hook reads the pool's fast lane and version, and pulls", "[exchange]") {
+    const OriginalModel model = tiny(ObjSense::kMaximize);
+    ExchangePool pool(model, kCapacity);
+    ExchangeSide side(pool, 0, ObjSense::kMaximize);
+    const HighsExternalExchange hook = side.hook();
+    REQUIRE(hook.cutoff == &pool.best_key_atomic());
+    REQUIRE(hook.version == &pool.version_atomic());
+    REQUIRE(hook.cutoff->load() == kInf);
+    REQUIRE(hook.version->load() == 0);
+
+    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
+    // Minimisation form: the maximisation's -1 is the key 1.
+    REQUIRE(hook.cutoff->load() == 1.0);
+    REQUIRE(hook.version->load() == 1);
+    std::vector<double> x;
+    double objective = 0.0;
+    REQUIRE(hook.pull(kInf, x, objective));
+    REQUIRE(objective == -1.0);
+}
+
+TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
+    const OriginalModel model = tiny(ObjSense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    ExchangeSide side(pool, 0, ObjSense::kMinimize);
+    HighsCallbackOutput out = at_bound(1.0);
+    out.mip_solution = {1.0, 0.0};
+    side.publish(out);
+    HighsExternalExchange hook = side.hook();
+    hook.polls = 7;
+    hook.cutoffs = 2;
+    hook.imports = 3;
+    hook.import_rejects = 1;
+    hook.cutoff_time = 0.25;
+    hook.import_time = 0.5;
+    const ExchangeCounts counts = side.finish(hook);
+    REQUIRE(counts.published == 1);
+    REQUIRE(counts.polls == 7);
+    REQUIRE(counts.cutoffs == 2);
+    REQUIRE(counts.imported == 3);
     REQUIRE(counts.import_rejected == 1);
-    REQUIRE(counts.imported == 0);
+    REQUIRE(counts.poll_s == 0.25);
+    REQUIRE(counts.import_s == 0.5);
 }

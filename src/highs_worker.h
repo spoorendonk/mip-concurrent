@@ -98,8 +98,9 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // run on its thread, and the run then fails.  A fresh thread is always safe.
 //
 // With a `pool`, the worker exchanges solutions through it as `worker`: it
-// publishes each new incumbent HiGHS reports and imports the best pooled
-// solution it did not publish whenever HiGHS asks for a user solution.  With
+// publishes each new incumbent HiGHS reports, and HiGHS polls the pool after
+// every node, importing the best pooled solution it did not publish and
+// applying the pool's best objective as a cutoff (see `ExchangeSide`).  With
 // a `board`, it runs at the board's gaps and reports its dual bound and checks
 // the race's gap at every MIP callback; without one, at HiGHS's default gaps.
 // `at_race_tolerance` says whether its feasibility tolerance is the race's

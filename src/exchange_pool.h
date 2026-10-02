@@ -123,8 +123,16 @@ public:
         return from_key(best_key_.load(std::memory_order_acquire));
     }
 
+    // The fast lane and the change hint themselves, read-only, for a
+    // consumer that polls them where even a call is too much: HiGHS's
+    // external exchange hook loads both, acquiring, after every node.  The
+    // fast lane is in minimisation form, sense * objective, offset
+    // included, +inf while the pool is empty.
+    [[nodiscard]] const std::atomic<double>& best_key_atomic() const { return best_key_; }
+    [[nodiscard]] const std::atomic<std::uint64_t>& version_atomic() const { return version_; }
+
     // The pull a consumer runs when it can take a solution, e.g. from HiGHS's
-    // `kCallbackMipUserSolution`.  `seen` is the version the caller last
+    // external exchange hook.  `seen` is the version the caller last
     // pulled at.  Returns nullopt without touching the pool lock when the
     // version still equals `seen` or the fast lane does not beat
     // `primal_bound`.  Otherwise copies into `out` the best entry that

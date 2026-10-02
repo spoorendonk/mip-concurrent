@@ -294,6 +294,31 @@ TEST_CASE("a worker infeasible under an imported cutoff makes the pool's best op
     CHECK(result.gap == 0.0);
 }
 
+TEST_CASE("a worker optimal under the pool's cutoff proves the pool's best", "[board][summary]") {
+    // Worker 0 kept its own incumbent 9 but searched under the pool's 7 as a
+    // cutoff, so its "optimal" 9 proves that nothing beats 7.  HiGHS reports
+    // the incumbent as both its bounds, 9 > 7, which is no bound by itself;
+    // the proof is read as the better of its objective and the reported one.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kOptimal, 9.0, 9.0, at(9.0)));
+    workers.back().exchange.cutoffs = 1;
+    workers.push_back(worker(WorkerStatus::kStopped, 7.0, 6.0, at(7.0)));
+    for (const WorkerResult& w : workers) {
+        board.worker_done(w.status, w.exchange.imported > 0 || w.exchange.cutoffs > 0);
+    }
+    const RaceResult result = mip_concurrent::summarize(std::move(workers), &pool, model, board,
+                                                        /*time_limit_reached=*/false);
+    CHECK(result.status == RaceStatus::kOptimal);
+    CHECK(result.objective == 7.0);
+    CHECK(result.dual_bound == 7.0);
+    CHECK(result.gap == 0.0);
+}
+
 TEST_CASE("a proved optimum whose solution fails the check is not claimed", "[board][summary]") {
     // Worker 0 proved 5 optimal, but its solution fails the final check;
     // what is left to report is the pool's 7, which the proof does not cover.

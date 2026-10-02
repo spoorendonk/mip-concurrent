@@ -130,16 +130,16 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // interrupt callback, never answered: the race's stop reaches HiGHS through
 // its terminator, see `run_highs_worker`); with an exchange, it reports each
 // new incumbent, which is published, and asks for a user solution after
-// setup, at five root points and before each dive, which is pulled.  Every
-// MIP callback carries the current primal bound, which settles a pending
-// import.  With a board, every MIP callback also reports the worker's dual
-// bound and checks the race's gap; a gap stop sets every worker's
-// terminator before the check returns, so this worker stops at its next
-// limit check.  Without an exchange but with a `trace`, each new incumbent
-// is recorded there as `worker`.  The callback holds `exchange`, `board`
-// and `trace` by reference: HiGHS invokes it only inside `Highs::run`, and
-// all outlive that call, `exchange` as a local of `run_highs_worker`, the
-// others as the race's.
+// setup, at five root points and before each plunge, which supplies none:
+// imports do not go through the callback, HiGHS polls the exchange's hook
+// itself (see `ExchangeSide`).  With a board, every MIP callback also
+// reports the worker's dual bound and checks the race's gap; a gap stop sets
+// every worker's terminator before the check returns, so this worker stops
+// at its next limit check.  Without an exchange but with a `trace`, each new
+// incumbent is recorded there as `worker`.  The callback holds `exchange`,
+// `board` and `trace` by reference: HiGHS invokes it only inside
+// `Highs::run`, and all outlive that call, `exchange` as a local of
+// `run_highs_worker`, the others as the race's.
 void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBoard* board,
                      bool at_race_tolerance, IncumbentTrace* trace, int worker) {
     if (exchange) {
@@ -149,10 +149,12 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
-        if (exchange) {
-            exchange->on_callback(callback_type, *data_out, *data_in);
-        } else if (trace != nullptr && callback_type == kCallbackMipImprovingSolution) {
-            trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value);
+        if (callback_type == kCallbackMipImprovingSolution) {
+            if (exchange) {
+                exchange->publish(*data_out);
+            } else if (trace != nullptr) {
+                trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value);
+            }
         }
         if (board != nullptr) {
             board->report_dual(data_out->mip_dual_bound, at_race_tolerance);
@@ -164,6 +166,11 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
         highs.startCallback(kCallbackMipImprovingSolution);
     }
     if (exchange) {
+        highs.setExternalExchange(exchange->hook());
+        // Supplies nothing: HiGHS polls the hook first at each of these
+        // queries.  It keeps them as callbacks, after setup, at the root's
+        // five points and before each plunge, where the board checks the
+        // gap; at the root nothing else calls back between them.
         highs.startCallback(kCallbackMipUserSolution);
     }
 }
@@ -286,13 +293,14 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         result.solution = solution.col_value;
     }
     if (exchange) {
-        result.exchange = exchange->finish(result.primal_bound);
+        result.exchange = exchange->finish(highs.getExternalExchange());
         const ExchangeCounts& c = result.exchange;
         highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                      "mip-concurrent worker %d exchange: published %zu (%zu new best, %zu "
-                     "refused), imported %zu, import rejected %zu\n",
+                     "refused), imported %zu, import rejected %zu, cutoffs %zu, polls %zu, "
+                     "poll %.6f s, import %.6f s\n",
                      worker, c.published, c.new_best, c.publish_refused, c.imported,
-                     c.import_rejected);
+                     c.import_rejected, c.cutoffs, c.polls, c.poll_s, c.import_s);
     }
     return result;
 }
@@ -439,7 +447,10 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
             WorkerResult result =
                 run_highs_worker(model, config, std::move(token), deadline, shared,
                                  static_cast<int>(worker), &board, at_race_tolerance, &trace);
-            board.worker_done(result.status, result.exchange.imported > 0, at_race_tolerance);
+            // A cutoff from the pool bounds the search as an import does.
+            board.worker_done(result.status,
+                              result.exchange.imported > 0 || result.exchange.cutoffs > 0,
+                              at_race_tolerance);
             return result;
         });
     const bool time_limit_reached = limited && Clock::now() >= deadline;

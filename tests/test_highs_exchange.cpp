@@ -235,6 +235,8 @@ TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") 
             CHECK(is_feasible(model, result.solution));
         }
         CHECK(result.exchange.publish_refused == 0);
+        // Every worker's HiGHS polled the pool, whatever it found there.
+        CHECK(result.exchange.polls > 0);
         published += result.exchange.published;
     }
     // Which worker publishes first is the scheduler's business; that someone

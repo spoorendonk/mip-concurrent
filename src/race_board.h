@@ -105,8 +105,9 @@ public:
     void check_gap();
 
     // A MIP worker's run has returned with `status`; `imported` says whether
-    // it took any solution from the pool, and `at_race_tolerance` whether it
-    // ran at the race's (loosest) feasibility tolerance.
+    // it took any solution from the pool or searched under the pool's best
+    // objective as a cutoff, and `at_race_tolerance` whether it ran at the
+    // race's (loosest) feasibility tolerance.
     // - Optimal, or infeasible after an import, stops the race as optimal,
     //   from a worker at the race's tolerance only: a tighter one proves a
     //   bound a looser solution can beat.

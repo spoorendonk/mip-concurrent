@@ -47,8 +47,9 @@ struct OriginalModel {
     // non-finite entry.
     //
     // Mirrors HiGHS's `HighsMipSolver::solutionFeasible`, the check HiGHS
-    // applies to a solution supplied through `kCallbackMipUserSolution`, so a
-    // solution this accepts is one a HiGHS worker's import accepts.  Two
+    // applies in the original space to every new incumbent, imports
+    // included, so a solution this accepts is one a HiGHS worker's import
+    // accepts, unless the worker's presolve has cut it off.  Two
     // readings where the reference is not reproducible without HiGHS types:
     // row activities and the objective are summed in `long double` rather
     // than HiGHS's double-double `HighsCDouble`, which can only differ within

@@ -232,6 +232,7 @@ add_executable(mip_concurrent_tests
     tests/test_exchange_side.cpp
     tests/test_heuristics_core.cpp
     tests/test_highs_exchange.cpp
+    tests/test_highs_external_exchange.cpp
     tests/test_highs_heuristics.cpp
     tests/test_highs_link.cpp
     tests/test_highs_portfolio.cpp

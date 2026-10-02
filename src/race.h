@@ -74,6 +74,7 @@ std::string_view to_string(WorkerStatus status);
 // One worker's traffic through the race's solution exchange; all zero when
 // the race has none.  Publishes count what the pool admitted, imports what
 // the worker supplied to its engine, split by whether the engine adopted it.
+// The rest is a MIP worker's polling of the pool from inside its engine.
 struct ExchangeCounts {
     std::size_t published = 0;
     // Of `published`, those that improved the pool's best objective.
@@ -82,6 +83,18 @@ struct ExchangeCounts {
     std::size_t publish_refused = 0;
     std::size_t imported = 0;
     std::size_t import_rejected = 0;
+    // Times the pool's best objective, applied as a cutoff, lowered the
+    // engine's objective limit beyond what its own incumbent set.  A worker
+    // with a cutoff has, like one with an import, searched only for
+    // solutions better than one the pool holds.
+    std::size_t cutoffs = 0;
+    // Polls of the pool, every node or so.  One that finds the pool's
+    // version unchanged is a single atomic load, not timed: reading a clock
+    // would cost more.  `poll_s` is the time spent applying cutoffs after a
+    // changed version, `import_s` the time spent pulling and importing.
+    std::size_t polls = 0;
+    double poll_s = 0.0;
+    double import_s = 0.0;
 };
 
 // What one worker leaves behind.  Written by that worker's thread only, read
