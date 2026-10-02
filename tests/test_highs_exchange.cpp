@@ -195,6 +195,40 @@ TEST_CASE("a published solution becomes another worker's primal bound by import"
     REQUIRE(importer.exchange.published == importer.exchange.new_best);
 }
 
+TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense",
+          "[highs][exchange]") {
+    // Alone on the pool, every cutoff the worker polls is its own incumbent,
+    // computed in the original space (sense * objective, offset included)
+    // and converted back, an ulp or so off HiGHS's own reduced bound.  bell5
+    // finds dozens of incumbents, and with its costs in thirds and an offset
+    // the round trip is inexact (without the patch's margin, cutoffs counted
+    // here in both senses).  None may count as a cutoff, which would make the
+    // race treat the worker's proofs as made under the pool's.
+    const ObjSense sense = GENERATE(ObjSense::kMinimize, ObjSense::kMaximize);
+    INFO((sense == ObjSense::kMinimize ? "min" : "max"));
+    HighsLp model = read(kInstancesDir + "/bell5.mps");
+    // Thirds, which no double holds exactly.
+    for (double& cost : model.col_cost_) {
+        cost /= 3.0;
+    }
+    model.sense_ = sense;
+    model.offset_ = 1234.5678901;
+    if (sense == ObjSense::kMaximize) {
+        for (double& cost : model.col_cost_) {
+            cost = -cost;
+        }
+    }
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const WorkerResult alone = run_on_pool(model, pool, 0, WorkerConfig{});
+    INFO(alone.detail);
+    REQUIRE(alone.status == WorkerStatus::kOptimal);
+    REQUIRE(alone.exchange.new_best >= 2);
+    REQUIRE(alone.exchange.polls > 0);
+    REQUIRE(alone.exchange.cutoffs == 0);
+    REQUIRE(alone.exchange.imported == 0);
+}
+
 TEST_CASE("an import the worker's engine refuses counts as rejected", "[highs][exchange]") {
     // (1 - 5e-7, 0) is within the pool's tolerance of 1e-6 on the row and on
     // integrality, and outside a worker's 1e-9.  Its objective, 1 - 5e-7, is

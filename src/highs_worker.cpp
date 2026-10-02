@@ -298,9 +298,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                      "mip-concurrent worker %d exchange: published %zu (%zu new best, %zu "
                      "refused), imported %zu, import rejected %zu, cutoffs %zu, polls %zu, "
-                     "poll %.6f s, import %.6f s\n",
+                     "cutoff %.6f s, import %.6f s\n",
                      worker, c.published, c.new_best, c.publish_refused, c.imported,
-                     c.import_rejected, c.cutoffs, c.polls, c.poll_s, c.import_s);
+                     c.import_rejected, c.cutoffs, c.polls, c.cutoff_s, c.import_s);
     }
     return result;
 }

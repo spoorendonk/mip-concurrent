@@ -888,8 +888,8 @@ class RaceScoring(unittest.TestCase):
                 os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
             ) as f:
                 f.writelines(
-                    f"overhead    {w} {p:.17g} {i:.17g} {r:.17g}\n"
-                    for w, (p, i, r) in enumerate(rows)
+                    f"overhead    {w} {c:.17g} {i:.17g} {r:.17g}\n"
+                    for w, (c, i, r) in enumerate(rows)
                 )
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)

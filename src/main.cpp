@@ -92,12 +92,12 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     } else {
         std::println("winner      none");
     }
-    // Each HiGHS worker's exchange overhead: seconds polling and importing,
-    // beside its run time (see `ExchangeCounts`).
+    // Each HiGHS worker's exchange overhead: seconds applying the pool's
+    // cutoffs and importing, beside its run time (see `ExchangeCounts`).
     for (std::size_t i = 0; i < race.workers.size(); ++i) {
         const mip_concurrent::WorkerResult& r = race.workers[i];
         if (r.kind == mip_concurrent::WorkerKind::kMip) {
-            std::println("overhead    {} {:.17g} {:.17g} {:.17g}", i, r.exchange.poll_s,
+            std::println("overhead    {} {:.17g} {:.17g} {:.17g}", i, r.exchange.cutoff_s,
                          r.exchange.import_s, r.run_time_s);
         }
     }

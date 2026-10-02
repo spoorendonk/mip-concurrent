@@ -90,10 +90,11 @@ struct ExchangeCounts {
     std::size_t cutoffs = 0;
     // Polls of the pool, every node or so.  One that finds the pool's
     // version unchanged is a single atomic load, not timed: reading a clock
-    // would cost more.  `poll_s` is the time spent applying cutoffs after a
-    // changed version, `import_s` the time spent pulling and importing.
+    // would cost more.  `cutoff_s` is the time spent applying cutoffs after
+    // a changed version, `import_s` the time spent pulling and importing;
+    // the untimed polls are in neither.
     std::size_t polls = 0;
-    double poll_s = 0.0;
+    double cutoff_s = 0.0;
     double import_s = 0.0;
 };
 

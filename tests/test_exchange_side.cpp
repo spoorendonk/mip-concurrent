@@ -224,6 +224,6 @@ TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
     REQUIRE(counts.cutoffs == 2);
     REQUIRE(counts.imported == 3);
     REQUIRE(counts.import_rejected == 1);
-    REQUIRE(counts.poll_s == 0.25);
+    REQUIRE(counts.cutoff_s == 0.25);
     REQUIRE(counts.import_s == 0.5);
 }

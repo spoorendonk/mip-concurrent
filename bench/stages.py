@@ -108,7 +108,8 @@ PIN_RE = re.compile(
 )
 # The race's output lines this driver reads (src/cli.h documents them).
 RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
-# A HiGHS worker's exchange cost: `overhead <worker> <poll s> <import s> <run s>`.
+# A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
+# Polls that find the pool unchanged (one atomic load each) are not timed.
 OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
 # status rules (time limit, optimal) read a race as they read HiGHS.
@@ -765,7 +766,7 @@ def parse_race_log(ph: ModuleType, path: str):
 
 
 def exchange_overhead(path: str) -> float | None:
-    """A race's exchange overhead: its workers' poll and import time as a
+    """A race's exchange overhead: its workers' cutoff and import time as a
     share of their run time, or None for a log without overhead lines (a
     build from before Stage 2, a killed race)."""
     with open(path) as f:

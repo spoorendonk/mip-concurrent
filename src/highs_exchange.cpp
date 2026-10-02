@@ -56,7 +56,7 @@ ExchangeCounts ExchangeSide::finish(const HighsExternalExchange& hook) const {
     counts.import_rejected = static_cast<std::size_t>(hook.import_rejects);
     counts.cutoffs = static_cast<std::size_t>(hook.cutoffs);
     counts.polls = static_cast<std::size_t>(hook.polls);
-    counts.poll_s = hook.cutoff_time;
+    counts.cutoff_s = hook.cutoff_time;
     counts.import_s = hook.import_time;
     return counts;
 }
