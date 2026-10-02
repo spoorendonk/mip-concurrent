@@ -1,0 +1,946 @@
+#!/usr/bin/env python3
+"""Per-stage benchmark: Stage 0's HiGHS arms and the race's arms, one tree.
+
+A thin driver over mip-heuristics' benchmark harness, taken from the pinned
+dependency (never copied into this repository):
+
+    bench/stages.py run      run the arms into a results tree (resumable)
+    bench/stages.py run --dry-run   print the commands, run nothing
+    bench/stages.py report   score every arm in a tree side by side
+
+Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, single
+thread, run by the harness's own `run_benchmark.py`.  The race arms
+(`stage1`, `stage1-noexchange`, `stage1-noheur`) run `mip-concurrent`, whose
+incumbent trace this driver turns into the harness's own `SolveResult`, so
+every arm is scored by the same harness functions.
+
+Two suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
+at 60 s, run at every stage; and `full`, the harness's 233 MIPFEAS instances
+at 600 s, run once at the last stage.
+
+Before the first solve `run` checks every binary, the MIPLIB directory and
+the instance list, then stages the binaries and the harness at the pinned
+commit into `<output>/_harness/`.  `pre-push` runs `rm -rf build`, and a
+campaign that ran binaries and scripts out of `build/` would lose them
+mid-run; the staged copies also pin which binary each arm was measured with,
+and a resume refuses an arm whose binary changed.
+
+The harness's arms run one harness process per instance, `--jobs` at a time
+(each a single thread).  The race arms then run one race at a time, since a
+race uses `--workers` + 2 threads.  See bench/README.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import contextlib
+import csv
+import fcntl
+import hashlib
+import importlib
+import io
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from datetime import datetime, timezone
+from types import ModuleType
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_VANILLA = "/usr/local/bin/highs"
+DEFAULT_LOCK = "/tmp/bench.lock"
+# Harness config names: `vanilla` is the unpatched binary, `all` sets no
+# option on the patched one and so runs its shipped defaults.  In this order,
+# as the harness runs them.
+HARNESS_ARMS = ("all", "vanilla")
+# Race arms: mip-concurrent's flags beyond the model, the limit, --workers
+# and --seed.  The default race adds one LocalMIP and one FJ thread.
+RACE_ARMS = {
+    "stage1": (),
+    "stage1-noexchange": ("--no-exchange", "--no-heuristics"),
+    "stage1-noheur": ("--no-heuristics",),
+}
+ARMS = ("vanilla", "all", *RACE_ARMS)
+HEURISTIC_THREADS = 2
+DEFAULT_WORKERS = 8
+SUITES = {
+    "smoke": {
+        "instances": os.path.join(REPO, "bench", "smoke", "instances.txt"),
+        "time_limit": 60.0,
+        "output": os.path.join(REPO, "bench", "results", "smoke"),
+    },
+    # The harness's instances_mipfeas.txt, resolved where the harness lies.
+    "full": {
+        "instances": None,
+        "time_limit": 600.0,
+        "output": os.path.join(REPO, "bench", "results", "full"),
+    },
+}
+# What `run` stages from the pinned mip-heuristics tree: the harness, and the
+# HiGHS tag file `run_benchmark.py` checks the vanilla binary's version against.
+HARNESS_PATHS = ("bench", "cmake/FetchHiGHS.cmake")
+PIN_RE = re.compile(
+    r"FetchContent_Declare\(\s*mip_heuristics\b[^)]*?GIT_TAG\s+([0-9a-f]{40})\b"
+)
+# The race's output lines this driver reads (src/cli.h documents them).
+RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
+# The race's status, as HiGHS's Solving report words it, so the harness's
+# status rules (time limit, optimal) read a race as they read HiGHS.
+RACE_STATUS = {
+    "optimal": "Optimal",
+    "infeasible": "Infeasible",
+    "unbounded": "Unbounded",
+    "unbounded or infeasible": "Primal infeasible or unbounded",
+    "time limit": "Time limit reached",
+    "interrupted": "Interrupted",
+    "error": "Error",
+}
+
+
+def die(msg: str) -> None:
+    sys.exit(f"stages: {msg}")
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def pinned_sha() -> str:
+    with open(os.path.join(REPO, "CMakeLists.txt")) as f:
+        m = PIN_RE.search(f.read())
+    if not m:
+        die("no 40-character GIT_TAG for mip_heuristics in CMakeLists.txt")
+    return m.group(1)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def build_source(build_dir: str, pin: str) -> str:
+    """The fetched mip-heuristics tree of a configured build, at the pin."""
+    src = os.path.join(build_dir, "_deps", "mip_heuristics-src")
+    if not os.path.isdir(build_dir):
+        die(f"no configured build at {build_dir}; run: cmake -B build ...")
+    if not os.path.isdir(src):
+        die(
+            f"no fetched mip-heuristics source at {src}; "
+            "configure the build first: cmake -B build ..."
+        )
+    head = subprocess.run(
+        ["git", "-C", src, "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if head != pin:
+        die(
+            f"mip-heuristics source at {src} is at {head or 'no commit'}, "
+            f"CMakeLists.txt pins {pin}; reconfigure and rebuild"
+        )
+    return src
+
+
+def built_binary(build_dir: str, arm: str) -> str:
+    """The binary a configured build provides for a new `arm`."""
+    if arm == "all":
+        path, what = os.path.join(build_dir, "bin", "highs"), "patched binary"
+    else:
+        path, what = os.path.join(build_dir, "mip-concurrent"), "race binary"
+    if not os.access(path, os.X_OK):
+        die(f"no {what} at {path}; build first: cmake --build build")
+    return path
+
+
+def import_harness(bench: str, module: str) -> ModuleType:
+    """A module of the pinned harness, imported from where it lies."""
+    sys.path.insert(0, bench)
+    return importlib.import_module(module)
+
+
+def machine() -> dict[str, object]:
+    model = ""
+    with contextlib.suppress(OSError), open("/proc/cpuinfo") as f:
+        model = next(
+            (ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), ""
+        )
+    return {"host": platform.node(), "cpu": model, "hw_threads": os.cpu_count()}
+
+
+def manifest_path(output: str) -> str:
+    return os.path.join(output, "_harness", "manifest.json")
+
+
+def read_manifest(output: str) -> dict | None:
+    if not os.path.exists(manifest_path(output)):
+        return None
+    with open(manifest_path(output)) as f:
+        return json.load(f)
+
+
+def write_manifest(output: str, manifest: dict) -> None:
+    tmp = manifest_path(output) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, manifest_path(output))
+
+
+def checkout_state() -> dict[str, object]:
+    dirty = git("-C", REPO, "status", "--porcelain", "--untracked-files=no")
+    return {"commit": git("-C", REPO, "rev-parse", "HEAD"), "dirty": bool(dirty)}
+
+
+def race_threads(arm: str, workers: int) -> int:
+    return workers + (0 if "--no-heuristics" in RACE_ARMS[arm] else HEURISTIC_THREADS)
+
+
+def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) -> None:
+    """Refuse a resume that would mix measurements in one tree.
+
+    What decides a run's numbers must match, per arm already in the tree: its
+    binary byte for byte (the staged copy, or the vanilla binary), and for a
+    race arm its flags and worker count; and the time limit, tree-wide.  What
+    only selects or schedules work is recorded per invocation and may change:
+    the arms (adding a stage's arms is how the tree grows), seeds, the
+    instance list, the MIPLIB directory, --jobs and the checkout state.
+    """
+    mismatches = []
+
+    def compare(key: str, tree, this) -> None:
+        if tree != this:
+            mismatches.append(f"{key}: tree has {tree!r}, this run has {this!r}")
+
+    compare("time_limit", manifest["time_limit"], tl)
+    for arm, binary in arms.items():
+        known = manifest["arms"].get(arm)
+        if known is None:
+            continue
+        compare(f"{arm} sha256", known["sha256"], sha256(binary))
+        if arm in RACE_ARMS:
+            compare(f"{arm} args", known["args"], list(RACE_ARMS[arm]))
+            compare(f"{arm} workers", known["workers"], workers)
+    if mismatches:
+        die(
+            "refusing to resume into a tree measured differently:\n  "
+            + "\n  ".join(mismatches)
+        )
+
+
+def stage_harness(harness: str, src: str, pin: str) -> None:
+    """Extract the harness at `pin` into `harness`."""
+    # `filter=` below arrived in 3.12 and was backported to 3.10.12 / 3.11.4.
+    if not hasattr(tarfile, "data_filter"):
+        die(f"Python {platform.python_version()} lacks tarfile filters; need 3.10.12+")
+    os.makedirs(harness, exist_ok=True)
+    archive = subprocess.run(
+        ["git", "-C", src, "archive", "--format=tar", pin, *HARNESS_PATHS],
+        check=True,
+        capture_output=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(os.path.join(harness, "mip-heuristics"), filter="data")
+
+
+def staged_path(harness: str, arm: str, source: str) -> str:
+    """Where a new arm's binary is staged: one patched HiGHS per tree, and
+    one race binary per build, shared by the race arms staged from it."""
+    if arm == "all":
+        return os.path.join(harness, "highs")
+    return os.path.join(harness, f"mip-concurrent-{sha256(source)[:12]}")
+
+
+def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, object]:
+    """The manifest's record of an arm: what decides its numbers."""
+    record: dict[str, object] = {"binary": binary, "sha256": sha256(binary)}
+    if arm in RACE_ARMS:
+        record |= {
+            "args": list(RACE_ARMS[arm]),
+            "workers": workers,
+            "threads": race_threads(arm, workers),
+            "mip_heuristics": pin,
+            "mip_concurrent": checkout_state(),
+        }
+    else:
+        record["threads"] = 1
+        if arm == "all":
+            record["mip_heuristics"] = pin
+    return record
+
+
+def load_instances(path: str) -> list[str]:
+    """The harness's list format: one name per line, `#` starts a comment."""
+    with open(path) as f:
+        return [n for n in (ln.split("#", 1)[0].strip() for ln in f) if n]
+
+
+def log_path(output: str, arm: str, seed: int, name: str) -> str:
+    return os.path.join(output, arm, f"seed{seed}", f"{name}.log")
+
+
+def pending(output: str, name: str, seeds: list[int], arms) -> bool:
+    """Whether any (arm, seed) of `name` lacks a non-empty log: the harness's resume rule."""
+    logs = (log_path(output, a, s, name) for a in arms for s in seeds)
+    return not all(os.path.exists(p) and os.path.getsize(p) > 0 for p in logs)
+
+
+def probe_race_binary(path: str) -> None:
+    """Refuse a race binary that does not print the incumbent trace."""
+    usage = subprocess.run(
+        [path, "--help"], capture_output=True, text=True, check=False, timeout=60
+    )
+    if usage.returncode != 0 or "incumbent" not in usage.stdout:
+        die(
+            f"{path} is not a mip-concurrent that prints its incumbent trace; "
+            "rebuild: cmake --build build"
+        )
+
+
+def preflight(
+    rb: ModuleType, arms: dict[str, str], data_dir: str | None, instances: list[str]
+) -> str:
+    """Refuse bad inputs before anything is staged, with the harness's own probes.
+
+    The harness would refuse its binaries too, but only inside each
+    instance's process, and it skips instances it cannot find with a
+    warning.  Returns the MIPLIB directory, resolved the way the harness
+    resolves it.
+    """
+    for arm, binary in arms.items():
+        if arm == "vanilla" and not os.access(binary, os.X_OK):
+            die(f"no vanilla binary at {binary}; set VANILLA_HIGHS or --vanilla")
+        try:
+            if arm == "vanilla":
+                rb.check_binary(binary, flag="--vanilla-binary", expect_patched=False)
+            elif arm == "all":
+                rb.check_binary(binary, flag="--binary", expect_patched=True)
+        except ValueError as exc:
+            die(str(exc))
+        if arm in RACE_ARMS:
+            probe_race_binary(binary)
+    data_dir = os.path.abspath(rb.resolve_data_dir(data_dir))
+    if not os.path.isdir(data_dir):
+        die(
+            f"no MIPLIB directory at {data_dir}; set MIPLIB_DIR or --data-dir "
+            "(mip-heuristics' bench/download_miplib.sh fetches the collection)"
+        )
+    missing = [n for n in instances if rb.find_instance_file(n, data_dir) is None]
+    if missing:
+        die(
+            f"{len(missing)} of {len(instances)} instances not found in {data_dir}: "
+            + " ".join(missing[:5])
+            + (" ..." if len(missing) > 5 else "")
+        )
+    return data_dir
+
+
+@contextlib.contextmanager
+def bench_lock(path: str | None):
+    """Hold an exclusive flock for the whole run, so timed runs do not overlap.
+
+    Yields the locked descriptor, which every solver process inherits: a
+    flock belongs to the open file, so it stays held until the driver *and*
+    every process it started have exited.  A driver killed with SIGKILL
+    therefore cannot free the lock under running solves, and a rerun waits
+    for the orphans instead of starting a second process on their instances.
+    """
+    if not path:
+        yield None
+        return
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                f"stages: waiting for {path} (another timed run holds it)", flush=True
+            )
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield f.fileno()
+
+
+def resolve_defaults(args: argparse.Namespace, output: str) -> None:
+    """An explicit --time-limit, else the tree's own, else the suite's."""
+    if args.time_limit is None:
+        manifest = read_manifest(output)
+        args.time_limit = (
+            manifest["time_limit"] if manifest else SUITES[args.suite]["time_limit"]
+        )
+
+
+def run_race(
+    binary: str,
+    model: str,
+    log: str,
+    args: argparse.Namespace,
+    arm: str,
+    seed: int,
+    rb: ModuleType,
+    lock_fd: int | None,
+) -> bool:
+    """One race into `log`, recorded with the harness's own log writers.
+
+    A completed race is a `.log`; a failed one a `.log.err`, retried on
+    resume; one the runner had to kill, at the harness's own limit of
+    1.5 x the time limit + 120 s, a `.log` with the harness's kill marker,
+    scored as killed.  The race prints its trace only at the end, so a
+    killed race has no incumbents.
+    """
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = race_command(binary, model, args, arm, seed)
+    header = "$ " + shlex.join(cmd) + "\n"
+    kill_after = args.time_limit * 1.5 + 120
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=kill_after,
+            pass_fds=() if lock_fd is None else (lock_fd,),
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        rb.record_partial(log, header + partial, kill_after)
+        return True
+    output = header + proc.stdout
+    if proc.stderr:
+        output += "\n--- stderr ---\n" + proc.stderr
+    if proc.returncode != 0 or not re.search(r"(?m)^status\s", proc.stdout):
+        rb.record_failure(
+            log, output + f"\n--- runner ---\n{binary} exited {proc.returncode}\n"
+        )
+        return False
+    rb.write_log(log, output)
+    return True
+
+
+def race_command(
+    binary: str, model: str, args: argparse.Namespace, arm: str, seed: int
+) -> list[str]:
+    return [
+        binary,
+        model,
+        "--time-limit",
+        f"{args.time_limit:g}",
+        "--workers",
+        str(args.workers),
+        "--seed",
+        str(seed),
+        *RACE_ARMS[arm],
+    ]
+
+
+def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
+    output = os.path.abspath(args.output)
+    resolve_defaults(args, output)
+    harness = os.path.join(output, "_harness")
+    staged_bench = os.path.join(harness, "mip-heuristics", "bench")
+    pin = pinned_sha()
+    manifest = read_manifest(output)
+    if manifest is not None and "arms" not in manifest:
+        die(f"{output} was written by bench/stage0.py; start a new --output")
+    known = manifest["arms"] if manifest else {}
+    arms = list(dict.fromkeys(args.arms))
+    new = [a for a in arms if a not in known and a != "vanilla"]
+    if manifest is not None and "all" in new and manifest["mip_heuristics"] != pin:
+        die(
+            f"the tree's harness is at mip-heuristics {manifest['mip_heuristics']}, "
+            f"CMakeLists.txt pins {pin}; `all` is measured at the harness's pin"
+        )
+    # A build is needed only for what must be staged.
+    src = build_source(args.build_dir, pin) if manifest is None or new else None
+    bench = staged_bench if manifest is not None else os.path.join(src, "bench")
+    # The binary each arm runs, and for a new arm the build's it is staged from.
+    binaries = {
+        a: (
+            os.path.abspath(args.vanilla)
+            if a == "vanilla"
+            else known[a]["binary"]
+            if a in known
+            else built_binary(args.build_dir, a)
+        )
+        for a in arms
+    }
+    if manifest is not None:
+        check_resume(manifest, binaries, args.workers, args.time_limit)
+    instances = load_instances(
+        args.instances or os.path.join(bench, "instances_mipfeas.txt")
+    )
+    rb = import_harness(bench, "run_benchmark")
+    data_dir = preflight(rb, binaries, args.data_dir, instances)
+    staged = {
+        a: staged_path(harness, a, b) if a in new else b for a, b in binaries.items()
+    }
+
+    harness_arms = [a for a in HARNESS_ARMS if a in arms]
+    race_arms = [a for a in RACE_ARMS if a in arms]
+    harness_todo = [
+        n for n in instances if pending(output, n, args.seeds, harness_arms)
+    ]
+    race_todo = [
+        (n, a, s)
+        for n in instances
+        for a in race_arms
+        for s in args.seeds
+        if pending(output, n, [s], [a])
+    ]
+    todo = [n for n in instances if pending(output, n, args.seeds, arms)]
+    runner_dir = os.path.join(harness, "runner")
+    common = [
+        sys.executable,
+        os.path.join(staged_bench, "run_benchmark.py"),
+        *(["--binary", staged["all"]] if "all" in staged else []),
+        *(["--vanilla-binary", staged["vanilla"]] if "vanilla" in staged else []),
+        "--data-dir",
+        data_dir,
+        "--time-limit",
+        f"{args.time_limit:g}",
+        "--output",
+        output,
+        "--configs",
+        *harness_arms,
+        "--seeds",
+        *map(str, args.seeds),
+        "--threads",
+        "1",
+        "--skip-existing",
+        "--interleave",
+    ]
+
+    def harness_command(name: str) -> list[str]:
+        return [*common, "--instances", os.path.join(runner_dir, f"{name}.txt")]
+
+    def model(name: str) -> str:
+        return rb.find_instance_file(name, data_dir)
+
+    if args.dry_run:
+        print("stages dry run: nothing is staged or solved")
+        if manifest is None:
+            print(
+                f"stage  mip-heuristics {pin} {' '.join(HARNESS_PATHS)} -> {harness}/mip-heuristics"
+            )
+        else:
+            print(f"staged {harness} (mip-heuristics {manifest['mip_heuristics']})")
+        for path in dict.fromkeys(staged[a] for a in new):
+            users = [a for a in new if staged[a] == path]
+            print(f"stage  {binaries[users[0]]} -> {path} ({' '.join(users)})")
+        print(f"arms   {' '.join(arms)}")
+        print(f"jobs   {args.jobs} (one harness process per pending instance)")
+        if race_arms:
+            print(f"races  one at a time, {args.workers} workers")
+        print(f"pending {len(todo)}/{len(instances)}")
+        for name in harness_todo if harness_arms else []:
+            print("$ " + shlex.join(harness_command(name)))
+        for name, arm, seed in race_todo:
+            print(
+                "$ "
+                + shlex.join(race_command(staged[arm], model(name), args, arm, seed))
+            )
+        return
+
+    if manifest is None:
+        stage_harness(harness, src, pin)
+        manifest = {
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "mip_concurrent": checkout_state(),
+            "mip_heuristics": pin,
+            "time_limit": args.time_limit,
+            "machine": machine(),
+            "arms": {},
+            "invocations": [],
+        }
+    for a in arms:
+        # Race arms staged from one build share one copy, named by its hash.
+        if a in new and (a == "all" or not os.path.exists(staged[a])):
+            shutil.copy2(binaries[a], staged[a])
+        if a not in manifest["arms"]:
+            manifest["arms"][a] = arm_record(a, staged[a], pin, args.workers)
+    instance_list = os.path.abspath(
+        args.instances or os.path.join(staged_bench, "instances_mipfeas.txt")
+    )
+    manifest["invocations"].append(
+        {
+            "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "arms": arms,
+            "jobs": args.jobs,
+            "seeds": args.seeds,
+            "instances": {"path": instance_list, "sha256": sha256(instance_list)},
+            "data_dir": data_dir,
+            "mip_concurrent": checkout_state(),
+        }
+    )
+    write_manifest(output, manifest)
+    print(
+        f"stages: {len(todo)}/{len(instances)} instances pending, arms {' '.join(arms)}, "
+        f"seeds {args.seeds}, {args.time_limit:g} s, {args.jobs} jobs -> {output}",
+        flush=True,
+    )
+    os.makedirs(runner_dir, exist_ok=True)
+    deadline = (
+        None if args.wall_time_budget is None else time.time() + args.wall_time_budget
+    )
+    progress = {"done": 0, "failed": 0}
+    total = (len(harness_todo) if harness_arms else 0) + len(race_todo)
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def launchable() -> bool:
+        # The budget stops launching, as the harness's own does; a run
+        # already launched goes to the end.
+        return not stop.is_set() and (deadline is None or time.time() < deadline)
+
+    def report(what: str, ok: bool, where: str) -> None:
+        with lock:
+            progress["done"] += 1
+            progress["failed"] += not ok
+            print(
+                f"[{progress['done']}/{total}] {what}: {'ok' if ok else 'FAILED'}"
+                + ("" if ok else f" (see {where})"),
+                flush=True,
+            )
+
+    def one(name: str) -> None:
+        if not launchable():
+            return
+        cmd = harness_command(name)
+        with open(cmd[-1], "w") as lst:
+            lst.write(name + "\n")
+        with open(os.path.join(runner_dir, f"{name}.out"), "w") as out:
+            rc = subprocess.run(
+                cmd,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=False,
+                pass_fds=() if lock_fd is None else (lock_fd,),
+            ).returncode
+        ok = rc == 0 and not pending(output, name, args.seeds, harness_arms)
+        report(name, ok, f"{runner_dir}/{name}.out and any .log.err")
+
+    try:
+        if harness_arms:
+            with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+                list(pool.map(one, harness_todo))
+        # One race at a time: each takes --workers + 2 threads.
+        for name, arm, seed in race_todo:
+            if not launchable():
+                break
+            log = log_path(output, arm, seed, name)
+            ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
+            report(f"{name} {arm} seed{seed}", ok, f"{log}.err")
+    except KeyboardInterrupt:
+        # The running solves got the SIGINT too; launch nothing more.
+        stop.set()
+        raise
+    left = sum(pending(output, n, args.seeds, arms) for n in instances)
+    print(
+        f"stages: {left}/{len(instances)} instances pending"
+        + ("; rerun the same command to resume" if left else "")
+    )
+    if progress["failed"]:
+        sys.exit(1)
+
+
+def harness_bench(output: str, build_dir: str) -> str:
+    staged = os.path.join(output, "_harness", "mip-heuristics", "bench")
+    if os.path.isdir(staged):
+        return staged
+    return os.path.join(build_source(build_dir, pinned_sha()), "bench")
+
+
+def parse_race_log(ph: ModuleType, path: str):
+    """A race's log as the harness's `SolveResult`, so its functions score it.
+
+    The incumbents are the race's trace; status, bounds, gap and time come
+    from the race's result lines.  A killed race carries the harness's kill
+    marker and no result, as a killed HiGHS run carries no Solving report.
+    """
+    with open(path) as f:
+        text = f.read()
+    r = ph.SolveResult()
+    r.killed = "\n--- runner ---\nTIMEOUT: process killed" in text
+    for line in text.splitlines():
+        m = RACE_LINE_RE.match(line)
+        if not m:
+            continue
+        key, value = m.groups()
+        if key == "status":
+            r.status = RACE_STATUS.get(value.split(" (", 1)[0], value)
+        elif key == "objective":
+            r.primal_bound = float(value)
+        elif key == "dual bound":
+            r.dual_bound = float(value)
+        elif key == "gap":
+            r.gap = float(value.rstrip("%")) / 100.0
+        elif key == "time":
+            r.solve_time = float(value)
+        else:
+            t, z, _worker = value.split()
+            r.incumbents.append(ph.Incumbent(float(t), float(z), "", 0))
+    return r
+
+
+def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
+    """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays them out."""
+    out: dict[int, dict] = {}
+    arm_dir = os.path.join(output, arm)
+    for seed_dir in sorted(os.listdir(arm_dir)):
+        if not seed_dir.startswith("seed"):
+            continue
+        seed = int(seed_dir.removeprefix("seed"))
+        logs = os.path.join(arm_dir, seed_dir)
+        out[seed] = {
+            f.removesuffix(".log"): parse_race_log(ph, os.path.join(logs, f))
+            for f in sorted(os.listdir(logs))
+            if f.endswith(".log")
+        }
+    return out
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    """The harness's own summary of its arms, then every arm side by side and a per-run CSV."""
+    output = os.path.abspath(args.output)
+    resolve_defaults(args, output)
+    bench = harness_bench(output, args.build_dir)
+    arms = args.arms or [a for a in ARMS if os.path.isdir(os.path.join(output, a))]
+    harness_arms = [a for a in HARNESS_ARMS if a in arms]
+    selection = ["--instances", args.instances] if args.instances else []
+    if harness_arms:
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(bench, "analyze_results.py"),
+                output,
+                "--configs",
+                *harness_arms,
+                "--time-limit",
+                f"{args.time_limit:g}",
+                "--summary",
+                *selection,
+            ],
+            check=True,
+        )
+    # The pinned harness's parser, reference objectives, seed aggregation and
+    # win count, so these columns cannot drift from its own.
+    ar = import_harness(bench, "analyze_results")
+    ph = import_harness(bench, "parse_highs_log")
+
+    tl = args.time_limit
+    results = ar.load_results(output, harness_arms) if harness_arms else {}
+    for arm in arms:
+        if arm in RACE_ARMS:
+            results[arm] = load_race_results(ph, output, arm)
+    if args.instances:
+        results, _ = ar.filter_results(
+            results, ar.read_instance_list(args.instances), None
+        )
+    instances = ar.get_common_instances(results, arms)
+    z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
+    agg = ar.aggregate_results(results, arms)
+    ref = args.reference if args.reference in arms else None
+
+    def metrics(r, ref_z: float | None) -> dict[str, object]:
+        # Counted at `tl`, so a tree run at a longer limit scores as if cut
+        # there.  "opt. found" is the paper's "reference objective reached":
+        # zero benchmark penalty at the limit, i.e. z* within the script's
+        # six-decimal rounding.  "opt. proven" is the solver closing its gap.
+        t1 = r.time_to_first_feasible
+        # A run without a clean finish counts at the limit: a killed run has
+        # no result, so its solve_time is left at 0.
+        finished = r.status not in ("", "Time limit reached") and not r.killed
+        return {
+            "feasible": t1 is not None and t1 < tl + ph.MIPFEAS_LIMIT_GRACE_S,
+            "t_first": t1,
+            "primal_bound": r.primal_bound,
+            "reference": ref_z,
+            "primal_integral": round(r.mipfeas_integral(tl, ref_z), 6),
+            "opt_found": r.mipfeas_gap_at(tl, ref_z) == 0.0,
+            "opt_proven": r.status == "Optimal" and r.solve_time <= tl,
+            "solve_time": min(r.solve_time, tl) if finished else tl,
+            "status": r.status,
+            "killed": r.killed,
+        }
+
+    per_arm = {a: {i: metrics(agg[a][i], z.get(i)) for i in instances} for a in arms}
+    print(f"\n## Arms ({len(instances)} instances, {tl:g} s, seed-median run)\n")
+    print(
+        "| arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] "
+        f"| wins vs {ref or '-'} | losses vs {ref or '-'} |"
+    )
+    print("|---|---|---|---|---|---|---|---|")
+    for a in arms:
+        ms = list(per_arm[a].values())
+        pi = ar.shifted_geomean([m["primal_integral"] for m in ms], ar.MIPFEAS_SHIFT)
+        t = ar.shifted_geomean([m["solve_time"] for m in ms], 1.0)
+        counts = [
+            sum(bool(m[k]) for m in ms) for k in ("feasible", "opt_found", "opt_proven")
+        ]
+        # Pairwise against the reference, with the harness's own rule:
+        # strictly better final primal bound, ties within 1e-6 to neither.
+        if ref is None or a == ref:
+            wl = ["-", "-"]
+        else:
+            w = ar.count_wins(agg, [a, ref], instances)
+            wl = [str(w[a]), str(w[ref])]
+        print(
+            f"| {a} | {pi:.4f} | {' | '.join(map(str, counts))} | {t:.1f} "
+            f"| {' | '.join(wl)} |"
+        )
+    print(
+        "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
+        " worse final objective than the reference arm."
+    )
+    print("\n### Primal integral per instance\n")
+    print(f"| instance | {' | '.join(arms)} |")
+    print(f"|---|{'---|' * len(arms)}")
+    for i in instances:
+        cells = (f"{per_arm[a][i]['primal_integral']:.4f}" for a in arms)
+        print(f"| {i} | {' | '.join(cells)} |")
+
+    # The machine-readable per-run table lands in the tree only when the tree
+    # is one `run` made; any other tree (e.g. mip-heuristics' own) needs --csv.
+    csv_path = args.csv
+    if csv_path is None and read_manifest(output) is not None:
+        csv_path = os.path.join(output, "runs.csv")
+    if csv_path is None:
+        print("per-run table: not written (not a tree `run` made; pass --csv PATH)")
+        return
+    with open(csv_path, "w", newline="") as f:
+        w = None
+        for a in arms:
+            for seed, runs in sorted(results.get(a, {}).items()):
+                for i in instances:
+                    if i not in runs:
+                        continue
+                    row = {"config": a, "seed": seed, "instance": i}
+                    row |= metrics(runs[i], z.get(i))
+                    if w is None:
+                        w = csv.DictWriter(f, fieldnames=list(row))
+                        w.writeheader()
+                    w.writerow(row)
+    print(f"per-run table: {csv_path}")
+
+
+def main() -> None:
+    # No bytecode, here or in the harness processes: the harness lies in the
+    # staged tree or the fetched build tree, and a `__pycache__` there would
+    # be a file that a resume or a report changed.
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "report"):
+        s = sub.add_parser(name)
+        s.add_argument(
+            "--suite",
+            choices=SUITES,
+            default="smoke",
+            help="smoke: bench/smoke/instances.txt at 60 s; full: the harness's "
+            "233 MIPFEAS instances at 600 s (default: %(default)s)",
+        )
+        s.add_argument("--output", help="results tree (default: the suite's)")
+        s.add_argument(
+            "--time-limit",
+            type=float,
+            help="seconds per solve (default: the tree's, else the suite's)",
+        )
+        s.add_argument(
+            "--build-dir",
+            default=os.path.join(REPO, "build"),
+            help="configured build (default: %(default)s)",
+        )
+    run, report = sub.choices["run"], sub.choices["report"]
+    run.add_argument("--instances", help="instance list (default: the suite's)")
+    run.add_argument(
+        "--arms",
+        nargs="+",
+        choices=ARMS,
+        default=list(ARMS),
+        help="default: all of them",
+    )
+    run.add_argument("--seeds", type=int, nargs="+", default=[0], help="default: 0")
+    run.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help="HiGHS workers per race; the default race adds LocalMIP and FJ (default: %(default)s)",
+    )
+    run.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 4) // 4),
+        help="harness instances in parallel, one thread each (default: a quarter of the hardware threads, %(default)s)",
+    )
+    run.add_argument(
+        "--wall-time-budget",
+        type=float,
+        metavar="SECONDS",
+        help="stop launching new runs after this",
+    )
+    run.add_argument(
+        "--lock",
+        default=os.environ.get("BENCH_LOCK", DEFAULT_LOCK),
+        help="flock held for the whole run; '' for none (default: $BENCH_LOCK or %(default)s)",
+    )
+    run.add_argument(
+        "--vanilla",
+        default=os.environ.get("VANILLA_HIGHS", DEFAULT_VANILLA),
+        help="unpatched HiGHS of the pinned tag (default: $VANILLA_HIGHS or %(default)s)",
+    )
+    run.add_argument(
+        "--data-dir",
+        help="MIPLIB directory (default: the harness's search: $MIPLIB_DIR, ~/data/miplib, /tmp/miplib)",
+    )
+    run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="check the inputs and print the commands; stage and solve nothing",
+    )
+    report.add_argument(
+        "--instances", help="restrict the tables to this list (default: every instance)"
+    )
+    report.add_argument(
+        "--arms", nargs="+", choices=ARMS, help="default: every arm in the tree"
+    )
+    report.add_argument(
+        "--reference",
+        default="all",
+        choices=ARMS,
+        help="the arm wins and losses count against (default: %(default)s)",
+    )
+    report.add_argument(
+        "--csv",
+        help="per-run CSV (default: <output>/runs.csv for a tree `run` made)",
+    )
+    args = p.parse_args()
+    suite = SUITES[args.suite]
+    args.output = args.output or suite["output"]
+    if args.cmd == "run":
+        args.instances = args.instances or suite["instances"]
+        # Taken before anything is read from the tree, so a run that waited
+        # sees what the previous holder finished.
+        with bench_lock(None if args.dry_run else args.lock) as lock_fd:
+            cmd_run(args, lock_fd)
+    else:
+        cmd_report(args)
+
+
+if __name__ == "__main__":
+    main()

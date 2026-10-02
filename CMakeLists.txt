@@ -280,22 +280,25 @@ catch_discover_tests(mip_concurrent_tests
     TEST_LIST mip_concurrent_tests_PARALLEL
     PROPERTIES TIMEOUT 120)
 
-# bench/stage0.py's correctness tests (bench/test_stage0.py): its dry run,
+# bench/stages.py's correctness tests (bench/test_stages.py): its dry run,
 # its refusals, resume, budget and lock behaviour against a fake vanilla
-# binary, the harness's scoring of a hand-made results tree, and one
-# end-to-end run on two bundled models.  No MIPLIB instance is solved.  One
-# ctest entry per unittest class so they run in parallel; the end-to-end
-# class reports SKIP where no unpatched HiGHS is installed.  3.10.12 is the
-# first 3.10 with tarfile's extraction filters, which stage0.py stages with.
+# binary, the harness's scoring of hand-made results trees, HiGHS's and the
+# race's, and end-to-end runs on two bundled models with the built
+# mip-concurrent.  No MIPLIB instance is solved.  One ctest entry per
+# unittest class so they run in parallel; the end-to-end class with the
+# harness's arms reports SKIP where no unpatched HiGHS is installed.  3.10.12
+# is the first 3.10 with tarfile's extraction filters, which stages.py
+# stages with.
 find_package(Python3 3.10.12 REQUIRED COMPONENTS Interpreter)
-foreach(_case DryRun Failures Resume RunFailure Lock Scoring EndToEnd)
-    add_test(NAME bench_stage0_${_case}
-        COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stage0.${_case}
+foreach(_case DryRun Failures Resume RunFailure Lock Scoring RaceScoring RaceEndToEnd
+        EndToEnd)
+    add_test(NAME bench_stages_${_case}
+        COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stages.${_case}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bench")
-    set_tests_properties(bench_stage0_${_case} PROPERTIES
+    set_tests_properties(bench_stages_${_case} PROPERTIES
         LABELS bench
         SKIP_REGULAR_EXPRESSION "OK \\(skipped="
-        ENVIRONMENT "STAGE0_BUILD_DIR=${CMAKE_BINARY_DIR};STAGE0_INSTANCES_DIR=${MIP_CONCURRENT_INSTANCES_DIR}")
+        ENVIRONMENT "STAGES_BUILD_DIR=${CMAKE_BINARY_DIR};STAGES_INSTANCES_DIR=${MIP_CONCURRENT_INSTANCES_DIR}")
 endforeach()
 
 include(cmake/Lint.cmake)

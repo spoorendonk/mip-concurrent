@@ -1,14 +1,14 @@
-"""Correctness tests for bench/stage0.py, run by ctest (standard library only).
+"""Correctness tests for bench/stages.py, run by ctest (standard library only).
 
 No MIPLIB instance is solved here.  The dry-run and failure tests stop before
 any solve; the resume, budget, failure and lock tests run the real harness
 with a fake vanilla binary (a shell script) and at most the patched binary on
-a bundled model; the scoring test reads a hand-made results tree; the
-end-to-end test solves two of HiGHS's bundled models at a few seconds' limit
-and is skipped where no unpatched HiGHS is installed.
+a bundled model; the scoring tests read hand-made results trees; the
+end-to-end tests solve two of HiGHS's bundled models at a few seconds' limit,
+the harness's arms only where an unpatched HiGHS is installed.
 
-Paths come from ctest's environment (`STAGE0_BUILD_DIR`,
-`STAGE0_INSTANCES_DIR`) and default to this checkout's `build/`.
+Paths come from ctest's environment (`STAGES_BUILD_DIR`,
+`STAGES_INSTANCES_DIR`) and default to this checkout's `build/`.
 """
 
 from __future__ import annotations
@@ -29,20 +29,23 @@ import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STAGE0 = os.path.join(HERE, "stage0.py")
-BUILD = os.environ.get("STAGE0_BUILD_DIR", os.path.join(os.path.dirname(HERE), "build"))
+STAGES = os.path.join(HERE, "stages.py")
+BUILD = os.environ.get("STAGES_BUILD_DIR", os.path.join(os.path.dirname(HERE), "build"))
 INSTANCES = os.environ.get(
-    "STAGE0_INSTANCES_DIR",
+    "STAGES_INSTANCES_DIR",
     os.path.join(BUILD, "_deps", "highs-src", "check", "instances"),
 )
 PATCHED = os.path.join(BUILD, "bin", "highs")
+RACE = os.path.join(BUILD, "mip-concurrent")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
+HARNESS_ARMS = ("all", "vanilla")
+RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur")
 
 
-def stage0(*args: str) -> subprocess.CompletedProcess[str]:
+def stages(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, STAGE0, *args], capture_output=True, text=True, check=False
+        [sys.executable, STAGES, *args], capture_output=True, text=True, check=False
     )
 
 
@@ -115,7 +118,7 @@ def flags(cmd: list[str]) -> dict[str, list[str]]:
     return out
 
 
-class Stage0Case(unittest.TestCase):
+class StagesCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         # Cleanups rather than tearDown, so a test's own cleanups run first
@@ -132,6 +135,9 @@ class Stage0Case(unittest.TestCase):
             f.write("# comment\n" + "".join(n + "\n" for n in names))
         return path
 
+    # Stage 0's arms unless a test names others.
+    arms = HARNESS_ARMS
+
     def run_args(self, *extra: str, **overrides: str) -> list[str]:
         opts = {
             "--output": os.path.join(self.dir, "out"),
@@ -142,22 +148,23 @@ class Stage0Case(unittest.TestCase):
             "--lock": "",
             **{"--" + k.replace("_", "-"): v for k, v in overrides.items()},
         }
-        return ["run", *(x for kv in opts.items() for x in kv), *extra]
+        flat = (x for kv in opts.items() for x in kv)
+        return ["run", *flat, "--arms", *self.arms, *extra]
 
-    def stage0_run(
+    def stages_run(
         self, *extra: str, **overrides: str
     ) -> subprocess.CompletedProcess[str]:
-        return stage0(*self.run_args(*extra, **overrides))
+        return stages(*self.run_args(*extra, **overrides))
 
     def dry_run(
         self, *extra: str, **overrides: str
     ) -> subprocess.CompletedProcess[str]:
-        return self.stage0_run("--dry-run", *extra, **overrides)
+        return self.stages_run("--dry-run", *extra, **overrides)
 
     def popen(self, log: str, *extra: str, **overrides: str) -> subprocess.Popen:
         with open(log, "w") as out:
             return subprocess.Popen(
-                [sys.executable, STAGE0, *self.run_args(*extra, **overrides)],
+                [sys.executable, STAGES, *self.run_args(*extra, **overrides)],
                 stdout=out,
                 stderr=subprocess.STDOUT,
             )
@@ -167,7 +174,7 @@ class Stage0Case(unittest.TestCase):
         self.assertIn(message, proc.stderr)
 
 
-class DryRun(Stage0Case):
+class DryRun(StagesCase):
     def test_commands_carry_the_configuration(self) -> None:
         out = os.path.join(self.dir, "out")
         proc = self.dry_run("--seeds", "3", "4", "--jobs", "3", time_limit="7")
@@ -175,7 +182,7 @@ class DryRun(Stage0Case):
         lines = proc.stdout.splitlines()
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         staged = os.path.join(out, "_harness")
-        self.assertIn(f"stage  {PATCHED} -> {staged}/highs", lines)
+        self.assertIn(f"stage  {PATCHED} -> {staged}/highs (all)", lines)
         self.assertIn("jobs   3 (one harness process per pending instance)", lines)
         self.assertIn("pending 2/2", lines)
         self.assertEqual(len(cmds), 2)
@@ -196,6 +203,48 @@ class DryRun(Stage0Case):
             self.assertIn("--interleave", f)
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
 
+    def test_race_commands_carry_the_configuration(self) -> None:
+        out = os.path.join(self.dir, "out")
+        self.arms = RACE_ARMS
+        proc = self.dry_run("--seeds", "3", "--workers", "5", time_limit="7")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        # One copy of the race binary, named by its hash, for every race arm.
+        staged = [ln for ln in lines if ln.startswith(f"stage  {RACE} -> ")]
+        self.assertEqual(len(staged), 1, lines)
+        self.assertTrue(staged[0].endswith(" (stage1 stage1-noexchange stage1-noheur)"))
+        binary = staged[0].split(" -> ")[1].split(" ")[0]
+        self.assertRegex(binary, rf"^{out}/_harness/mip-concurrent-[0-9a-f]{{12}}$")
+        self.assertIn("races  one at a time, 5 workers", lines)
+        cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
+        expected = [
+            (name, arm_flags)
+            for name in ("flugpl", "egout")
+            for arm_flags in (
+                [],
+                ["--no-exchange", "--no-heuristics"],
+                ["--no-heuristics"],
+            )
+        ]
+        self.assertEqual(len(cmds), len(expected))
+        for cmd, (name, extra) in zip(cmds, expected):
+            model = os.path.join(os.path.abspath(INSTANCES), f"{name}.mps")
+            self.assertEqual(
+                cmd,
+                [
+                    binary,
+                    model,
+                    "--time-limit",
+                    "7",
+                    "--workers",
+                    "5",
+                    "--seed",
+                    "3",
+                    *extra,
+                ],
+            )
+        self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
+
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")
         for arm in ("all", "vanilla"):
@@ -209,7 +258,7 @@ class DryRun(Stage0Case):
         self.assertIn("egout.txt", proc.stdout)
 
 
-class Failures(Stage0Case):
+class Failures(StagesCase):
     def test_missing_build(self) -> None:
         proc = self.dry_run(build_dir=os.path.join(self.dir, "nobuild"))
         self.assertFails(proc, "no configured build at")
@@ -255,39 +304,112 @@ class Failures(Stage0Case):
         proc = self.dry_run(instances=self.instance_list("flugpl", "nosuch"))
         self.assertFails(proc, "1 of 2 instances not found")
 
+    def fake_build(self) -> str:
+        """A build with the pinned source and the patched binary, no race binary."""
+        build = os.path.join(self.dir, "b")
+        os.makedirs(os.path.join(build, "_deps"))
+        os.makedirs(os.path.join(build, "bin"))
+        os.symlink(MH_SRC, os.path.join(build, "_deps", "mip_heuristics-src"))
+        os.symlink(PATCHED, os.path.join(build, "bin", "highs"))
+        return build
 
-class Resume(Stage0Case):
+    def test_missing_race_binary(self) -> None:
+        self.arms = ("stage1",)
+        proc = self.dry_run(build_dir=self.fake_build())
+        self.assertFails(proc, "no race binary at")
+
+    def test_race_binary_without_a_trace(self) -> None:
+        # A mip-concurrent from before the incumbent trace prints no
+        # `incumbent` in its usage, and its runs could not be scored.
+        build = self.fake_build()
+        old = os.path.join(build, "mip-concurrent")
+        with open(old, "w") as f:
+            f.write('#!/bin/sh\necho "usage: mip-concurrent <model>"\n')
+        os.chmod(old, 0o755)
+        self.arms = ("stage1",)
+        proc = self.dry_run(build_dir=build)
+        self.assertFails(proc, "prints its incumbent trace")
+
+    def test_tree_of_the_old_driver(self) -> None:
+        harness = os.path.join(self.dir, "out", "_harness")
+        os.makedirs(harness)
+        with open(os.path.join(harness, "manifest.json"), "w") as f:
+            json.dump({"time_limit": 5.0, "patched_sha256": "x"}, f)
+        proc = self.dry_run()
+        self.assertFails(proc, "was written by bench/stage0.py")
+
+
+class Resume(StagesCase):
     """A zero budget stages the tree and launches nothing, which is what these need."""
 
     def setUp(self) -> None:
         super().setUp()
         self.out = os.path.join(self.dir, "out")
-        first = self.stage0_run("--wall-time-budget", "0", time_limit="5")
+        first = self.stages_run("--wall-time-budget", "0", time_limit="5")
         self.assertEqual(first.returncode, 0, first.stderr)
 
     def test_budget_stops_launching(self) -> None:
         self.assertFalse(os.path.exists(os.path.join(self.out, "all")))
         self.assertFalse(os.path.exists(os.path.join(self.out, "vanilla")))
-        proc = self.stage0_run("--wall-time-budget", "0")
+        proc = self.stages_run("--wall-time-budget", "0")
         self.assertIn("2/2 instances pending; rerun", proc.stdout)
 
     def test_refuses_another_time_limit(self) -> None:
-        proc = self.stage0_run("--wall-time-budget", "0", time_limit="9")
+        proc = self.stages_run("--wall-time-budget", "0", time_limit="9")
         self.assertFails(proc, "time_limit: tree has 5.0, this run has 9.0")
 
     def test_refuses_another_vanilla_binary(self) -> None:
         other = fake_highs(os.path.join(self.dir, "other-highs"), on_solve="true")
-        proc = self.stage0_run("--wall-time-budget", "0", vanilla=other)
-        self.assertFails(proc, "vanilla_sha256: tree has")
+        proc = self.stages_run("--wall-time-budget", "0", vanilla=other)
+        self.assertFails(proc, "vanilla sha256: tree has")
 
     def test_refuses_a_modified_staged_binary(self) -> None:
         with open(os.path.join(self.out, "_harness", "highs"), "ab") as f:
             f.write(b"\0")
-        proc = self.stage0_run("--wall-time-budget", "0")
-        self.assertFails(proc, "patched_sha256: tree has")
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertFails(proc, "all sha256: tree has")
+
+    def manifest(self) -> dict:
+        with open(os.path.join(self.out, "_harness", "manifest.json")) as f:
+            return json.load(f)
+
+    def test_a_stage_adds_its_arms_to_the_tree(self) -> None:
+        # How the smoke tree grows: a later stage's race arms join the tree
+        # Stage 0's arms are in, staged from the build of the day.
+        self.arms = RACE_ARMS
+        proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        arms = self.manifest()["arms"]
+        self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
+        for arm, threads in zip(RACE_ARMS, (5, 3, 3)):
+            record = arms[arm]
+            self.assertEqual(record["workers"], 3)
+            self.assertEqual(record["threads"], threads)
+            self.assertTrue(os.path.exists(record["binary"]))
+            self.assertEqual(record["sha256"], arms["stage1"]["sha256"])
+        self.assertEqual(
+            arms["stage1-noexchange"]["args"], ["--no-exchange", "--no-heuristics"]
+        )
+        self.assertEqual(arms["all"]["threads"], 1)
+
+    def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
+        self.arms = ("stage1",)
+        proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.stages_run("--wall-time-budget", "0", "--workers", "4")
+        self.assertFails(proc, "stage1 workers: tree has 3, this run has 4")
+
+    def test_refuses_a_modified_staged_race_binary(self) -> None:
+        self.arms = ("stage1",)
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(self.manifest()["arms"]["stage1"]["binary"], "ab") as f:
+            f.write(b"\0")
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertFails(proc, "stage1 sha256: tree has")
 
     def test_manifest_records_every_invocation(self) -> None:
-        proc = self.stage0_run(
+        proc = self.stages_run(
             "--wall-time-budget", "0", "--jobs", "3", "--seeds", "0", "1"
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -297,17 +419,18 @@ class Resume(Stage0Case):
         self.assertEqual(len(manifest["invocations"]), 2)
         last = manifest["invocations"][-1]
         self.assertEqual((last["jobs"], last["seeds"]), (3, [0, 1]))
+        self.assertEqual(last["arms"], list(HARNESS_ARMS))
         self.assertEqual(last["instances"]["path"], self.list)
         self.assertEqual(len(last["instances"]["sha256"]), 64)
         self.assertEqual(last["data_dir"], os.path.abspath(INSTANCES))
         self.assertIn(last["mip_concurrent"]["dirty"], (True, False))
 
 
-class RunFailure(Stage0Case):
+class RunFailure(StagesCase):
     def test_a_run_that_left_no_log_fails(self) -> None:
         # The harness exits 0 even when every solve failed; only the logs tell.
         broken = fake_highs(os.path.join(self.dir, "broken-highs"), on_solve="exit 255")
-        proc = self.stage0_run(
+        proc = self.stages_run(
             vanilla=broken, time_limit="5", instances=self.instance_list("flugpl")
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -316,7 +439,7 @@ class RunFailure(Stage0Case):
         self.assertTrue(os.path.exists(err))
 
 
-class Lock(Stage0Case):
+class Lock(StagesCase):
     def setUp(self) -> None:
         super().setUp()
         self.lock = os.path.join(self.dir, "bench.lock")
@@ -537,7 +660,7 @@ class Scoring(unittest.TestCase):
 
     def test_report_matches_the_hand_computed_scores(self) -> None:
         runs_csv = os.path.join(self.tree, "runs.csv")
-        proc = stage0(
+        proc = stages(
             "report",
             "--output",
             self.tree,
@@ -578,21 +701,148 @@ class Scoring(unittest.TestCase):
             self.assertEqual(int(m.group(2)), sum(bool(RUNS[arm][i][0]) for i in runs))
             self.assertEqual(int(m.group(3)), len(runs))
 
-        # The Stage 0 table: PI SGM, feasible, opt. found, opt. proven, time SGM, wins.
-        rows = {
-            m.group(1): m.group(2).split(" | ")
-            for m in re.finditer(
-                r"^\| (all|vanilla) \| (.*) \|$", proc.stdout, re.MULTILINE
-            )
-        }
+        # The arms table: PI SGM, feasible, opt. found, opt. proven, time
+        # SGM, then wins and losses against the reference arm, `all`.
+        rows = arm_rows(proc.stdout)
         for arm, runs in EXPECTED.items():
             cols = list(zip(*runs.values()))
             self.assertAlmostEqual(float(rows[arm][0]), sgm(cols[0], 0.001), 4)
             self.assertEqual(rows[arm][1:4], [str(sum(c)) for c in cols[1:4]])
             self.assertAlmostEqual(float(rows[arm][4]), sgm(cols[4], 1.0), 1)
         # all wins mik-250-20-75-4 outright and neos-911970, where vanilla was
-        # killed (a killed run has no primal bound; see bench/stage0/README.md).
-        self.assertEqual((rows["all"][5], rows["vanilla"][5]), ("2", "0"))
+        # killed (a killed run has no primal bound; see bench/README.md).
+        self.assertEqual(rows["all"][5:], ["-", "-"])
+        self.assertEqual(rows["vanilla"][5:], ["0", "2"])
+
+
+# ── race arms ────────────────────────────────────────────────────────────────
+#
+# A race's log is mip-concurrent's result block and incumbent trace; the
+# report turns it into the harness's SolveResult and scores it with the
+# harness's functions.  Same T, same z*, and the `all` runs above as the
+# reference.  The race's status is its own word, which the report maps to
+# HiGHS's.
+RACE_RUNS = {
+    # 2 on [0, 10), 0.5 on [10, 50), 0 after: 0.4.  Proved at 50 s.
+    "30n20b8": ([(10, 604), (50, 302)], "optimal", 50),
+    # Nothing found by the limit.
+    "air05": ([], "time limit", 100),
+    # Killed: a race prints its trace at the end, so a killed one has none.
+    "neos-911970": ([], KILLED, None),
+    # 2 on [0, 10), 0.5 on [10, 30), 0 after: 0.3; reached z*, unproven.
+    "mik-250-20-75-4": ([(10, -26150.5), (30, -52301)], "time limit", 100),
+    # z* = 0: 2 on [0, 5), 0.1 on [5, 20), 0 after: (10 + 1.5) / 100.
+    "cbs-cta": ([(5, 0.1), (20, 0)], "time limit", 100),
+}
+EXPECTED_RACE = {
+    "30n20b8": (0.4, True, True, True, 50),
+    "air05": (2.0, False, False, False, 100),
+    "neos-911970": (2.0, False, False, False, 100),
+    "mik-250-20-75-4": (0.3, True, True, False, 100),
+    "cbs-cta": (0.115, True, True, False, 100),
+}
+
+
+def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
+    """A race's log as the driver writes it: the command, then mip-concurrent's output."""
+    rows = ["$ mip-concurrent model.mps.gz --time-limit 100 --workers 2 --seed 0"]
+    if status == KILLED:
+        rows += ["", "--- runner ---", "TIMEOUT: process killed after 270.0s"]
+        return "\n".join(rows) + "\n"
+    objective = f"{timeline[-1][1]:.10g}" if timeline else "inf"
+    rows += [
+        "worker  seat     status   primal bound  dual bound  time (s)",
+        "     0  default  stopped  1  0  1.00",
+        "",
+        f"status      {status} (gap limit reached)",
+        f"objective   {objective}",
+        "dual bound  -inf",
+        "gap         inf%",
+        f"time        {run_time:.3f}",
+        "exchange    on",
+        "winner      worker 0 (default)",
+    ]
+    rows += [
+        f"incumbent   {t:.3f} {z:.10g} {i % 2}" for i, (t, z) in enumerate(timeline)
+    ]
+    return "\n".join(rows) + "\n"
+
+
+def arm_rows(stdout: str) -> dict[str, list[str]]:
+    """The arms table's cells after the arm's name, by arm."""
+    table = stdout.split("## Arms", 1)[1].split("###", 1)[0]
+    return {
+        m.group(1): m.group(2).split(" | ")
+        for m in re.finditer(r"^\| ([\w-]+) \| (.*) \|$", table, re.MULTILINE)
+        if m.group(1) != "arm"
+    }
+
+
+class RaceScoring(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tree = self.tmp.name
+        for arm, runs, log in (
+            ("all", {i: RUNS["all"][i] for i in RACE_RUNS}, highs_log),
+            ("stage1", RACE_RUNS, race_log),
+        ):
+            os.makedirs(os.path.join(self.tree, arm, "seed0"))
+            for inst, run in runs.items():
+                with open(
+                    os.path.join(self.tree, arm, "seed0", f"{inst}.log"), "w"
+                ) as f:
+                    f.write(log(*run))
+
+    def report(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        csv_path = os.path.join(self.tree, "runs.csv")
+        return stages(
+            "report",
+            "--output",
+            self.tree,
+            "--time-limit",
+            f"{T:g}",
+            "--csv",
+            csv_path,
+            "--build-dir",
+            BUILD,
+            *extra,
+        )
+
+    def test_report_scores_a_race_with_the_harness(self) -> None:
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(self.tree, "runs.csv")) as f:
+            got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
+        self.assertEqual(len(got), 2 * len(RACE_RUNS))
+        for inst, (pi, feasible, found, proven, t) in EXPECTED_RACE.items():
+            row = got["stage1", inst]
+            self.assertAlmostEqual(float(row["primal_integral"]), pi, 6, inst)
+            self.assertEqual(row["feasible"], str(feasible), inst)
+            self.assertEqual(row["opt_found"], str(found), inst)
+            self.assertEqual(row["opt_proven"], str(proven), inst)
+            self.assertEqual(float(row["solve_time"]), t, inst)
+        self.assertEqual(got["stage1", "air05"]["status"], "Time limit reached")
+        self.assertEqual(got["stage1", "neos-911970"]["killed"], "True")
+
+        rows = arm_rows(proc.stdout)
+        self.assertEqual(list(rows), ["all", "stage1"])
+        cols = list(zip(*EXPECTED_RACE.values()))
+        self.assertAlmostEqual(float(rows["stage1"][0]), sgm(cols[0], 0.001), 4)
+        self.assertEqual(rows["stage1"][1:4], [str(sum(c)) for c in cols[1:4]])
+        # Against all: ties on 30n20b8 and mik-250-20-75-4, nothing on air05,
+        # a loss on neos-911970 (the race was killed), a win on cbs-cta.
+        self.assertEqual(rows["stage1"][5:], ["1", "1"])
+        # One per-instance row per instance, a column per arm.
+        per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
+        self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
+
+    def test_another_reference_arm(self) -> None:
+        proc = self.report("--reference", "stage1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = arm_rows(proc.stdout)
+        self.assertEqual(rows["all"][5:], ["1", "1"])
+        self.assertEqual(rows["stage1"][5:], ["-", "-"])
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
@@ -607,41 +857,74 @@ def usable_vanilla() -> bool:
     )
 
 
-@unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.15.1 at {VANILLA}")
-class EndToEnd(Stage0Case):
-    def test_both_arms_on_bundled_models(self) -> None:
+class RaceEndToEnd(StagesCase):
+    """The race arms on two bundled models at a 5 s limit; no vanilla needed."""
+
+    arms = RACE_ARMS
+
+    def test_race_arms_on_bundled_models(self) -> None:
         out = os.path.join(self.dir, "out")
-        proc = stage0(
-            "run",
-            "--output",
-            out,
-            "--instances",
-            self.list,
-            "--data-dir",
-            INSTANCES,
-            "--vanilla",
-            VANILLA,
-            "--build-dir",
-            BUILD,
-            "--time-limit",
-            "5",
-            "--jobs",
-            "2",
-            "--lock",
-            "",
+        proc = self.stages_run("--workers", "2", time_limit="5")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("0/2 instances pending", proc.stdout)
+        logs = [
+            os.path.join(out, arm, "seed0", f"{name}.log")
+            for arm in RACE_ARMS
+            for name in ("flugpl", "egout")
+        ]
+        for log in logs:
+            with open(log) as f:
+                text = f.read()
+            self.assertRegex(text, r"(?m)^status      optimal ", log)
+            self.assertRegex(text, r"(?m)^incumbent   [\d.]+ \S+ \d+$", log)
+        mtimes = [os.path.getmtime(p) for p in logs]
+
+        # A rerun launches nothing.
+        proc = self.stages_run("--workers", "2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("0/2 instances pending, arms", proc.stdout)
+        self.assertEqual([os.path.getmtime(p) for p in logs], mtimes)
+
+        proc = stages("report", "--output", out, "--reference", "stage1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = arm_rows(proc.stdout)
+        self.assertEqual(list(rows), list(RACE_ARMS))
+        for arm in RACE_ARMS:
+            # Feasible and proven on both; neither model is a MIPFEAS
+            # instance, so neither has a reference to find.
+            self.assertEqual(rows[arm][1:4], ["2", "0", "2"], arm)
+        with open(os.path.join(out, "runs.csv")) as f:
+            runs = list(csv.DictReader(f))
+        self.assertEqual(len(runs), 6)
+        flugpl = [r for r in runs if r["instance"] == "flugpl"]
+        self.assertEqual({float(r["primal_bound"]) for r in flugpl}, {1201500.0})
+
+
+@unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.15.1 at {VANILLA}")
+class EndToEnd(StagesCase):
+    """Every arm on two bundled models at a 5 s limit, as a smoke run does."""
+
+    arms = (*HARNESS_ARMS, *RACE_ARMS)
+
+    def test_every_arm_on_bundled_models(self) -> None:
+        out = os.path.join(self.dir, "out")
+        proc = self.stages_run(
+            "--jobs", "2", "--workers", "2", vanilla=VANILLA, time_limit="5"
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("0/2 instances pending", proc.stdout)
-        for arm in ("all", "vanilla"):
+        for arm in HARNESS_ARMS:
             with open(os.path.join(out, arm, "seed0", "flugpl.log")) as f:
                 self.assertIn("Thread count 1 ", f.read())
 
-        proc = stage0("report", "--output", out)
+        proc = stages("report", "--output", out)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertRegex(proc.stdout, r"(?m)^\| all \| [\d.]+ \| 2 \|")
-        self.assertRegex(proc.stdout, r"(?m)^\| vanilla \| [\d.]+ \| 2 \|")
-        with open(os.path.join(out, "stage0_runs.csv")) as f:
-            self.assertEqual(len(list(csv.DictReader(f))), 4)
+        rows = arm_rows(proc.stdout)
+        self.assertEqual(list(rows), ["vanilla", "all", *RACE_ARMS])
+        for arm, cells in rows.items():
+            self.assertEqual(cells[1], "2", arm)
+        with open(os.path.join(out, "runs.csv")) as f:
+            self.assertEqual(len(list(csv.DictReader(f))), 10)
 
 
 if __name__ == "__main__":

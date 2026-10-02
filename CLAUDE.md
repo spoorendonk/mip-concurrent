@@ -88,7 +88,7 @@ The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push
 
 **Never `git push --no-verify` or `git commit --no-verify`** unless asked; a failing hook is a signal, so fix the root cause.
 
-**Do not `git push` while a timed benchmark is running**: `pre-push` runs `rm -rf build` and a full rebuild. `bench/stage0.py` runs from copies staged outside `build/`, so the rebuild no longer deletes anything under it, but it still loads every core and distorts the timings. Commit freely; push when the machine is idle.
+**Do not `git push` while a timed benchmark is running**: `pre-push` runs `rm -rf build` and a full rebuild. `bench/stages.py` runs from copies staged outside `build/`, so the rebuild no longer deletes anything under it, but it still loads every core and distorts the timings. Commit freely; push when the machine is idle.
 
 ## Git Workflow
 
@@ -192,9 +192,10 @@ setarch "$(uname -m)" -R build-tsan/mip_concurrent_tests "[race]"
 
 ## Benchmarks
 
-- `bench/stage0.py` runs and scores Stage 0's vanilla and patched arms with mip-heuristics' harness from the pinned dependency (`build/_deps/mip_heuristics-src/bench`). It never copies the harness into this repository; `bench/stage0/README.md` has the commands, the functionality check that is #4's current scope, the parallelism, and the time a deferred full evaluation would take.
-- The harness and `bench/stage0.py` need Python 3.10.12 or later and the standard library only. The venv holds only the lint tools; `pyproject.toml` stays tool config.
-- `bench/test_stage0.py` runs in ctest (label `bench`, `ctest --test-dir build -L bench`). Keep it to seconds: dry runs, refusals, hand-made logs, and at most HiGHS's bundled models at a few seconds' limit. Never solve a MIPLIB instance in a test.
+- **Every stage is measured on the smoke benchmark**: the 10 MIPFEAS instances of `bench/smoke/instances.txt` at 60 s, seed 0, `--workers 8`, every arm in one results tree (`bench/results/smoke`): Stage 0's `vanilla` and `all`, then each stage's race arms. It is a preliminary signal of progress, not a significance test. **The full suite (233 instances, 600 s, several seeds) runs once, at the last stage.** Don't change the smoke list, limit, seed or worker count between stages: the stages must line up row for row.
+- `bench/stages.py` runs and scores every arm. The HiGHS arms go through mip-heuristics' harness from the pinned dependency (`build/_deps/mip_heuristics-src/bench`), never copied into this repository; the race arms run `mip-concurrent`, whose incumbent trace (`incumbent <s> <objective> <worker>` lines) the report turns into the harness's `SolveResult`. A new stage adds its arms to `RACE_ARMS` there and runs them into the same tree. `bench/README.md` has the commands, the functionality check, the parallelism and the full suite's campaign time.
+- The harness and `bench/stages.py` need Python 3.10.12 or later and the standard library only. The venv holds only the lint tools; `pyproject.toml` stays tool config.
+- `bench/test_stages.py` runs in ctest (label `bench`, `ctest --test-dir build -L bench`). Keep it to seconds: dry runs, refusals, hand-made logs, and at most HiGHS's bundled models at a few seconds' limit. Never solve a MIPLIB instance in a test.
 - Results trees go under the gitignored `bench/results/`. Committed baselines are tables, not trees.
 - Timed runs hold an exclusive `flock` on `$BENCH_LOCK` for their whole duration. Before starting one, check that no other session's timed benchmark is running.
-- Metrics a harness change could supply belong in mip-heuristics' `analyze_results.py`, filed there as an issue. `bench/stage0.py` computes only what that script does not yet report, and only with functions imported from the staged harness.
+- Metrics a harness change could supply belong in mip-heuristics' `analyze_results.py`, filed there as an issue. `bench/stages.py` computes only what that script does not yet report, and only with functions imported from the staged harness.
