@@ -21,6 +21,9 @@ constexpr double kFlugplOptimum = 1201500.0;
 // banner.  Its bench scripts match this same "mip-heuristics patch active"
 // prefix, and the script keeps the leading "mip-heuristics patch" fixed.
 constexpr const char* kPatchMarker = "mip-heuristics patch active";
+// This repository's own patch banner (cmake/highs_patch/apply_patch.cmake),
+// one line after it: the linked engine carries our patch, not only the tree.
+constexpr const char* kOwnPatchMarker = "mip-concurrent patch version";
 
 }  // namespace
 
@@ -33,7 +36,7 @@ TEST_CASE("patched HiGHS solves flugpl to optimality", "[highs]") {
     REQUIRE(highs.getInfo().objective_function_value == Catch::Approx(kFlugplOptimum));
 }
 
-TEST_CASE("patched HiGHS names the mip-heuristics patch in its log", "[highs]") {
+TEST_CASE("patched HiGHS names both patches in its log", "[highs]") {
     std::string log;
     Highs highs;
     highs.setOptionValue("log_to_console", false);
@@ -48,4 +51,5 @@ TEST_CASE("patched HiGHS names the mip-heuristics patch in its log", "[highs]") 
     INFO(log);
     REQUIRE(log.contains("Running HiGHS"));
     REQUIRE(log.contains(kPatchMarker));
+    REQUIRE(log.contains(kOwnPatchMarker));
 }

@@ -118,9 +118,14 @@ FetchContent_GetProperties(highs)
 file(STRINGS "${MIP_CONCURRENT_HIGHS_PATCH}" _patch_version_line
      REGEX "^set\\(PATCH_VERSION \"[0-9]+\"\\)$")
 string(REGEX REPLACE ".*\"([0-9]+)\".*" "\\1" _patch_version "${_patch_version_line}")
+if(_patch_version STREQUAL "")
+    message(FATAL_ERROR
+        "Cannot read PATCH_VERSION from ${MIP_CONCURRENT_HIGHS_PATCH}: keep its "
+        "line exactly 'set(PATCH_VERSION \"<n>\")'.")
+endif()
 file(READ "${highs_SOURCE_DIR}/highs/io/HighsIO.cpp" _highs_io)
 string(FIND "${_highs_io}" "mip-concurrent patch version ${_patch_version} active" _patch_found)
-if(_patch_version STREQUAL "" OR _patch_found EQUAL -1)
+if(_patch_found EQUAL -1)
     message(FATAL_ERROR
         "HiGHS at '${highs_SOURCE_DIR}' does not carry mip-concurrent's HiGHS patch "
         "version '${_patch_version}' (cmake/highs_patch/apply_patch.cmake). Either the "
