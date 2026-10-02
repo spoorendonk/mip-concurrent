@@ -90,6 +90,12 @@ FetchContent_Declare(mip_heuristics
 # A normal variable, which its option() honours (CMP0077) without touching
 # the cache.
 set(MIP_HEURISTICS_CCACHE ${MIP_CONCURRENT_CCACHE})
+# This repository's own HiGHS patch, run by mip-heuristics after its own in
+# the same FetchContent patch step, with the script's hash in the stamped
+# command so an edit re-patches.  A normal variable, which takes precedence
+# over mip-heuristics' cache entry (CMP0126).
+set(MIP_CONCURRENT_HIGHS_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/highs_patch/apply_patch.cmake")
+set(MIP_HEURISTICS_EXTRA_HIGHS_PATCHES "${MIP_CONCURRENT_HIGHS_PATCH}")
 FetchContent_MakeAvailable(mip_heuristics)
 
 # A pin older than mip-heuristics' split into core and adapter configures
@@ -104,6 +110,28 @@ endif()
 # its own directory scope, so it is not visible here; FetchContent's
 # properties are global, and this reads them back.
 FetchContent_GetProperties(highs)
+
+# A pin without the extra-patch hook (mip-heuristics #172) ignores
+# MIP_HEURISTICS_EXTRA_HIGHS_PATCHES and builds an engine without this
+# repository's patch.  The script's banner carries its version, so a tree it
+# did not patch, or patched at another version, fails here instead.
+file(STRINGS "${MIP_CONCURRENT_HIGHS_PATCH}" _patch_version_line
+     REGEX "^set\\(PATCH_VERSION \"[0-9]+\"\\)$")
+string(REGEX REPLACE ".*\"([0-9]+)\".*" "\\1" _patch_version "${_patch_version_line}")
+file(READ "${highs_SOURCE_DIR}/highs/io/HighsIO.cpp" _highs_io)
+string(FIND "${_highs_io}" "mip-concurrent patch version ${_patch_version} active" _patch_found)
+if(_patch_version STREQUAL "" OR _patch_found EQUAL -1)
+    message(FATAL_ERROR
+        "HiGHS at '${highs_SOURCE_DIR}' does not carry mip-concurrent's HiGHS patch "
+        "version '${_patch_version}' (cmake/highs_patch/apply_patch.cmake). Either the "
+        "pinned mip-heuristics predates MIP_HEURISTICS_EXTRA_HIGHS_PATCHES (its #172): "
+        "pin a commit that has it; or the tree is stale: rm -rf build and configure again.")
+endif()
+unset(_highs_io)
+unset(_patch_found)
+unset(_patch_version)
+unset(_patch_version_line)
+
 set(MIP_CONCURRENT_INSTANCES_DIR "${highs_SOURCE_DIR}/check/instances")
 if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
     message(FATAL_ERROR
