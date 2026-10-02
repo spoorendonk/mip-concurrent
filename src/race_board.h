@@ -28,7 +28,7 @@ enum class StopReason {
     // The pool's best objective and the best proven dual bound met the gap.
     kGapLimit,
     // A MIP worker proved the model infeasible or unbounded without having
-    // imported anything.
+    // imported anything or applied the pool's cutoff.
     kInfeasible,
     kUnbounded,
     kUnboundedOrInfeasible,

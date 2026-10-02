@@ -185,6 +185,7 @@ TEST_CASE("an external cutoff injected mid-solve prunes, by offset and sense",
             model, [&](double /*primal*/, double dual) { return key(dual) - 1.0; });
         REQUIRE(cut.run.stats.changes == 1);
         REQUIRE(cut.run.stats.cutoffs == 1);
+        REQUIRE(cut.run.stats.cutoff_time > 0.0);
         REQUIRE(cut.later_plunges == 0);
         REQUIRE(cut.run.nodes < idle.nodes);
         // The cutoff is not an incumbent: the run keeps its own, which is
@@ -200,6 +201,7 @@ TEST_CASE("an external cutoff injected mid-solve prunes, by offset and sense",
         REQUIRE(key(optimum) < key(cut.primal_bound));
         REQUIRE(cut.run.stats.changes == 1);
         REQUIRE(cut.run.stats.cutoffs == 1);
+        REQUIRE(cut.run.stats.cutoff_time > 0.0);
         REQUIRE(cut.run.status == HighsModelStatus::kOptimal);
         REQUIRE(cut.run.objective == Catch::Approx(optimum));
         REQUIRE(is_feasible(model, cut.run.solution));
@@ -254,6 +256,7 @@ TEST_CASE("an imported solution takes effect during a dive", "[highs][exchange][
     REQUIRE(run.stats.changes == 1);
     REQUIRE(run.stats.imports == 1);
     REQUIRE(run.stats.import_rejects == 0);
+    REQUIRE(run.stats.import_time > 0.0);
     // The import set the incumbent, so the cutoff behind it moved nothing.
     REQUIRE(run.stats.cutoffs == 0);
 

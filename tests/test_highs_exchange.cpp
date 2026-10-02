@@ -199,20 +199,28 @@ TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense"
           "[highs][exchange]") {
     // Alone on the pool, every cutoff the worker polls is its own incumbent,
     // computed in the original space (sense * objective, offset included)
-    // and converted back, an ulp or so off HiGHS's own reduced bound.  bell5
-    // finds dozens of incumbents, and with its costs in thirds and an offset
-    // the round trip is inexact (without the patch's margin, cutoffs counted
-    // here in both senses).  None may count as a cutoff, which would make the
-    // race treat the worker's proofs as made under the pool's.
+    // and converted back, off HiGHS's own reduced bound by about an ulp of
+    // the larger of the two.  With costs in thirds and an offset the round
+    // trip is inexact: on bell5 at a modest offset, and on egout, whose
+    // reduced objective is small, at an offset of 1e13 / 3, where the error
+    // dwarfs a margin taken relative to the reduced bound alone.  Without the
+    // patch's margin, or with it relative to the reduced bound only, cutoffs
+    // counted here in both senses.  None may count, which would make the race
+    // treat the worker's proofs as made under the pool's.
+    struct Case {
+        const char* name;
+        double offset;
+    };
     const ObjSense sense = GENERATE(ObjSense::kMinimize, ObjSense::kMaximize);
-    INFO((sense == ObjSense::kMinimize ? "min" : "max"));
-    HighsLp model = read(kInstancesDir + "/bell5.mps");
+    const Case c = GENERATE(Case{"bell5", 1234.5678901}, Case{"egout", 1e13 / 3.0});
+    INFO((sense == ObjSense::kMinimize ? "min " : "max ") << c.name);
+    HighsLp model = read(kInstancesDir + "/" + c.name + ".mps");
     // Thirds, which no double holds exactly.
     for (double& cost : model.col_cost_) {
         cost /= 3.0;
     }
     model.sense_ = sense;
-    model.offset_ = 1234.5678901;
+    model.offset_ = c.offset;
     if (sense == ObjSense::kMaximize) {
         for (double& cost : model.col_cost_) {
             cost = -cost;
@@ -232,8 +240,8 @@ TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense"
 TEST_CASE("an import the worker's engine refuses counts as rejected", "[highs][exchange]") {
     // (1 - 5e-7, 0) is within the pool's tolerance of 1e-6 on the row and on
     // integrality, and outside a worker's 1e-9.  Its objective, 1 - 5e-7, is
-    // below the optimum, so no solution the worker finds itself can settle
-    // the import as adopted.
+    // below the optimum, so no solution the worker finds itself can stand in
+    // for it: the engine's refusal is all the counts can show.
     const HighsLp model = tiny_mip();
     const OriginalModel original = original_of(model);
     ExchangePool pool(original, kCapacity);

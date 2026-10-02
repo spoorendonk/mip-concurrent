@@ -439,10 +439,10 @@ struct HighsExternalExchange {
   // Statistics.  `polls` counts every poll and `changes` those that saw a new
   // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
   // the upper limit beyond what the incumbent set, each below the incumbent
-  // by more than 1e-9 relative to max(1, |bound|); `imports` and
-  // `import_rejects` the pulled solutions that did and did not become the
-  // incumbent.  `import_time` is the seconds spent in `pull` and the import,
-  // `cutoff_time` those spent applying cutoffs.
+  // by more than 1e-9 relative to max(1, |key|, |offset|, |bound|);
+  // `imports` and `import_rejects` the pulled solutions that did and did not
+  // become the incumbent.  `import_time` is the seconds spent in `pull` and
+  // the import, `cutoff_time` those spent applying cutoffs.
   int64_t polls = 0;
   int64_t changes = 0;
   int64_t cutoffs = 0;
@@ -572,16 +572,21 @@ bool HighsMipSolverData::pollExternalExchange() {
   if (exchange.cutoff != nullptr && !getDomain().infeasible()) {
     // The key less the reduced model's offset, which already carries the
     // sense flip: the reduced, minimisation-form objective upper_limit is in.
-    // Only a cutoff below the incumbent by more than 1e-9 relative to
-    // max(1, |upper_bound|) is applied (mip-concurrent's kImportMargin): the
-    // worker's own publish comes back as the pool's best through the
-    // original space, an ulp or so off upper_bound, and must not count as an
-    // external cutoff.
+    // Only a cutoff below the incumbent by more than a 1e-9 relative margin
+    // is applied (mip-concurrent's kImportMargin): the worker's own publish
+    // comes back as the pool's best through the original space, off
+    // upper_bound by the rounding of key - offset, about an ulp of the
+    // larger of |key| and |offset|, and must not count as an external
+    // cutoff.  So the margin scales with max(1, |key|, |offset|, |bound|):
+    // presolve can move most of the objective into the offset, leaving a
+    // reduced bound far smaller than that rounding.
     const double key = exchange.cutoff->load(std::memory_order_acquire);
-    const double cutoff = key - mipsolver.model_->offset_;
+    const double offset = mipsolver.model_->offset_;
+    const double cutoff = key - offset;
+    const double scale = std::max({1.0, std::fabs(key), std::fabs(offset),
+                                   std::fabs(upper_bound)});
     if (key < kHighsInf &&
-        (upper_bound == kHighsInf ||
-         cutoff < upper_bound - 1e-9 * std::max(1.0, std::fabs(upper_bound))) &&
+        (upper_bound == kHighsInf || cutoff < upper_bound - 1e-9 * scale) &&
         applyExternalCutoff(cutoff))
       ++exchange.cutoffs;
     exchange.cutoff_time +=
