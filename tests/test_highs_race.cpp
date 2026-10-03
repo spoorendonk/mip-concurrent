@@ -112,7 +112,7 @@ TEST_CASE("four HiGHS workers race flugpl to optimality", "[highs][race]") {
         // bound comes from those bounds and its primal one from its solution,
         // by different arithmetic that can differ by an ulp.
         CHECK(result.dual_bound <=
-              result.primal_bound + 1e-12 * std::max(1.0, std::abs(result.primal_bound)));
+              result.primal_bound + (1e-12 * std::max(1.0, std::abs(result.primal_bound))));
         CHECK(result.run_time_s > 0.0);
         if (!result.solution.empty()) {
             CHECK(is_feasible(model, result.solution));
