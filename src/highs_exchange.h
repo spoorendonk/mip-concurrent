@@ -3,6 +3,7 @@
 // Worker-adapter side: one HiGHS worker's side of the solution exchange.
 // Includes HiGHS, so only targets that link it may include this.
 
+#include "bound_pool.h"
 #include "exchange_pool.h"
 #include "lp_data/HConst.h"
 #include "lp_data/HighsCallback.h"
@@ -44,6 +45,18 @@ inline constexpr double kImportMargin = 1e-9;
 // The counts are statistics, except `imported` and `cutoffs`, which tell the
 // race that the worker searched under a bound the pool set.
 //
+// Bounds (Stage 4), with a bound pool: the same hook carries the pool's
+// version counter and two calls, all in the original model's columns.
+// HiGHS hands its tightened integer bounds to `export_bounds` after setup,
+// on entering its main loop and whenever its global domain changes there,
+// and polls the version after setup and after each sync of its global
+// domain, pulling and applying what changed (mip-concurrent #28, #29).  The
+// dual/symmetry worker imports but never exports: its dual reductions and
+// symmetry handling may cut off optima the others keep.  Nor does a worker
+// export once the pool has refused one of its solutions: its bounds rest on
+// its own incumbent (the objective cutoff that derives them), which the
+// race then does not hold.
+//
 // Thread confinement: a worker runs HiGHS with threads=1, so the callback
 // and the hook's `pull` run on the worker's own thread, the MIP heuristics
 // mip-heuristics injects included (with one thread, HiGHS runs their
@@ -51,7 +64,10 @@ inline constexpr double kImportMargin = 1e-9;
 // lock.  Nothing here is shared; the pool is.
 class ExchangeSide {
 public:
-    ExchangeSide(ExchangePool& pool, int worker, ObjSense sense);
+    // With `bounds`, the worker shares bounds through it, exporting only if
+    // `export_bounds`; `bounds` must outlive the run.
+    ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds = nullptr,
+                 bool export_bounds = false);
 
     // kCallbackMipImprovingSolution: a new incumbent, postsolved to the
     // original space, with HiGHS's own objective for it.  That objective is
@@ -69,6 +85,16 @@ public:
     // and its objective (model sense) into `objective`.  False for none.
     bool pull(double primal_key, std::vector<double>& x, double& objective);
 
+    // The hook's bound calls, in original columns.  `export_bounds` hands
+    // HiGHS's tightenings to the pool, dropping columns beyond the pool's
+    // (HiGHS's original model can have more: a semi-continuous
+    // reformulation); `pull_bounds` replaces the three vectors' contents
+    // with what changed in the pool since this worker's last pull.
+    void export_bounds(const std::vector<HighsInt>& cols, const std::vector<double>& lower,
+                       const std::vector<double>& upper);
+    void pull_bounds(std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper);
+
     // The counts once the run is over, with what HiGHS recorded in `hook`.
     [[nodiscard]] ExchangeCounts finish(const HighsExternalExchange& hook) const;
 
@@ -78,6 +104,11 @@ private:
     const double sense_;
     std::uint64_t seen_ = 0;
     ExchangeCounts counts_;
+    BoundPool* const bounds_;
+    const bool export_bounds_;
+    // This worker's reader state, and the one buffer both bound calls fill.
+    BoundCursor cursor_;
+    std::vector<BoundChange> changes_;
 };
 
 }  // namespace mip_concurrent

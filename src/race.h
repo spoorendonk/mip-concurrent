@@ -107,6 +107,17 @@ struct ExchangeCounts {
     std::size_t polls = 0;
     double cutoff_s = 0.0;
     double import_s = 0.0;
+    // Bound sharing (Stage 4), zero without it: bounds this worker's engine
+    // handed to the bound pool, single lower or upper bounds from the pool
+    // that tightened its global domain, and pulls after which that domain
+    // was infeasible.  A worker with an imported bound has, like one with an
+    // imported solution, searched under what the pool knew.  The seconds
+    // are spent exporting and importing, the pool's locks included.
+    std::size_t bounds_exported = 0;
+    std::size_t bounds_imported = 0;
+    std::size_t bound_import_infeasible = 0;
+    double bound_export_s = 0.0;
+    double bound_import_s = 0.0;
 };
 
 // The LNS worker's operators (`LnsOperator`, lns.h).

@@ -4,6 +4,7 @@
 // reports to, and the result read off the workers and the pool once they
 // are done.  Engine-free, like the race itself.
 
+#include "bound_pool.h"
 #include "incumbent_trace.h"
 #include "original_model.h"
 #include "race.h"
@@ -182,6 +183,9 @@ struct RaceResult {
     // Wall-clock seconds from the race's start, which the trace's times and
     // the time limit count from, to its result.
     double run_time_s = 0.0;
+    // The bound pool's counters once the race is over; nullopt without bound
+    // sharing.  Filled by the race driver.
+    std::optional<BoundPool::Stats> bound_pool;
 };
 
 // The race's result once every worker has returned and reported to

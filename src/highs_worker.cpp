@@ -1,5 +1,6 @@
 #include "highs_worker.h"
 
+#include "bound_pool.h"
 #include "exchange_pool.h"
 #include "Highs.h"
 #include "highs_exchange.h"
@@ -245,7 +246,7 @@ void confine_dual_reductions(std::span<WorkerConfig> configs) {
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
-                              bool at_race_tolerance, IncumbentTrace* trace) {
+                              bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds) {
     WorkerResult result;
     result.at_race_tolerance = at_race_tolerance;
     Highs highs;
@@ -267,7 +268,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 
     std::optional<ExchangeSide> exchange;
     if (pool != nullptr) {
-        exchange.emplace(*pool, worker, model.sense_);
+        exchange.emplace(*pool, worker, model.sense_, bounds, !config.dual_worker);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker);
 
@@ -315,6 +316,13 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                      "cutoff %.6f s, import %.6f s\n",
                      worker, c.published, c.new_best, c.publish_refused, c.imported,
                      c.import_rejected, c.cutoffs, c.polls, c.cutoff_s, c.import_s);
+        if (bounds != nullptr) {
+            highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
+                         "mip-concurrent worker %d bounds: exported %zu, imported %zu (%zu "
+                         "infeasible), export %.6f s, import %.6f s\n",
+                         worker, c.bounds_exported, c.bounds_imported, c.bound_import_infeasible,
+                         c.bound_export_s, c.bound_import_s);
+        }
     }
     return result;
 }
@@ -358,6 +366,26 @@ std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
     return mip;
 }
 
+// The configs a race runs.  Shared bounds hold for every solution better
+// than the pool's best only if no two workers' dual reductions or symmetry
+// handling combine: with `share_bounds`, all but the dual worker run without
+// them.
+std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds) {
+    std::vector<WorkerConfig> race(configs.begin(), configs.end());
+    if (share_bounds) {
+        confine_dual_reductions(race);
+    }
+    return race;
+}
+
+// Whether a MIP worker searched under what the pools knew: an imported
+// solution, the pool's best as a cutoff, or an imported bound (which rests
+// on the incumbents its exporters published) all bound its search, so its
+// proof is one relative to the pool's best (see `RaceBoard::worker_done`).
+bool searched_under_pool(const ExchangeCounts& counts) {
+    return counts.imported > 0 || counts.cutoffs > 0 || counts.bounds_imported > 0;
+}
+
 // The loosest of `tolerances`; HiGHS's default when there are none.
 double loosest_of(std::span<const double> tolerances) {
     return tolerances.empty() ? Highs{}.getOptions().mip_feasibility_tolerance
@@ -376,7 +404,8 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
 }
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
-                      double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps) {
+                      double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
+                      bool bound_sharing) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -386,6 +415,9 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         limited ? start + std::chrono::duration_cast<Clock::duration>(
                               std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
                 : Clock::time_point::max();
+    const bool share_bounds = exchange && bound_sharing;
+    const std::vector<WorkerConfig> confined = race_configs(configs, share_bounds);
+    configs = confined;
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
     const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));
     // LNS, LocalMIP and FJ workers: none proves anything, and each works
@@ -423,6 +455,13 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         pool.emplace(original, kExchangeCapacity, &trace);
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
+    // The bound pool, over the original model's columns and bounds; only the
+    // HiGHS workers use it.
+    std::optional<BoundPool> bound_pool;
+    if (share_bounds) {
+        bound_pool.emplace(original.col_lower, original.col_upper);
+    }
+    BoundPool* bounds = bound_pool ? &*bound_pool : nullptr;
     RaceBoard board(shared, original.sense, stop, gaps, mip_workers);
     // A heuristic or LNS worker's new best can close the race's gap as a MIP
     // worker's can; it checks it on its own thread, as they do.
@@ -468,18 +507,19 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                                             static_cast<int>(worker), check_gap);
             }
             const bool at_race_tolerance = tolerances[worker] == loosest;
-            WorkerResult result =
-                run_highs_worker(model, config, std::move(token), deadline, shared,
-                                 static_cast<int>(worker), &board, at_race_tolerance, &trace);
-            // A cutoff from the pool bounds the search as an import does.
-            board.worker_done(result.status,
-                              result.exchange.imported > 0 || result.exchange.cutoffs > 0,
+            WorkerResult result = run_highs_worker(model, config, std::move(token), deadline,
+                                                   shared, static_cast<int>(worker), &board,
+                                                   at_race_tolerance, &trace, bounds);
+            board.worker_done(result.status, searched_under_pool(result.exchange),
                               at_race_tolerance);
             return result;
         });
     const bool time_limit_reached = limited && Clock::now() >= deadline;
     RaceResult result = summarize(std::move(workers), shared, original, board, time_limit_reached);
     result.trace = trace.finish(result.objective, result.winner);
+    if (bound_pool) {
+        result.bound_pool = bound_pool->stats();
+    }
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     return result;
 }

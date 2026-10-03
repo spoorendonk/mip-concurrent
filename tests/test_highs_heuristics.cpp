@@ -249,6 +249,8 @@ TEST_CASE("race_highs races heuristic workers beside HiGHS workers", "[heuristic
     // the stop.  The outcome asserted is the mechanism, not what the limit
     // allowed each worker to find.
     const HighsLp lp = read(kInstancesDir + "/flugpl.mps");
+    // Without bound sharing: its confinement of dual presolve reductions
+    // changes how HiGHS ends flugpl (the board's gap check comes first).
     std::vector<WorkerConfig> configs(3);
     configs[1].kind = WorkerKind::kLocalMip;
     configs[2].kind = WorkerKind::kFj;
@@ -296,6 +298,8 @@ TEST_CASE("a model the heuristics refuse is raced by the HiGHS workers alone",
     HighsLp lp = two_integer_mip(ObjSense::kMinimize, -kInf, kInf, 1.0);
     lp.col_lower_[0] = 0.3;
     lp.col_upper_[0] = 0.7;
+    // Without bound sharing: its confinement of dual presolve reductions
+    // changes how HiGHS ends flugpl (the board's gap check comes first).
     std::vector<WorkerConfig> configs(3);
     configs[1].kind = WorkerKind::kLocalMip;
     configs[2].kind = WorkerKind::kFj;
@@ -415,13 +419,17 @@ TEST_CASE("a LocalMIP worker does not publish a solution the pool already beats"
 TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuristics][race]") {
     // No time limit: the heuristic workers return only on the race's stop,
     // which the race board requests once the MIP workers are done.
+    // Without bound sharing: its confinement of dual presolve reductions
+    // changes how HiGHS ends flugpl (the board's gap check comes first).
     std::vector<WorkerConfig> configs(3);
     configs[1].kind = WorkerKind::kLocalMip;
     configs[2].kind = WorkerKind::kFj;
 
     SECTION("on a proof") {
-        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-            read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+        const mip_concurrent::RaceResult race =
+            mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs,
+                                       mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
+                                       /*bound_sharing=*/false);
         CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
         CHECK(race.workers[0].status == WorkerStatus::kOptimal);
         CHECK(race.workers[1].status == WorkerStatus::kStopped);
@@ -429,8 +437,10 @@ TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuris
     }
     SECTION("without one, when the last MIP worker returns") {
         configs[0].options = {{.name = "mip_max_nodes", .value = "0"}};
-        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-            read(kInstancesDir + "/bell5.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+        const mip_concurrent::RaceResult race =
+            mip_concurrent::race_highs(read(kInstancesDir + "/bell5.mps"), configs,
+                                       mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
+                                       /*bound_sharing=*/false);
         CHECK(race.reason == mip_concurrent::StopReason::kWorkersDone);
         CHECK(race.workers[0].status == WorkerStatus::kOtherLimit);
         CHECK(race.workers[1].status == WorkerStatus::kStopped);
@@ -463,12 +473,14 @@ TEST_CASE("a race at a tighter tolerance than the default proves beside heuristi
           "[heuristics][race]") {
     // The only MIP worker runs at 1e-7.  The race's tolerance is its, not
     // the default a heuristic config's entry would bring, so its proof of
-    // optimality counts.
+    // optimality counts.  Without bound sharing, as above.
     std::vector<WorkerConfig> configs(2);
     configs[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
     configs[1].kind = WorkerKind::kLocalMip;
-    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {});
+    const mip_concurrent::RaceResult race =
+        mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs,
+                                   mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
+                                   /*bound_sharing=*/false);
     INFO(race.workers[0].detail);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
     CHECK(race.reason == mip_concurrent::StopReason::kOptimal);

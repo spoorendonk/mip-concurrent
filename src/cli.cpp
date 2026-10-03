@@ -89,6 +89,22 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
     return {};
 }
 
+// Sets what switch `arg`, an option without a value, names, and says whether
+// it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
+// count, wherever it stands on the command line.
+bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics) {
+    if (arg == "--no-heuristics") {
+        no_heuristics = true;
+    } else if (arg == "--no-exchange") {
+        cli.exchange = false;
+    } else if (arg == "--no-bound-sharing") {
+        cli.bound_sharing = false;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
@@ -108,12 +124,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             cli.model_path = arg;
             continue;
         }
-        if (arg == "--no-heuristics") {
-            no_heuristics = true;
-            continue;
-        }
-        if (arg == "--no-exchange") {
-            cli.exchange = false;
+        if (set_switch(cli, arg, no_heuristics)) {
             continue;
         }
         if (i + 1 == args.size()) {
@@ -129,6 +140,12 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (no_heuristics) {
         cli.local_mip = 0;
         cli.fj = 0;
+    }
+    // Bounds travel through the exchange, so without it there is nothing to
+    // share them through; implied rather than refused, since no other
+    // variable of the ablation changes with it.
+    if (!cli.exchange) {
+        cli.bound_sharing = false;
     }
     // Refused, not implied: dropping the heuristic workers silently would
     // change a second variable of the ablation behind the caller's back.

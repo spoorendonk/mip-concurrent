@@ -75,6 +75,8 @@ RACE_ARMS = {
     "stage1-noheur": ("--no-heuristics",),
     "stage2": (),
     "stage3": (),
+    "stage4": (),
+    "stage4-nobounds": ("--no-bound-sharing",),
 }
 ARMS = ("vanilla", "all", *RACE_ARMS)
 # What `run` runs by default: Stage 0's arms and the newest stage's, the one
@@ -120,6 +122,16 @@ LNS_RE = re.compile(
     r"^lns\s+(\d+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$", re.MULTILINE
 )
 LNS_OPERATORS = ("mutation", "crossover")
+# Bound sharing (a build from Stage 4 on): a HiGHS worker's
+# `bounds <worker> <exported> <imported> <infeasible> <export s> <import s>`,
+# and the pool's `boundpool <publishes> <tightenings> <pulls> <locks> <waits>
+# <blocked s>`.
+BOUNDS_RE = re.compile(
+    r"^bounds\s+\d+\s+(\d+)\s+(\d+)\s+\d+\s+\S+\s+\S+$", re.MULTILINE
+)
+BOUNDPOOL_RE = re.compile(
+    r"^boundpool\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\S+)$", re.MULTILINE
+)
 # The worker of an incumbent line: the publisher that lowered the race's best.
 INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
@@ -786,6 +798,25 @@ def exchange_overhead(path: str) -> float | None:
     return sum(r[0] + r[1] for r in rows) / run if run > 0 else None
 
 
+def bound_sharing(path: str) -> tuple[float, int, int] | None:
+    """A race's bound sharing: the bound pool's blocking time as a share of
+    the HiGHS workers' run time, and the bounds they exported and imported;
+    None for a log without a `boundpool` line (a build from before Stage 4, a
+    race without bound sharing, a killed race)."""
+    with open(path) as f:
+        text = f.read()
+    pool = BOUNDPOOL_RE.findall(text)
+    run = sum(float(m[2]) for m in OVERHEAD_RE.findall(text))
+    if not pool or run <= 0:
+        return None
+    rows = BOUNDS_RE.findall(text)
+    return (
+        float(pool[-1]) / run,
+        sum(int(r[0]) for r in rows),
+        sum(int(r[1]) for r in rows),
+    )
+
+
 def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None:
     """A race's LNS neighbourhoods, {operator: (tried, improved, decided)} over
     its LNS workers, decided being those that improved, proved nothing better
@@ -848,6 +879,50 @@ def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
     print("| arm | seed | instances | median | max |\n|---|---|---|---|---|")
     for a, seed, n, mid, worst in rows:
         print(f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} |")
+
+
+def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
+    """Bound sharing per race arm that reports it, seed by seed: the median
+    and the largest blocking-time share over the instances, and the bounds
+    exported and imported in all."""
+    rows = []
+    for a in (a for a in arms if a in RACE_ARMS):
+        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            logs = os.path.join(output, a, seed_dir)
+            found = [
+                b
+                for i in instances
+                if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
+                and (b := bound_sharing(log)) is not None
+            ]
+            if seed_dir.startswith("seed") and found:
+                shares = [b[0] for b in found]
+                rows.append(
+                    (
+                        a,
+                        seed_dir,
+                        len(found),
+                        median(shares),
+                        max(shares),
+                        sum(b[1] for b in found),
+                        sum(b[2] for b in found),
+                    )
+                )
+    if not rows:
+        return
+    print("\n### Bound sharing\n")
+    print(
+        "Time blocked on the bound pool's shard locks as a share of the HiGHS workers' run time, and the bounds they exported and imported.\n"
+    )
+    print(
+        "| arm | seed | instances | median blocked | max blocked | exported | imported |\n"
+        "|---|---|---|---|---|---|---|"
+    )
+    for a, seed, n, mid, worst, exported, imported in rows:
+        print(
+            f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} "
+            f"| {exported} | {imported} |"
+        )
 
 
 def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
@@ -1010,6 +1085,7 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = rec["binary"]
             print(f"| {a} | {rec['sha256'][:12]} | {origin} |")
     print_overhead(output, arms, instances)
+    print_bounds(output, arms, instances)
     print_lns(output, arms, instances)
     print("\n### Primal integral per instance\n")
     print(f"| instance | {' | '.join(arms)} |")

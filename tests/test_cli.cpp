@@ -122,6 +122,22 @@ TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli
     }
 }
 
+TEST_CASE("parse_args turns bound sharing off on request and without the exchange", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->bound_sharing);
+
+    const auto off = parse({"--no-bound-sharing", "m.mps"});
+    REQUIRE(off.has_value());
+    CHECK_FALSE(off->bound_sharing);
+    CHECK(off->exchange);
+
+    // Bounds travel through the exchange: implied off, not refused.
+    const auto alone = parse({"m.mps", "--no-exchange", "--no-heuristics"});
+    REQUIRE(alone.has_value());
+    CHECK_FALSE(alone->bound_sharing);
+}
+
 TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());

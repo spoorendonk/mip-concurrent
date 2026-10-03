@@ -6,8 +6,10 @@
 
 #include "feasibility.h"
 #include "Highs.h"
+#include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "incumbent_trace.h"
+#include "portfolio.h"
 #include "race.h"
 #include "small_models.h"
 
@@ -411,4 +413,46 @@ TEST_CASE("a race without a solution has an empty trace", "[highs][race]") {
         mip_concurrent::race_highs(model, seeded_configs(2), kUnlimited, {}, exchange);
     CHECK(race.status == RaceStatus::kInfeasible);
     CHECK(race.trace.empty());
+}
+
+TEST_CASE("a race sharing bounds keeps bell5's optimum and its dual worker's bounds",
+          "[highs][race][bounds]") {
+    // bell5's optimal objective (MIPLIB 3).
+    constexpr double kBell5Optimum = 8966406.49152;
+    const HighsLp model = read(kBranchingModel);
+    const auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    REQUIRE(portfolio.has_value());
+    const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 6, 0);
+    REQUIRE(configs.front().dual_worker);
+
+    const bool sharing = GENERATE(true, false);
+    INFO("bound sharing " << sharing);
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {},
+                                                       /*exchange=*/true, {}, sharing);
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
+    CHECK(is_feasible(model, race.solution));
+    REQUIRE(race.workers.size() == configs.size());
+    CHECK(race.bound_pool.has_value() == sharing);
+    // The dual worker's reductions may cut off optima the others keep: it
+    // never exports.  Without sharing, nobody does anything with bounds.
+    CHECK(race.workers.front().exchange.bounds_exported == 0);
+    for (const WorkerResult& result : race.workers) {
+        if (!sharing) {
+            CHECK(result.exchange.bounds_exported == 0);
+            CHECK(result.exchange.bounds_imported == 0);
+        }
+    }
+    if (const auto& pool = race.bound_pool; pool) {
+        CHECK(pool->blocked_seconds >= 0.0);
+        CHECK(pool->lock_waits <= pool->shard_locks);
+    }
+}
+
+TEST_CASE("a race without exchange shares no bounds", "[highs][race][bounds]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const RaceResult race = mip_concurrent::race_highs(model, seeded_configs(2), kUnlimited, {},
+                                                       /*exchange=*/false, {}, true);
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK_FALSE(race.bound_pool.has_value());
 }

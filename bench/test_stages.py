@@ -41,7 +41,15 @@ RACE = os.path.join(BUILD, "mip-concurrent")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
 HARNESS_ARMS = ("all", "vanilla")
-RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur", "stage2", "stage3")
+RACE_ARMS = (
+    "stage1",
+    "stage1-noexchange",
+    "stage1-noheur",
+    "stage2",
+    "stage3",
+    "stage4",
+    "stage4-nobounds",
+)
 
 
 def stages(*args: str) -> subprocess.CompletedProcess[str]:
@@ -225,7 +233,9 @@ class DryRun(StagesCase):
         args = self.run_args("--dry-run")
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("arms   vanilla all stage3", proc.stdout.splitlines())
+        self.assertIn(
+            "arms   vanilla all stage4 stage4-nobounds", proc.stdout.splitlines()
+        )
 
     def test_race_commands_carry_the_configuration(self) -> None:
         out = os.path.join(self.dir, "out")
@@ -252,6 +262,8 @@ class DryRun(StagesCase):
                 ["--no-heuristics"],
                 [],
                 [],
+                [],
+                ["--no-bound-sharing"],
             )
         ]
         self.assertEqual(len(cmds), len(expected))
@@ -400,7 +412,7 @@ class Resume(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
-        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10, 10), strict=True):
+        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10, 10, 10, 10), strict=True):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)
             self.assertEqual(record["threads"], threads)
@@ -897,10 +909,36 @@ class RaceScoring(unittest.TestCase):
         table = proc.stdout.split("### Exchange overhead", 1)[1].split("###", 1)[0]
         self.assertRegex(table, r"(?m)^\| stage1 \| 0 \| 3 \| 2\.0000% \| 4\.0000% \|$")
 
+    def test_bound_sharing(self) -> None:
+        # Blocked 0.5 s of 100 s and 1 s of 50 s: shares 0.5% and 2%.  air05
+        # has overhead lines but no boundpool line (no bound sharing).
+        for inst, blocked, run, bounds in (
+            ("30n20b8", 0.5, 100, [(3, 1), (4, 0)]),
+            ("cbs-cta", 1.0, 50, [(2, 5)]),
+            ("air05", None, 100, []),
+        ):
+            with open(
+                os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
+            ) as f:
+                f.write(f"overhead    0 0 0 {run:.17g}\n")
+                f.writelines(
+                    f"bounds      {w} {e} {i} 0 0.001 0.002\n"
+                    for w, (e, i) in enumerate(bounds)
+                )
+                if blocked is not None:
+                    f.write(f"boundpool   5 9 7 30 2 {blocked:.17g}\n")
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        table = proc.stdout.split("### Bound sharing", 1)[1].split("###", 1)[0]
+        self.assertRegex(
+            table, r"(?m)^\| stage1 \| 0 \| 2 \| 1\.2500% \| 2\.0000% \| 9 \| 6 \|$"
+        )
+
     def test_no_overhead_lines_no_overhead_table(self) -> None:
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("### Exchange overhead", proc.stdout)
+        self.assertNotIn("### Bound sharing", proc.stdout)
 
     def test_lns(self) -> None:
         # race_log alternates its incumbents between workers 0 and 1, so

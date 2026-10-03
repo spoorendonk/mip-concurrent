@@ -13,8 +13,10 @@ The **full suite**, the 233 MIPFEAS instances (the MIPLIB 2017 benchmark set min
 | `stage1-noheur` | same | `--no-heuristics`: W HiGHS seats sharing solutions | W |
 | `stage2` | same, built with Stage 2's HiGHS exchange patches | as `stage1` | W + 2 |
 | `stage3` | same, built with Stage 3's LNS worker | `--workers W --seed <seed>`: W − 1 HiGHS seats, an LNS worker in the last seat's place (the paper's replacement of one branch-and-bound seat), plus one LocalMIP and one FJ worker | W + 2 |
+| `stage4` | same, built with Stage 4's bound sharing | as `stage3`; the HiGHS workers share variable bounds through the bound pool, and only the first keeps dual presolve reductions and symmetry handling | W + 2 |
+| `stage4-nobounds` | same | `--no-bound-sharing`: as `stage4` without bound sharing, every HiGHS seat keeping its dual reductions and symmetry handling (Stage 3's race) | W + 2 |
 
-W is `--workers`, 8 by default and recorded per arm in the manifest; use 8 in every stage so the stages line up row for row. The HiGHS arms run with the default race's thread count, W seats plus LocalMIP and FJ, so one HiGHS and the race are compared at equal threads; a tree refuses a run whose `--workers` would put its HiGHS arms at another count. `stage1-noexchange` against `stage1-noheur` isolates the exchange, since only it differs between them; `stage1-noheur` against `stage1` isolates the heuristic threads. `stage3` against `stage2` isolates the LNS worker at the same thread count. A later stage adds its arms to `RACE_ARMS` in `stages.py` (name and flags).
+W is `--workers`, 8 by default and recorded per arm in the manifest; use 8 in every stage so the stages line up row for row. The HiGHS arms run with the default race's thread count, W seats plus LocalMIP and FJ, so one HiGHS and the race are compared at equal threads; a tree refuses a run whose `--workers` would put its HiGHS arms at another count. `stage1-noexchange` against `stage1-noheur` isolates the exchange, since only it differs between them; `stage1-noheur` against `stage1` isolates the heuristic threads. `stage3` against `stage2` isolates the LNS worker at the same thread count. `stage4` against `stage4-nobounds` isolates bound sharing, with the dual/symmetry confinement it needs. A later stage adds its arms to `RACE_ARMS` in `stages.py` (name and flags).
 
 `bench/stages.py` drives mip-heuristics' benchmark harness (`run_benchmark.py`, `analyze_results.py`, `parse_highs_log.py`) from the pinned dependency for the HiGHS arms, runs the races itself, and scores every arm with the harness's functions. Nothing from mip-heuristics is copied into this repository.
 
@@ -50,7 +52,7 @@ bench/stages.py run --arms stage3 ...
 bench/stages.py run --arms stage1 stage1-noexchange stage1-noheur --build-dir build-stage1
 ```
 
-Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, Stage 0's arms and the newest stage's (today `vanilla all stage3`), and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
+Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0`, `--workers 8`, Stage 0's arms and the newest stage's (today `vanilla all stage4 stage4-nobounds`), and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
 
 It takes at most 20 min of HiGHS arms (20 solves of at most 60 s, one at a time) plus at most 10 min per race arm (10 races of at most 60 s, one at a time).
 

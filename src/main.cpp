@@ -53,11 +53,13 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
 }
 
 // One line per worker, with its exchange counts, then the race's result and
-// whether its workers shared solutions, then each HiGHS worker's exchange
-// overhead, then each LNS worker's neighbourhoods, then its incumbent trace (the formats are in
-// `kUsage`). A worker's seat is named from `configs`; a worker beyond them prints without one.
+// whether its workers shared solutions and bounds, then each HiGHS worker's
+// exchange overhead, then with bound sharing each HiGHS worker's bounds and
+// the bound pool's statistics, then each LNS worker's neighbourhoods, then its incumbent trace (the
+// formats are in `kUsage`). A worker's seat is named from `configs`; a worker beyond them prints
+// without one.
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
-                  bool exchange) {
+                  bool exchange, bool bound_sharing) {
     const auto seat = [&](std::size_t i) -> std::string_view {
         return i < configs.size() ? std::string_view(configs[i].name) : std::string_view("-");
     };
@@ -87,6 +89,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("time        {:.3f}", race.run_time_s);
     // Off, every worker's exchange counts above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
+    std::println("bound sharing {}", bound_sharing ? "on" : "off");
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
     } else {
@@ -100,6 +103,22 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
             std::println("overhead    {} {:.17g} {:.17g} {:.17g}", i, r.exchange.cutoff_s,
                          r.exchange.import_s, r.run_time_s);
         }
+    }
+    // With bound sharing, each HiGHS worker's bound traffic, then the bound
+    // pool's lock statistics.
+    if (race.bound_pool) {
+        for (std::size_t i = 0; i < race.workers.size(); ++i) {
+            const mip_concurrent::WorkerResult& r = race.workers[i];
+            if (r.kind == mip_concurrent::WorkerKind::kMip) {
+                std::println("bounds      {} {} {} {} {:.17g} {:.17g}", i,
+                             r.exchange.bounds_exported, r.exchange.bounds_imported,
+                             r.exchange.bound_import_infeasible, r.exchange.bound_export_s,
+                             r.exchange.bound_import_s);
+            }
+        }
+        const mip_concurrent::BoundPool::Stats& b = *race.bound_pool;
+        std::println("boundpool   {} {} {} {} {} {:.17g}", b.publishes, b.tightenings, b.pulls,
+                     b.shard_locks, b.lock_waits, b.blocked_seconds);
     }
     // Each LNS worker's neighbourhoods by operator, indexed by `LnsOperator`.
     for (std::size_t i = 0; i < race.workers.size(); ++i) {
@@ -171,9 +190,10 @@ int run(std::span<const std::string_view> args) {
     // Always set by `resolve_counts` above.
     mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
-    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps);
-    print_result(race, configs, cli->exchange);
+    const mip_concurrent::RaceResult race =
+        mip_concurrent::race_highs(*model, configs, cli->time_limit_s, std::stop_source{},
+                                   cli->exchange, cli->gaps, cli->bound_sharing);
+    print_result(race, configs, cli->exchange, cli->bound_sharing);
     return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }
 

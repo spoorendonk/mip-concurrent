@@ -17,7 +17,7 @@ inline constexpr std::string_view kUsage =
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
-    "                      [--no-exchange]\n"
+    "                      [--no-exchange] [--no-bound-sharing]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --workers k     solver threads: the portfolio's first k seats, cycling when k\n"
@@ -44,16 +44,26 @@ inline constexpr std::string_view kUsage =
     "                  solutions; LNS, LocalMIP and FJ workers only work through the\n"
     "                  exchange, so it is a usage error with --lns above 0, or without\n"
     "                  --no-heuristics (or --local-mip 0 --fj 0)\n"
+    "  --no-bound-sharing\n"
+    "                  the ablation of Stage 4: the HiGHS workers share no variable\n"
+    "                  bounds, and every one keeps its dual presolve reductions and\n"
+    "                  symmetry handling; implied by --no-exchange\n"
     "\n"
     "LNS, LocalMIP and FJ workers run until the race ends, which it does when its\n"
     "last HiGHS worker returns if nothing ends it before.\n"
     "\n"
     "Output: a line per worker, then the race's status, objective, dual bound, gap,\n"
-    "time (s), exchange and winner, then a line per HiGHS worker with the seconds\n"
-    "it spent applying the pool's cutoffs and importing its solutions, and its run\n"
-    "time (zero overhead without the exchange; polls that find the pool unchanged,\n"
-    "one atomic load each, are not timed):\n"
+    "time (s), exchange, bound sharing and winner, then a line per HiGHS worker\n"
+    "with the seconds it spent applying the pool's cutoffs and importing its\n"
+    "solutions, and its run time (zero overhead without the exchange; polls that\n"
+    "find the pool unchanged, one atomic load each, are not timed):\n"
     "  overhead    <worker> <cutoff seconds> <import seconds> <run seconds>\n"
+    "then, with bound sharing, a line per HiGHS worker with the bounds it exported\n"
+    "and imported, the pulls that left it infeasible and the seconds spent on each,\n"
+    "and one with the bound pool's publishes, tightenings, pulls past its version\n"
+    "check, shard locks, locks that found the shard held and seconds blocked:\n"
+    "  bounds      <worker> <exported> <imported> <infeasible> <export s> <import s>\n"
+    "  boundpool   <publishes> <tightenings> <pulls> <locks> <waits> <blocked s>\n"
     "then a line per LNS worker and operator (mutation, crossover) with the\n"
     "neighbourhoods it tried and how many improved the pool, proved nothing better\n"
     "or hit their limit:\n"
@@ -84,6 +94,9 @@ struct CliArgs {
     // Whether the workers share solutions; off only without LNS and
     // heuristic workers.
     bool exchange = true;
+    // Whether the HiGHS workers share variable bounds; never without the
+    // exchange.
+    bool bound_sharing = true;
     bool help = false;
 };
 
