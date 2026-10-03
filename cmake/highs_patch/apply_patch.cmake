@@ -46,7 +46,8 @@ endif()
 # Version 2: the user-solution pre-screen fix (#32).
 # Version 3: Stage 2 exchange patches (#15, #16, #17).
 # Version 4: the terminated-restart guard in evaluateRootNode (Stage 3).
-# Version 5: Stage 4, switchable dual presolve reductions (#26).
+# Version 5: Stage 4, switchable dual presolve reductions (#26) and the
+#            bound exchange (#25, #28, #29).
 set(PATCH_VERSION "5")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
@@ -577,6 +578,51 @@ struct HighsExternalExchange {
   int64_t import_rejects = 0;
   double import_time = 0.0;
   double cutoff_time = 0.0;
+
+  // mip-concurrent #28/#29: the bound exchange, in the original model's
+  // column space, independent of the solution exchange above.
+  //
+  // Export: called on the solver thread with the current global bounds of
+  // original integer columns presolve left untouched, whenever one of them
+  // has tightened: after presolve (each restart's included), after the root
+  // node and once per main-loop iteration; after presolve also with the
+  // values of those it removed as fixed by their own bounds.  Each bound
+  // holds for every solution of the original model better than the
+  // solver's incumbent or imported cutoff at the time; `cols` lists each
+  // column once per call.  Unset: nothing is exported (the race's
+  // dual/symmetry worker, whose reductions hold only for some optimum).
+  std::function<void(const std::vector<HighsInt>& cols,
+                     const std::vector<double>& lower,
+                     const std::vector<double>& upper)>
+      export_bounds;
+  // Import: the owner's change counter, written from any thread, releasing,
+  // and kept alive for the run; nullptr turns importing off.  Polled after
+  // setup (each restart's included) and once per main-loop iteration, where
+  // no node is installed: a poll that finds it unchanged is one acquire
+  // load.  On a change the solver clears the three vectors and calls
+  // `pull_bounds`, which appends original-space bounds, each valid for every
+  // solution better than the owner's best; the solver applies those tighter
+  // than its own on columns presolve left untouched, integer ones rounded.
+  const std::atomic<uint64_t>* bound_version = nullptr;
+  std::function<void(std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper)>
+      pull_bounds;
+  // Statistics, the solver thread's like the ones above.  `bound_exports`
+  // counts calls of `export_bounds`, `bounds_exported` the columns they
+  // carried; `bound_pulls` counts calls of `pull_bounds`, `bounds_imported`
+  // the single bounds (lower or upper) that tightened the global domain, and
+  // `bound_import_infeasible` the pulls after which the domain was
+  // infeasible, which ends the solve.  A run with `bounds_imported` > 0
+  // searched only for solutions better than one the owner holds, as one with
+  // an import or a cutoff did.  `bound_export_time` and `bound_import_time`
+  // are the seconds spent exporting and pulling and applying.
+  int64_t bound_exports = 0;
+  int64_t bounds_exported = 0;
+  int64_t bound_pulls = 0;
+  int64_t bounds_imported = 0;
+  int64_t bound_import_infeasible = 0;
+  double bound_export_time = 0.0;
+  double bound_import_time = 0.0;
 };
 
 struct HighsCallback {
@@ -853,4 +899,403 @@ if(_found EQUAL -1)
     message(STATUS "Applied the terminated-restart guard to HighsMipSolverData.cpp")
 else()
     message(STATUS "Terminated-restart guard already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── Stage 4: the bound exchange (#25, #28, #29) ──
+# Bounds travel in the original model's column space, through the
+# HighsExternalExchange fields `export_bounds`, `bound_version` and
+# `pull_bounds` (declared with the Stage 2 struct above).
+#   - #25: the postsolve stack records, per original column, whether presolve
+#     replaced it by a linear transform (x = scale * x' + constant: scaling of
+#     continuous columns, continuous to implied integer with a scale, integer
+#     substitution, binary-like shifts and negation, all through
+#     HPresolve::transformColumn) or merged a duplicate column into it.  Such a
+#     column's presolved bounds are bounds on x', not on x.  Upstream's
+#     `linearlyTransformable` does not say this: only a merge clears it, and
+#     it only gates later transforms.  The MIP solver rebuilds the inverse of
+#     `origColIndex` (original to reduced column; HiGHS's own lookup is a
+#     linear search) in every runSetup, so after presolve and each restart.
+#   - #28: exports the global bounds of untouched original integer columns
+#     after presolve (runSetup), after the root node (on entering the main
+#     loop) and once per main-loop iteration (in resetGlobalDomain, before the
+#     changed columns are cleared), each time only those tighter than the
+#     last exported, tracked by a snapshot in reduced space.  With the first
+#     two also the values of the integer columns presolve removed as fixed
+#     because their bounds met (removedFixedCol, which the postsolve stack
+#     now records), never those it fixed by a dual argument.
+#   - #29: imports in runSetup, before its first propagation (after setup,
+#     before the root node, and on every restart), and in the main loop right
+#     after syncGlobalDomain, where no node is installed; the propagation,
+#     pruning and domain reset that follow there apply the new bounds.  An
+#     import that makes the domain infeasible ends the solve as HiGHS's own
+#     infeasible global domain does, counted in `bound_import_infeasible`.
+# Only the top-level solver exchanges: a sub-MIP's columns are a restricted
+# copy's, its bounds valid only under its fixings.
+#
+# Continuous columns are never exported.  HiGHS derives their bounds by
+# propagation with the feasibility tolerance as slack (a row violated by
+# feastol moves a column's implied bound by feastol / |a|, compounding along
+# a propagation chain), so no fixed relaxation makes them provably valid for
+# a solution the race accepts at its tolerance.  Integer bounds are rounded
+# by HiGHS with that same slack and carry the solver's own trust.  This also
+# keeps out a continuous column presolve made implied integer, whose rounded
+# bounds are not the continuous column's; nor is such a column imported
+# into, which would round a continuous bound.
+
+# ── HighsPostsolveStack.h: the transformed-column record and the inverse map (#25) ──
+set(POSTSOLVE_H "${SOURCE_DIR}/highs/presolve/HighsPostsolveStack.h")
+file(READ "${POSTSOLVE_H}" POSTSOLVE_H_CONTENT)
+set(_key "std::vector<uint8_t> origColTransformed;")
+string(FIND "${POSTSOLVE_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(POSTSOLVE_H_CONTENT "  std::vector<uint8_t> linearlyTransformable;\n"
+        "  std::vector<uint8_t> linearlyTransformable;\n  // mip-concurrent #25: per original column, whether presolve replaced it by\n  // a linear transform or merged a duplicate column into it.\n  ${_key}\n  // mip-concurrent #28: (original column, value) of each column removed as\n  // fixed by its own bounds, in the order presolve removed them.\n  std::vector<std::pair<HighsInt, double>> removedFixedOrigCols;\n"
+        "HighsPostsolveStack::origColTransformed")
+    mc_replace_once(POSTSOLVE_H_CONTENT
+        "    reductionValues.push(FixedCol{fixValue, colCost, origColIndex[col],\n                                  HighsBasisStatus::kNonbasic});\n"
+        "    reductionValues.push(FixedCol{fixValue, colCost, origColIndex[col],\n                                  HighsBasisStatus::kNonbasic});\n    removedFixedOrigCols.emplace_back(origColIndex[col], fixValue);  // mip-concurrent #28\n"
+        "the fixed-column record in removedFixedCol")
+    mc_replace_once(POSTSOLVE_H_CONTENT
+        "    reductionValues.push(LinearTransform{scale, constant, origColIndex[col]});\n"
+        "    reductionValues.push(LinearTransform{scale, constant, origColIndex[col]});\n    origColTransformed[origColIndex[col]] = 1;  // mip-concurrent #25\n"
+        "the transform record in linearTransform")
+    mc_replace_once(POSTSOLVE_H_CONTENT "    linearlyTransformable[origDuplicateCol] = false;\n"
+        "    linearlyTransformable[origDuplicateCol] = false;\n    // mip-concurrent #25: the kept column is now the merged one.\n    origColTransformed[origCol] = 1;\n    origColTransformed[origDuplicateCol] = 1;\n"
+        "the transform record in duplicateColumn")
+    set(_anchor "  bool isColLinearlyTransformable(HighsInt col) const {\n")
+    set(_methods [=[
+  // mip-concurrent #25: whether presolve replaced original column `origCol`
+  // by a linear transform (x = scale * x' + constant) or merged a duplicate
+  // column into it, so that the reduced column's bounds are not its own.
+  // Unlike isColLinearlyTransformable, which only a merge clears.
+  bool isOrigColTransformed(HighsInt origCol) const {
+    assert(origCol >= 0);
+    assert(static_cast<size_t>(origCol) < origColTransformed.size());
+    return origColTransformed[origCol] != 0;
+  }
+
+  // mip-concurrent #25: the inverse of origColIndex, `map[origCol]` the
+  // reduced column of each original column, -1 for one presolve removed.
+  void getOrigToReducedColMap(std::vector<HighsInt>& map) const {
+    map.assign(origNumCol, -1);
+    for (size_t i = 0; i < origColIndex.size(); ++i)
+      map[origColIndex[i]] = static_cast<HighsInt>(i);
+  }
+
+  // mip-concurrent #28: the columns presolve removed as fixed because their
+  // bounds met (removedFixedCol), never those it fixed by a dual argument
+  // (fixedColAtLower, fixedColAtUpper, fixedColAtZero), with their values in
+  // the space they had then: the original one unless isOrigColTransformed.
+  const std::vector<std::pair<HighsInt, double>>& getRemovedFixedOrigCols()
+      const {
+    return removedFixedOrigCols;
+  }
+
+]=])
+    mc_replace_once(POSTSOLVE_H_CONTENT "${_anchor}" "${_methods}${_anchor}"
+        "the transformed-column accessors")
+    mc_expect("${POSTSOLVE_H_CONTENT}" "origColTransformed[" 4 "HighsPostsolveStack.h"
+        "the transformed-column record (#25)")
+    mc_expect("${POSTSOLVE_H_CONTENT}" "removedFixedOrigCols" 3 "HighsPostsolveStack.h"
+        "the fixed-column record (#28)")
+    file(WRITE "${POSTSOLVE_H}" "${POSTSOLVE_H_CONTENT}")
+    message(STATUS "Applied the transformed-column record (#25) to HighsPostsolveStack.h")
+else()
+    message(STATUS "Transformed-column record (#25) already in HighsPostsolveStack.h, skipping")
+endif()
+
+# ── HighsPostsolveStack.cpp: every original column starts untransformed (#25) ──
+set(POSTSOLVE_CPP "${SOURCE_DIR}/highs/presolve/HighsPostsolveStack.cpp")
+file(READ "${POSTSOLVE_CPP}" POSTSOLVE_CPP_CONTENT)
+set(_key "  origColTransformed.assign(numCol, 0);  // mip-concurrent #25\n  removedFixedOrigCols.clear();  // mip-concurrent #28\n")
+string(FIND "${POSTSOLVE_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(POSTSOLVE_CPP_CONTENT "  linearlyTransformable.resize(numCol, true);\n"
+        "  linearlyTransformable.resize(numCol, true);\n${_key}"
+        "the transform record in initializeIndexMaps")
+    mc_expect("${POSTSOLVE_CPP_CONTENT}" "${_key}" 1 "HighsPostsolveStack.cpp"
+        "the transform record's initialisation (#25)")
+    file(WRITE "${POSTSOLVE_CPP}" "${POSTSOLVE_CPP_CONTENT}")
+    message(STATUS "Applied the transform record's initialisation (#25) to HighsPostsolveStack.cpp")
+else()
+    message(STATUS "Transform record's initialisation (#25) already in HighsPostsolveStack.cpp, skipping")
+endif()
+
+# ── Highs.h: the last presolve's postsolve stack, for tests (#25) ──
+file(READ "${HIGHS_H}" HIGHS_H_CONTENT)
+set(_key "getPresolvePostsolveStack()")
+string(FIND "${HIGHS_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  const HighsInt* getPresolveOrigColsIndex() const {\n")
+    set(_method [=[
+  /**
+   * @brief mip-concurrent #25: the postsolve stack of the last presolve, its
+   * transformed-column record and index maps included
+   */
+  const presolve::HighsPostsolveStack& getPresolvePostsolveStack() const {
+    return presolve_.data_.postSolveStack;
+  }
+
+]=])
+    mc_replace_once(HIGHS_H_CONTENT "${_anchor}" "${_method}${_anchor}"
+        "Highs::getPresolvePostsolveStack")
+    mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the postsolve stack accessor (#25)")
+    file(WRITE "${HIGHS_H}" "${HIGHS_H_CONTENT}")
+    message(STATUS "Applied the postsolve stack accessor (#25) to Highs.h")
+else()
+    message(STATUS "Postsolve stack accessor (#25) already in Highs.h, skipping")
+endif()
+
+# ── HighsMipSolverData.h: the bound exchange's members (#25, #28, #29) ──
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+string(FIND "${MIP_DATA_H_CONTENT}" "importExternalBounds" _found)
+if(_found EQUAL -1)
+    set(_anchor "      const ExternalMipSolutionQueryOrigin external_solution_query_origin);\n")
+    set(_decls [=[
+  // mip-concurrent #25/#28/#29: the bound exchange (HighsExternalExchange).
+  // setupExternalBounds rebuilds the maps and the snapshot for a new reduced
+  // model; importExternalBounds returns whether it tightened the domain.
+  void setupExternalBounds();
+  bool importExternalBounds();
+  void exportExternalBounds(bool all_cols);
+  // Original to reduced column for the columns whose bounds are shared (-1
+  // for one removed or transformed); reduced to original for the exported
+  // ones, the integer among them (-1 otherwise); per reduced column, the
+  // bounds last exported or imported, initially the original ones.  Empty
+  // in a sub-MIP and without an exchange.
+  std::vector<HighsInt> external_bound_col;
+  std::vector<HighsInt> external_bound_orig;
+  std::vector<double> external_lower_seen;
+  std::vector<double> external_upper_seen;
+  // How many of the postsolve stack's removed fixed columns were looked at.
+  size_t external_fixed_seen = 0;
+  // The bound version last polled; the buffers both directions fill.
+  uint64_t external_bound_version_seen = 0;
+  std::vector<HighsInt> external_bound_cols;
+  std::vector<double> external_bound_lower;
+  std::vector<double> external_bound_upper;
+]=])
+    mc_replace_once(MIP_DATA_H_CONTENT "${_anchor}" "${_anchor}${_decls}"
+        "HighsMipSolverData's bound exchange members")
+    mc_expect("${MIP_DATA_H_CONTENT}" "importExternalBounds" 2 "HighsMipSolverData.h"
+        "the bound exchange members (#25, #28, #29)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the bound exchange members (#25, #28, #29) to HighsMipSolverData.h")
+else()
+    message(STATUS "Bound exchange members (#25, #28, #29) already in HighsMipSolverData.h, skipping")
+endif()
+
+# ── HighsMipSolverData.cpp: maps, import and export; the runSetup sites (#25, #28, #29) ──
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "HighsMipSolverData::importExternalBounds" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #25: after every presolve (runSetup).  An original column
+// shares its bounds with its reduced column when presolve kept it without a
+// linear transform or a duplicate merge (the postsolve stack's record) and
+// did not make a continuous column an implied integer.  Of those, the
+// integer ones are exported (see the patch script on continuous bounds).
+// The snapshot restarts from the original bounds, so the first export after
+// a presolve carries everything presolve tightened.
+void HighsMipSolverData::setupExternalBounds() {
+  const HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  external_bound_col.clear();
+  external_bound_orig.clear();
+  external_lower_seen.clear();
+  external_upper_seen.clear();
+  if (mipsolver.submip ||
+      (!exchange.export_bounds && exchange.bound_version == nullptr))
+    return;
+  const HighsLp& orig = *mipsolver.orig_model_;
+  const HighsInt num_col = mipsolver.numCol();
+  postSolveStack.getOrigToReducedColMap(external_bound_col);
+  external_bound_orig.assign(num_col, -1);
+  external_lower_seen.assign(num_col, -kHighsInf);
+  external_upper_seen.assign(num_col, kHighsInf);
+  for (HighsInt col = 0; col < num_col; ++col) {
+    const HighsInt orig_col = postSolveStack.getOrigColIndex(col);
+    const bool orig_integer =
+        !orig.integrality_.empty() &&
+        orig.integrality_[orig_col] != HighsVarType::kContinuous;
+    if (postSolveStack.isOrigColTransformed(orig_col) ||
+        (!orig_integer && mipsolver.isColIntegral(col))) {
+      external_bound_col[orig_col] = -1;
+      continue;
+    }
+    if (orig_integer) external_bound_orig[col] = orig_col;
+    external_lower_seen[col] = orig.col_lower_[orig_col];
+    external_upper_seen[col] = orig.col_upper_[orig_col];
+  }
+}
+
+// mip-concurrent #29: one acquire load while the version is unchanged.  On a
+// change, maps each pulled bound to its reduced column, rounds it there when
+// the column is integral, and applies it when tighter: by any amount on an
+// integral column, by more than feastol on a continuous one, so that an echo
+// of the domain's own bound is no change.  The caller propagates.
+bool HighsMipSolverData::importExternalBounds() {
+  HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  if (exchange.bound_version == nullptr || !exchange.pull_bounds ||
+      mipsolver.submip ||
+      static_cast<HighsInt>(external_lower_seen.size()) != mipsolver.numCol())
+    return false;
+  const uint64_t version =
+      exchange.bound_version->load(std::memory_order_acquire);
+  if (version == external_bound_version_seen) return false;
+  external_bound_version_seen = version;
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point start = Clock::now();
+  external_bound_cols.clear();
+  external_bound_lower.clear();
+  external_bound_upper.clear();
+  ++exchange.bound_pulls;
+  exchange.pull_bounds(external_bound_cols, external_bound_lower,
+                       external_bound_upper);
+  HighsDomain& domain = getDomain();
+  const bool was_infeasible = domain.infeasible();
+  const HighsInt num_orig = static_cast<HighsInt>(external_bound_col.size());
+  const size_t num_pulled =
+      std::min({external_bound_cols.size(), external_bound_lower.size(),
+                external_bound_upper.size()});
+  int64_t tightened = 0;
+  for (size_t k = 0; k < num_pulled && !domain.infeasible(); ++k) {
+    const HighsInt orig_col = external_bound_cols[k];
+    if (orig_col < 0 || orig_col >= num_orig) continue;
+    const HighsInt col = external_bound_col[orig_col];
+    if (col < 0) continue;
+    double lower = external_bound_lower[k];
+    double upper = external_bound_upper[k];
+    double margin = feastol;
+    if (mipsolver.isColIntegral(col)) {
+      lower = std::ceil(lower - feastol);
+      upper = std::floor(upper + feastol);
+      margin = 0.0;
+    }
+    if (lower > domain.col_lower_[col] + margin) {
+      domain.changeBound(HighsBoundType::kLower, col, lower,
+                         HighsDomain::Reason::unspecified());
+      external_lower_seen[col] = domain.col_lower_[col];
+      ++tightened;
+    }
+    if (!domain.infeasible() && upper < domain.col_upper_[col] - margin) {
+      domain.changeBound(HighsBoundType::kUpper, col, upper,
+                         HighsDomain::Reason::unspecified());
+      external_upper_seen[col] = domain.col_upper_[col];
+      ++tightened;
+    }
+  }
+  exchange.bounds_imported += tightened;
+  if (!was_infeasible && domain.infeasible())
+    ++exchange.bound_import_infeasible;
+  exchange.bound_import_time +=
+      std::chrono::duration<double>(Clock::now() - start).count();
+  return tightened > 0;
+}
+
+// mip-concurrent #28: exports the exported columns whose global bounds are
+// tighter than the snapshot, all of them or (all_cols false) those the
+// domain marked changed since its last clearChangedCols, and updates the
+// snapshot.  With all_cols, also the integer columns presolve removed as
+// fixed since the last such export, untransformed ones only, which a worker
+// without presolve gains the most from.  Nothing from an infeasible domain.
+void HighsMipSolverData::exportExternalBounds(bool all_cols) {
+  HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  const HighsDomain& domain = getDomain();
+  if (!exchange.export_bounds || mipsolver.submip || domain.infeasible() ||
+      static_cast<HighsInt>(external_bound_orig.size()) != mipsolver.numCol())
+    return;
+  const std::vector<HighsInt>& changed = domain.getChangedCols();
+  if (!all_cols && changed.empty()) return;
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point start = Clock::now();
+  external_bound_cols.clear();
+  external_bound_lower.clear();
+  external_bound_upper.clear();
+  const auto collect = [&](HighsInt col) {
+    const HighsInt orig_col = external_bound_orig[col];
+    if (orig_col < 0) return;
+    const double lower = domain.col_lower_[col];
+    const double upper = domain.col_upper_[col];
+    if (!(lower > external_lower_seen[col]) &&
+        !(upper < external_upper_seen[col]))
+      return;
+    external_lower_seen[col] = lower;
+    external_upper_seen[col] = upper;
+    external_bound_cols.push_back(orig_col);
+    external_bound_lower.push_back(lower);
+    external_bound_upper.push_back(upper);
+  };
+  if (all_cols) {
+    const std::vector<std::pair<HighsInt, double>>& fixed =
+        postSolveStack.getRemovedFixedOrigCols();
+    const HighsLp& orig = *mipsolver.orig_model_;
+    for (; external_fixed_seen < fixed.size(); ++external_fixed_seen) {
+      const auto [orig_col, value] = fixed[external_fixed_seen];
+      if (orig.integrality_.empty() ||
+          orig.integrality_[orig_col] == HighsVarType::kContinuous ||
+          postSolveStack.isOrigColTransformed(orig_col) ||
+          (orig.col_lower_[orig_col] == value &&
+           orig.col_upper_[orig_col] == value))
+        continue;
+      external_bound_cols.push_back(orig_col);
+      external_bound_lower.push_back(value);
+      external_bound_upper.push_back(value);
+    }
+    for (HighsInt col = 0; col < mipsolver.numCol(); ++col) collect(col);
+  } else {
+    for (const HighsInt col : changed) collect(col);
+  }
+  if (!external_bound_cols.empty()) {
+    ++exchange.bound_exports;
+    exchange.bounds_exported +=
+        static_cast<int64_t>(external_bound_cols.size());
+    exchange.export_bounds(external_bound_cols, external_bound_lower,
+                           external_bound_upper);
+  }
+  exchange.bound_export_time +=
+      std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "the bound exchange definitions")
+    mc_replace_once(MIP_DATA_CONTENT
+        "  getDomain().computeRowActivities();\n  getDomain().propagate();\n"
+        "  getDomain().computeRowActivities();\n  // mip-concurrent #25/#29: share bounds over this reduced model, and take\n  // the owner's before the first propagation, whose infeasibility test\n  // below covers them.\n  setupExternalBounds();\n  importExternalBounds();\n  getDomain().propagate();\n"
+        "the bound import in runSetup")
+    set(_anchor "  for (HighsInt col : getDomain().getChangedCols())\n    implications.cleanupVarbounds(col);\n  getDomain().clearChangedCols();\n")
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
+        "  exportExternalBounds(true);  // mip-concurrent #28: presolve's bounds\n${_anchor}"
+        "the bound export in runSetup")
+    mc_expect("${MIP_DATA_CONTENT}" "ExternalBounds(" 6 "HighsMipSolverData.cpp"
+        "the bound exchange (#25, #28, #29)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the bound exchange (#25, #28, #29) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Bound exchange (#25, #28, #29) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── HighsMipSolver.cpp: the main loop's import and exports (#28, #29) ──
+file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
+string(FIND "${MIP_SOLVER_CPP_CONTENT}" "importExternalBounds" _found)
+if(_found EQUAL -1)
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT
+        "    syncGlobalDomain(search_indices);\n    mipdata_->getDomain().propagate();\n"
+        "    syncGlobalDomain(search_indices);\n    // mip-concurrent #29: the owner's bounds, where no node is installed;\n    // the propagation, pruning and domain reset below apply them.\n    mipdata_->importExternalBounds();\n    mipdata_->getDomain().propagate();\n"
+        "the bound import in the main loop")
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT
+        "      mipdata_->cliquetable.cleanupFixed(mipdata_->getDomain());\n"
+        "      mipdata_->cliquetable.cleanupFixed(mipdata_->getDomain());\n      // mip-concurrent #28: this iteration's global bounds, before the\n      // changed columns are cleared.\n      mipdata_->exportExternalBounds(false);\n"
+        "the bound export in resetGlobalDomain")
+    set(_anchor "  mipdata_->updateLowerBound(mipdata_->nodequeue.getBestLowerBound());\n  mipdata_->printDisplayLine();\n")
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT "${_anchor}"
+        "  // mip-concurrent #28: the root node's global bounds.\n  mipdata_->exportExternalBounds(true);\n${_anchor}"
+        "the bound export after the root node")
+    mc_expect("${MIP_SOLVER_CPP_CONTENT}" "ExternalBounds(" 3 "HighsMipSolver.cpp"
+        "the main loop's bound exchange (#28, #29)")
+    file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${MIP_SOLVER_CPP_CONTENT}")
+    message(STATUS "Applied the main loop's bound exchange (#28, #29) to HighsMipSolver.cpp")
+else()
+    message(STATUS "Main loop's bound exchange (#28, #29) already in HighsMipSolver.cpp, skipping")
 endif()

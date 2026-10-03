@@ -1,0 +1,784 @@
+// HiGHS's bound exchange, this repository's HiGHS patch (#25, #28, #29),
+// driven directly: the test owns the hook's version counter and plain
+// vectors in place of a bound pool, and changes them from HiGHS's own
+// callbacks, on the solver's thread, so when a change lands is fixed by the
+// solver's sequence of events, not by timing.  Every solve is single-threaded
+// with a fixed seed and no symmetry detection (the race keeps symmetry to
+// its one worker that does not export).
+//
+// Validity is judged on the original model: an exported bound must hold for
+// every solution better than the incumbent the exporting solver held then.
+// The reference solutions are an optimum of the same solve without the hook
+// (the hook leaves the search unchanged, which each test checks by the node
+// count), so the optimum lies in every reduced space that solve presolved
+// to, and the solutions the hooked solve itself found later.
+
+#include "feasibility.h"
+#include "Highs.h"
+#include "highs_worker.h"
+#include "presolve/HighsPostsolveStack.h"
+
+#include <algorithm>
+#include <atomic>
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+const std::string kInstancesDir = INSTANCES_DIR;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kTol = 1e-6;
+
+HighsLp read(const std::string& name) {
+    auto model = mip_concurrent::read_model(kInstancesDir + "/" + name);
+    REQUIRE(model.has_value());
+    return *model;
+}
+
+// ── Hand-built models, one presolve transform each ──
+
+struct Col {
+    double lower;
+    double upper;
+    double cost;
+    bool integer;
+};
+
+struct Row {
+    double lower;
+    double upper;
+    std::vector<double> coefs;  // dense, one per column
+};
+
+HighsLp make_mip(const std::vector<Col>& cols, const std::vector<Row>& rows) {
+    HighsLp model;
+    model.num_col_ = static_cast<HighsInt>(cols.size());
+    model.num_row_ = static_cast<HighsInt>(rows.size());
+    model.sense_ = ObjSense::kMinimize;
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_col_ = model.num_col_;
+    model.a_matrix_.num_row_ = model.num_row_;
+    model.a_matrix_.start_ = {0};
+    for (std::size_t j = 0; j < cols.size(); ++j) {
+        model.col_lower_.push_back(cols[j].lower);
+        model.col_upper_.push_back(cols[j].upper);
+        model.col_cost_.push_back(cols[j].cost);
+        model.integrality_.push_back(cols[j].integer ? HighsVarType::kInteger
+                                                     : HighsVarType::kContinuous);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].coefs[j] != 0.0) {
+                model.a_matrix_.index_.push_back(static_cast<HighsInt>(i));
+                model.a_matrix_.value_.push_back(rows[i].coefs[j]);
+            }
+        }
+        model.a_matrix_.start_.push_back(static_cast<HighsInt>(model.a_matrix_.index_.size()));
+    }
+    for (const Row& row : rows) {
+        model.row_lower_.push_back(row.lower);
+        model.row_upper_.push_back(row.upper);
+    }
+    return model;
+}
+
+// `cols` and `rows` with six general integer columns appended and three
+// dense rows over every column, with coefficients `link` for the given
+// columns (zero for the rest), so that presolve cannot solve the model
+// outright and keeps the columns under test.
+HighsLp padded(std::vector<Col> cols, std::vector<Row> rows, const std::vector<double>& link) {
+    constexpr std::size_t kPad = 6;
+    const std::size_t given = cols.size();
+    for (std::size_t p = 0; p < kPad; ++p) {
+        cols.push_back({0.0, 9.0, p % 2 == 0 ? -3.0 - static_cast<double>(p) : 2.0, true});
+    }
+    for (Row& row : rows) {
+        row.coefs.resize(cols.size(), 0.0);
+    }
+    const std::vector<std::vector<double>> pad = {{3.0, 5.0, 7.0, 11.0, 13.0, 17.0},
+                                                  {7.0, -4.0, 9.0, 5.0, -6.0, 8.0},
+                                                  {5.0, 9.0, -3.0, 4.0, 8.0, -7.0}};
+    const std::vector<std::pair<double, double>> sides = {
+        {-kInf, 61.0}, {9.0, kInf}, {-11.0, 37.0}};
+    for (std::size_t i = 0; i < pad.size(); ++i) {
+        Row row{sides[i].first, sides[i].second, std::vector<double>(cols.size(), 0.0)};
+        for (std::size_t j = 0; j < given; ++j) {
+            row.coefs[j] = link[j] * static_cast<double>(i + 1);
+        }
+        for (std::size_t p = 0; p < kPad; ++p) {
+            row.coefs[given + p] = pad[i][p];
+        }
+        rows.push_back(std::move(row));
+    }
+    return make_mip(cols, rows);
+}
+
+// A model and the original column presolve should transform.
+struct Transform {
+    const char* name;
+    HighsLp model;
+    HighsInt col;
+};
+
+std::vector<Transform> transforms() {
+    const Col integer{0.0, 10.0, -1.0, true};
+    const Col continuous{0.0, 10.0, -1.0, false};
+    return {
+        // scaleMIP: y's coefficients are a quarter of each row's largest
+        // continuous one, so y = 4 y'.
+        {"continuous scaling",
+         make_mip({integer, integer, continuous, {0.0, 10.0, 1.0, false}},
+                  {{-kInf, 5.0, {1.0, 0.0, 0.25, 1.0}},
+                   {1.0, kInf, {0.0, 1.0, 0.25, 1.0}},
+                   {-kInf, 3.0, {1.0, 1.0, 0.25, -1.0}}}),
+         2},
+        // An equation over integers with one continuous column of
+        // coefficient 0.5: y = 2 y', y' implied integer.
+        {"continuous to implied integer",
+         make_mip({integer, {0.0, 10.0, -2.0, true}, continuous},
+                  {{7.0, 7.0, {2.0, 3.0, 0.5}}, {-kInf, 8.0, {1.0, 1.0, 1.0}}}),
+         2},
+        // 2a + 4b + 3c = 12: c = 2 c'.
+        {"integer substitution",
+         padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2},
+        // x in [2, 10]: x = x' + 2.
+        {"integer shift",
+         padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 9.0, {1.0, 1.0}}}, {2.0, 1.0}), 0},
+        // x in [-10, -2]: x = -x' - 2.
+        {"integer negation",
+         padded({{-10.0, -2.0, 1.0, true}, integer}, {{-kInf, 3.0, {-1.0, 1.0}}}, {2.0, 1.0}), 0},
+        // x and y have the same column and cost: merged into x' = x + y.
+        {"duplicate columns",
+         padded({{0.0, 5.0, -1.0, true}, {0.0, 5.0, -1.0, true}, {0.0, 5.0, 2.0, true}},
+                {{2.0, kInf, {1.0, 1.0, 1.0}}, {-kInf, 3.0, {1.0, 1.0, -1.0}}}, {1.0, 1.0, 3.0}),
+         0},
+    };
+}
+
+// ── #25: the postsolve stack's record against an oracle ──
+
+struct Presolved {
+    presolve::HighsPostsolveStack stack;
+    HighsLp reduced;
+};
+
+// HiGHS's MIP presolve of `model`, as the solve runs it.
+Presolved presolve_model(const HighsLp& model) {
+    Presolved presolved;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("random_seed", HighsInt{0});
+        REQUIRE(highs.passModel(model) != HighsStatus::kError);
+        REQUIRE(highs.presolve() != HighsStatus::kError);
+        presolved.stack = highs.getPresolvePostsolveStack();
+        presolved.reduced = highs.getPresolvedLp();
+    }).join();
+    return presolved;
+}
+
+// Checks the record of every kept column against the postsolve stack's own
+// mapping of points into the reduced space: an untransformed column keeps
+// every point's value, a transformed one changes it for some point (two
+// generic points suffice: x' = (x - c) / s and x' = x + s * x_dup equal x
+// only on a hyperplane).  Checks the inverse map against origColIndex.
+// Returns the transformed original columns.
+std::vector<HighsInt> check_record(const HighsLp& model, Presolved& presolved) {
+    const HighsInt num_col = model.num_col_;
+    std::vector<std::vector<double>> points(2, std::vector<double>(num_col));
+    for (HighsInt j = 0; j < num_col; ++j) {
+        points[0][j] = 0.37 + (0.11 * (j % 7));
+        points[1][j] = -1.3 + (0.29 * (j % 5));
+    }
+    std::vector<std::vector<double>> images;
+    images.reserve(points.size());
+    for (const std::vector<double>& point : points) {
+        images.push_back(presolved.stack.getReducedPrimalSolution(point));
+    }
+    std::vector<HighsInt> inverse;
+    presolved.stack.getOrigToReducedColMap(inverse);
+    REQUIRE(inverse.size() == static_cast<std::size_t>(num_col));
+    REQUIRE(std::ranges::count(inverse, -1) == num_col - presolved.reduced.num_col_);
+
+    std::vector<HighsInt> transformed;
+    for (HighsInt col = 0; col < presolved.reduced.num_col_; ++col) {
+        const HighsInt orig = presolved.stack.getOrigColIndex(col);
+        REQUIRE(inverse[orig] == col);
+        bool moved = false;
+        for (std::size_t p = 0; p < points.size(); ++p) {
+            moved = moved || images[p][col] != points[p][orig];
+        }
+        INFO("column " << orig);
+        REQUIRE(presolved.stack.isOrigColTransformed(orig) == moved);
+        if (moved) {
+            transformed.push_back(orig);
+        }
+    }
+    return transformed;
+}
+
+// ── Solves with the hook ──
+
+using PullBounds =
+    std::function<void(std::vector<HighsInt>&, std::vector<double>&, std::vector<double>&)>;
+
+struct Setup {
+    bool presolve = true;
+    bool export_bounds = true;
+    const std::atomic<std::uint64_t>* version = nullptr;
+    PullBounds pull;
+    // Called at the first plunge's user-solution query, with its output.
+    std::function<void(const HighsCallbackOutput&)> at_first_plunge;
+};
+
+// One call of `export_bounds`, with the key (sense * objective) of the
+// solver's incumbent then, +inf for none.
+struct Export {
+    double incumbent_key = kInf;
+    std::vector<HighsInt> cols;
+    std::vector<double> lower;
+    std::vector<double> upper;
+};
+
+struct Found {
+    double key = kInf;
+    std::vector<double> x;
+};
+
+enum class Event { kFirstPlunge, kPull, kExport, kFound };
+
+struct Run {
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    double objective = 0.0;
+    std::vector<double> solution;
+    std::int64_t nodes = 0;
+    HighsExternalExchange stats;
+    std::vector<Export> exports;
+    std::vector<Found> found;
+    std::vector<Event> log;
+};
+
+void set_options(Highs& highs, bool presolve) {
+    highs.setOptionValue("output_flag", false);
+    highs.setOptionValue("threads", HighsInt{1});
+    highs.setOptionValue("random_seed", HighsInt{0});
+    highs.setOptionValue("mip_detect_symmetry", false);
+    highs.setOptionValue("presolve", presolve ? "on" : "off");
+}
+
+// Solves `model` single-threaded on a thread of its own (HiGHS's scheduler
+// is thread-local) with the bound hook `setup` describes.
+Run solve(const HighsLp& model, const Setup& setup) {
+    Run run;
+    const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
+    std::jthread([&] {
+        Highs highs;
+        set_options(highs, setup.presolve);
+        if (highs.passModel(model) == HighsStatus::kError) {
+            return;
+        }
+        bool plunged = false;
+        highs.setCallback([&](int type, const std::string& /*message*/,
+                              const HighsCallbackOutput* out, HighsCallbackInput* /*in*/,
+                              void* /*data*/) {
+            if (type == kCallbackMipImprovingSolution) {
+                run.found.push_back({sense * out->objective_function_value, out->mip_solution});
+                run.log.push_back(Event::kFound);
+            } else if (type == kCallbackMipUserSolution && !plunged &&
+                       out->external_solution_query_origin ==
+                           kExternalMipSolutionQueryOriginBeforeDive) {
+                plunged = true;
+                run.log.push_back(Event::kFirstPlunge);
+                if (setup.at_first_plunge) {
+                    setup.at_first_plunge(*out);
+                }
+            }
+        });
+        highs.startCallback(kCallbackMipImprovingSolution);
+        highs.startCallback(kCallbackMipUserSolution);
+        HighsExternalExchange hook;
+        if (setup.export_bounds) {
+            hook.export_bounds = [&](const std::vector<HighsInt>& cols,
+                                     const std::vector<double>& lower,
+                                     const std::vector<double>& upper) {
+                const double key = run.found.empty() ? kInf : run.found.back().key;
+                run.exports.push_back({key, cols, lower, upper});
+                run.log.push_back(Event::kExport);
+            };
+        }
+        hook.bound_version = setup.version;
+        if (setup.pull) {
+            hook.pull_bounds = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                                   std::vector<double>& upper) {
+                run.log.push_back(Event::kPull);
+                setup.pull(cols, lower, upper);
+            };
+        }
+        highs.setExternalExchange(std::move(hook));
+        if (highs.run() == HighsStatus::kError) {
+            return;
+        }
+        run.status = highs.getModelStatus();
+        run.objective = highs.getInfo().objective_function_value;
+        run.solution = highs.getSolution().col_value;
+        run.nodes = highs.getInfo().mip_node_count;
+        run.stats = highs.getExternalExchange();
+    }).join();
+    REQUIRE(run.status != HighsModelStatus::kNotset);
+    return run;
+}
+
+Run idle_run(const HighsLp& model, bool presolve) {
+    Setup setup;
+    setup.presolve = presolve;
+    setup.export_bounds = false;
+    return solve(model, setup);
+}
+
+bool is_integer(const HighsLp& model, HighsInt col) {
+    return model.integrality_[col] != HighsVarType::kContinuous;
+}
+
+// Every bound of `exported` on the original model: on an integer column,
+// integral, within the column's bounds, each column once; and holding for
+// each of `solutions` better than the incumbent then.
+void check_valid(const HighsLp& model, const Export& exported,
+                 const std::vector<const Found*>& solutions) {
+    REQUIRE(exported.cols.size() == exported.lower.size());
+    REQUIRE(exported.cols.size() == exported.upper.size());
+    std::vector<HighsInt> cols = exported.cols;
+    std::ranges::sort(cols);
+    REQUIRE(std::ranges::adjacent_find(cols) == cols.end());
+    const double margin = kTol * std::max(1.0, std::abs(exported.incumbent_key));
+    for (std::size_t k = 0; k < exported.cols.size(); ++k) {
+        const HighsInt col = exported.cols[k];
+        const double lower = exported.lower[k];
+        const double upper = exported.upper[k];
+        INFO("column " << col << " [" << lower << ", " << upper << "]");
+        REQUIRE(col >= 0);
+        REQUIRE(col < model.num_col_);
+        REQUIRE(is_integer(model, col));
+        REQUIRE(lower <= upper);
+        REQUIRE(lower >= model.col_lower_[col]);
+        REQUIRE(upper <= model.col_upper_[col]);
+        REQUIRE((!std::isfinite(lower) || lower == std::round(lower)));
+        REQUIRE((!std::isfinite(upper) || upper == std::round(upper)));
+        for (const Found* solution : solutions) {
+            if (solution->key < exported.incumbent_key - margin) {
+                INFO("solution key " << solution->key << ", incumbent then "
+                                     << exported.incumbent_key);
+                REQUIRE(solution->x[col] >= lower - kTol);
+                REQUIRE(solution->x[col] <= upper + kTol);
+            }
+        }
+    }
+}
+
+double key_of(const HighsLp& model, double objective) {
+    return (model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0) * objective;
+}
+
+// How many of the integer columns' bounds (each lower and each upper one)
+// are strictly tighter than the model's own once rounded.
+std::int64_t tighter_than_model(const HighsLp& model, const std::vector<HighsInt>& cols,
+                                const std::vector<double>& lower,
+                                const std::vector<double>& upper) {
+    std::int64_t tighter = 0;
+    for (std::size_t k = 0; k < cols.size(); ++k) {
+        tighter +=
+            static_cast<std::int64_t>(std::ceil(lower[k] - kTol) > model.col_lower_[cols[k]]);
+        tighter +=
+            static_cast<std::int64_t>(std::floor(upper[k] + kTol) < model.col_upper_[cols[k]]);
+    }
+    return tighter;
+}
+
+}  // namespace
+
+TEST_CASE("presolve records the columns it transforms, and the inverse map",
+          "[highs][bounds][presolve]") {
+    SECTION("hand-built models, one transform each") {
+        for (Transform& t : transforms()) {
+            INFO(t.name);
+            Presolved presolved = presolve_model(t.model);
+            const std::vector<HighsInt> transformed = check_record(t.model, presolved);
+            REQUIRE(std::ranges::find(transformed, t.col) != transformed.end());
+        }
+    }
+    SECTION("bundled instances") {
+        const std::string name =
+            GENERATE("flugpl.mps", "lseu.mps", "gt2.mps", "gesa2.mps", "egout.mps", "bell5.mps");
+        INFO(name);
+        const HighsLp model = read(name);
+        Presolved presolved = presolve_model(model);
+        check_record(model, presolved);
+    }
+}
+
+TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][export]") {
+    const std::string name =
+        GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps", "gesa2.mps");
+    const bool presolve = GENERATE(true, false);
+    INFO(name << (presolve ? " with presolve" : " without presolve"));
+    const HighsLp model = read(name);
+    const Run idle = idle_run(model, presolve);
+    REQUIRE(idle.status == HighsModelStatus::kOptimal);
+    REQUIRE(idle.stats.bound_exports == 0);
+    const Found optimum{key_of(model, idle.objective), idle.solution};
+    REQUIRE(is_feasible(model, optimum.x));
+
+    Setup setup;
+    setup.presolve = presolve;
+    const Run run = solve(model, setup);
+    // Exporting leaves the search as it was.
+    REQUIRE(run.nodes == idle.nodes);
+    REQUIRE(run.objective == Catch::Approx(idle.objective));
+    REQUIRE(std::cmp_equal(run.stats.bound_exports, run.exports.size()));
+    std::int64_t exported = 0;
+    for (const Export& e : run.exports) {
+        exported += static_cast<std::int64_t>(e.cols.size());
+    }
+    REQUIRE(run.stats.bounds_exported == exported);
+    REQUIRE(run.stats.bound_pulls == 0);
+
+    // Each export against the optimum and every solution found after it,
+    // walking the log backwards.
+    std::size_t found = 0;
+    std::size_t exports = 0;
+    std::vector<const Found*> later{&optimum};
+    for (auto event = run.log.rbegin(); event != run.log.rend(); ++event) {
+        if (*event == Event::kFound) {
+            ++found;
+            later.push_back(&run.found[run.found.size() - found]);
+        } else if (*event == Event::kExport) {
+            ++exports;
+            check_valid(model, run.exports[run.exports.size() - exports], later);
+        }
+    }
+    REQUIRE(exports == run.exports.size());
+}
+
+TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][export]") {
+    const HighsLp model = read("gt2.mps");
+    const std::atomic<std::uint64_t> version{0};
+    Setup setup;
+    setup.export_bounds = false;
+    setup.version = &version;
+    setup.pull = [](std::vector<HighsInt>& /*cols*/, std::vector<double>& /*lower*/,
+                    std::vector<double>& /*upper*/) {};
+    const Run run = solve(model, setup);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.exports.empty());
+    REQUIRE(run.stats.bound_exports == 0);
+    REQUIRE(run.stats.bounds_exported == 0);
+    // The version never moved, so nothing was pulled either.
+    REQUIRE(run.stats.bound_pulls == 0);
+}
+
+TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
+          "[highs][bounds][import]") {
+    // On flugpl HiGHS holds an incumbent worse than the optimum at its first
+    // plunge.  There the test fixes every integer column to the optimum's
+    // value; without presolve every integer column is its own reduced one.
+    const HighsLp model = read("flugpl.mps");
+    const Run idle = idle_run(model, false);
+    REQUIRE(idle.status == HighsModelStatus::kOptimal);
+    std::vector<HighsInt> cols;
+    std::vector<double> values;
+    for (HighsInt col = 0; col < model.num_col_; ++col) {
+        if (is_integer(model, col)) {
+            cols.push_back(col);
+            values.push_back(std::round(idle.solution[col]));
+        }
+    }
+    const std::int64_t tighter = tighter_than_model(model, cols, values, values);
+    REQUIRE(tighter > 0);
+
+    std::atomic<std::uint64_t> version{0};
+    double primal_at_plunge = kInf;
+    Setup setup;
+    setup.presolve = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        pulled = cols;
+        lower = values;
+        upper = values;
+    };
+    setup.at_first_plunge = [&](const HighsCallbackOutput& out) {
+        primal_at_plunge = out.mip_primal_bound;
+        version.fetch_add(1, std::memory_order_release);
+    };
+    const Run run = solve(model, setup);
+    REQUIRE(primal_at_plunge > idle.objective + kTol);
+    REQUIRE(run.stats.bound_pulls == 1);
+    // Pulled at the main loop's import, after that plunge; the search may
+    // already have fixed some columns, so at most every fixing tightened.
+    const auto plunge = std::ranges::find(run.log, Event::kFirstPlunge);
+    const auto pull = std::ranges::find(run.log, Event::kPull);
+    REQUIRE(plunge < pull);
+    REQUIRE(run.stats.bounds_imported > 0);
+    REQUIRE(run.stats.bounds_imported <= tighter);
+    REQUIRE(run.stats.bound_import_infeasible == 0);
+    REQUIRE(run.stats.bound_import_time > 0.0);
+    // Everything found after the import lies on the fixings, and the solve
+    // ends at the optimum it was steered to.
+    std::size_t found = 0;
+    std::size_t found_after = 0;
+    for (auto event = run.log.begin(); event != run.log.end(); ++event) {
+        if (*event != Event::kFound) {
+            continue;
+        }
+        if (event > pull) {
+            ++found_after;
+            for (std::size_t k = 0; k < cols.size(); ++k) {
+                REQUIRE(run.found[found].x[cols[k]] == Catch::Approx(values[k]).margin(kTol));
+            }
+        }
+        ++found;
+    }
+    REQUIRE(found_after > 0);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.objective == Catch::Approx(idle.objective));
+}
+
+TEST_CASE("continuous columns take bounds unless presolve made them integral",
+          "[highs][bounds][import]") {
+    // Bounds a quarter either side of an optimum's value on the original
+    // continuous columns presolve kept untransformed, pulled in setup.  On
+    // flugpl those are implied integers, where the fractional bounds would be
+    // rounded: none is applied.  The scaling model keeps one continuous.
+    struct Case {
+        const char* name;
+        HighsLp model;
+        bool applied;
+    };
+    const auto c = GENERATE_COPY(Case{"flugpl", read("flugpl.mps"), false},
+                                 Case{"continuous scaling", transforms().front().model, true});
+    INFO(c.name);
+    const HighsLp& model = c.model;
+    Presolved presolved = presolve_model(model);
+    check_record(model, presolved);
+    std::vector<HighsInt> cols;
+    for (HighsInt col = 0; col < presolved.reduced.num_col_; ++col) {
+        const HighsInt orig = presolved.stack.getOrigColIndex(col);
+        if (!is_integer(model, orig) && !presolved.stack.isOrigColTransformed(orig) &&
+            is_integer(presolved.reduced, col) != c.applied) {
+            cols.push_back(orig);
+        }
+    }
+    REQUIRE_FALSE(cols.empty());
+    const Run idle = idle_run(model, true);
+    REQUIRE(idle.status == HighsModelStatus::kOptimal);
+    std::vector<double> lower;
+    std::vector<double> upper;
+    for (const HighsInt col : cols) {
+        lower.push_back(std::max(model.col_lower_[col], idle.solution[col] - 0.25));
+        upper.push_back(std::min(model.col_upper_[col], idle.solution[col] + 0.25));
+    }
+
+    const std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.version = &version;
+    setup.export_bounds = false;
+    setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& pulled_lower,
+                     std::vector<double>& pulled_upper) {
+        pulled = cols;
+        pulled_lower = lower;
+        pulled_upper = upper;
+    };
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.objective == Catch::Approx(idle.objective));
+    if (c.applied) {
+        REQUIRE(run.stats.bounds_imported > 0);
+    } else {
+        REQUIRE(run.stats.bounds_imported == 0);
+        REQUIRE(run.nodes == idle.nodes);
+    }
+}
+
+TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][import]") {
+    // A lower bound above the column's upper one.
+    const HighsLp model = read("flugpl.mps");
+    HighsInt col = 0;
+    while (!is_integer(model, col)) {
+        ++col;
+    }
+    std::atomic<std::uint64_t> version{0};
+    Setup setup;
+    setup.presolve = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        cols = {col};
+        lower = {model.col_upper_[col] + 1.0};
+        upper = {model.col_upper_[col] + 1.0};
+    };
+
+    SECTION("after setup, before any incumbent: infeasible") {
+        version.store(1, std::memory_order_release);
+        const Run run = solve(model, setup);
+        REQUIRE(run.stats.bound_pulls == 1);
+        REQUIRE(run.stats.bound_import_infeasible == 1);
+        REQUIRE(run.status == HighsModelStatus::kInfeasible);
+        REQUIRE(run.nodes == 0);
+        REQUIRE(run.found.empty());
+    }
+    SECTION("mid-solve: the incumbent then is reported optimal") {
+        // A tree emptied under bounds from outside proves only that nothing
+        // beats what the owner holds: the Stage 1 rule, which the adapter
+        // applies when `bounds_imported` is positive, as for an import.
+        const Run idle = idle_run(model, false);
+        double primal_at_plunge = kInf;
+        setup.at_first_plunge = [&](const HighsCallbackOutput& out) {
+            primal_at_plunge = out.mip_primal_bound;
+            version.fetch_add(1, std::memory_order_release);
+        };
+        const Run run = solve(model, setup);
+        REQUIRE(run.stats.bound_pulls == 1);
+        REQUIRE(run.stats.bounds_imported == 1);
+        REQUIRE(run.stats.bound_import_infeasible == 1);
+        REQUIRE(run.status == HighsModelStatus::kOptimal);
+        REQUIRE(primal_at_plunge > idle.objective + kTol);
+        // The incumbent when the pull came, after the plunge's dives, and no
+        // solution after it.
+        const auto pull = std::ranges::find(run.log, Event::kPull);
+        REQUIRE(pull != run.log.end());
+        REQUIRE(std::find(pull, run.log.end(), Event::kFound) == run.log.end());
+        REQUIRE_FALSE(run.found.empty());
+        REQUIRE(run.objective == Catch::Approx(run.found.back().key));
+        REQUIRE(run.objective <= primal_at_plunge);
+        REQUIRE(run.objective > idle.objective + kTol);
+        REQUIRE(run.nodes < idle.nodes);
+    }
+}
+
+TEST_CASE("a worker without presolve takes the bounds another's presolve exported",
+          "[highs][bounds][import]") {
+    // gt2's presolve tightens many integer bounds that a solve without
+    // presolve does not find in its own setup.
+    const HighsLp model = read("gt2.mps");
+    const Run first = solve(model, Setup{});
+    REQUIRE(first.status == HighsModelStatus::kOptimal);
+    REQUIRE_FALSE(first.exports.empty());
+    // The export from presolve, before any incumbent.
+    REQUIRE(first.log.front() == Event::kExport);
+    const Export& from_presolve = first.exports.front();
+    REQUIRE(from_presolve.incumbent_key == kInf);
+    const std::int64_t tighter =
+        tighter_than_model(model, from_presolve.cols, from_presolve.lower, from_presolve.upper);
+    REQUIRE(tighter > 0);
+
+    const std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.presolve = false;
+    setup.export_bounds = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        cols = from_presolve.cols;
+        lower = from_presolve.lower;
+        upper = from_presolve.upper;
+    };
+    const Run second = solve(model, setup);
+    REQUIRE(second.stats.bound_pulls == 1);
+    REQUIRE(second.log.front() == Event::kPull);
+    // Each bound tighter than the model's tightened the setup's domain.
+    REQUIRE(second.stats.bounds_imported == tighter);
+    REQUIRE(second.status == HighsModelStatus::kOptimal);
+    REQUIRE(second.objective == Catch::Approx(first.objective));
+    REQUIRE(is_feasible(model, second.solution));
+}
+
+TEST_CASE("two workers exchange bounds while both run", "[highs][bounds][race]") {
+    // The tightest bound per original column behind a mutex, with the hook's
+    // version counter: one worker with presolve exports into it, one without
+    // imports from it.  When an import lands is up to the scheduler, so only
+    // the mechanism is checked.
+    const HighsLp model = read("gt2.mps");
+    struct Pool {
+        std::mutex mutex;
+        std::vector<double> lower;
+        std::vector<double> upper;
+        std::atomic<std::uint64_t> version{0};
+    } pool;
+    pool.lower = model.col_lower_;
+    pool.upper = model.col_upper_;
+
+    struct Result {
+        HighsModelStatus status = HighsModelStatus::kNotset;
+        double objective = 0.0;
+        std::vector<double> solution;
+        HighsExternalExchange stats;
+    };
+    const auto run = [&](bool presolve, HighsExternalExchange hook, Result& result) {
+        Highs highs;
+        set_options(highs, presolve);
+        if (highs.passModel(model) == HighsStatus::kError) {
+            return;
+        }
+        highs.setExternalExchange(std::move(hook));
+        if (highs.run() == HighsStatus::kError) {
+            return;
+        }
+        result.status = highs.getModelStatus();
+        result.objective = highs.getInfo().objective_function_value;
+        result.solution = highs.getSolution().col_value;
+        result.stats = highs.getExternalExchange();
+    };
+
+    HighsExternalExchange exporting;
+    exporting.export_bounds = [&](const std::vector<HighsInt>& cols,
+                                  const std::vector<double>& lower,
+                                  const std::vector<double>& upper) {
+        const std::scoped_lock lock(pool.mutex);
+        for (std::size_t k = 0; k < cols.size(); ++k) {
+            pool.lower[cols[k]] = std::max(pool.lower[cols[k]], lower[k]);
+            pool.upper[cols[k]] = std::min(pool.upper[cols[k]], upper[k]);
+        }
+        pool.version.fetch_add(1, std::memory_order_release);
+    };
+    HighsExternalExchange importing;
+    importing.bound_version = &pool.version;
+    importing.pull_bounds = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                                std::vector<double>& upper) {
+        const std::scoped_lock lock(pool.mutex);
+        for (HighsInt col = 0; col < model.num_col_; ++col) {
+            cols.push_back(col);
+            lower.push_back(pool.lower[col]);
+            upper.push_back(pool.upper[col]);
+        }
+    };
+    Result exported;
+    Result imported;
+    {
+        const std::jthread first(run, true, std::move(exporting), std::ref(exported));
+        const std::jthread second(run, false, std::move(importing), std::ref(imported));
+    }
+    REQUIRE(exported.status == HighsModelStatus::kOptimal);
+    REQUIRE(exported.stats.bound_exports > 0);
+    REQUIRE(exported.stats.bound_pulls == 0);
+    REQUIRE(imported.stats.bound_exports == 0);
+    // The exporter's bounds hold for everything better than its incumbent,
+    // which the importer does not have: it ends no better than the optimum,
+    // or infeasible under the bounds (the Stage 1 rule).
+    if (imported.status == HighsModelStatus::kOptimal) {
+        REQUIRE(is_feasible(model, imported.solution));
+        REQUIRE(imported.objective >= exported.objective - kTol);
+    } else {
+        REQUIRE(imported.status == HighsModelStatus::kInfeasible);
+        REQUIRE(imported.stats.bounds_imported > 0);
+    }
+}
