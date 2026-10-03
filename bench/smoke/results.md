@@ -96,3 +96,41 @@ What it shows:
 - Most neighbourhoods are cheap and empty: about 590 per race, nearly all proven to hold nothing better under the cutoff (5757 of 5902; 40 hit a limit, 10 were cut short by the stop). The ~1.6% that improve carry the race's late progress, as the final-incumbent share shows.
 - Against Stage 1 the PI SGM is level (0.096 against 0.094). Stage 1's lead is still the one neos-4300652-rahue run (0.08), which swings from run to run as noted above. Without it, Stage 3 is 0.084 against Stage 1's 0.096.
 - One seed and 10 instances: a preliminary signal. The full suite (#30) decides.
+
+## Stage 4 (2026-10-03)
+
+Same machine, tree and protocol as above; the earlier arms are those runs, unchanged. Run under the wall-clock lock the machine's other suites use. `stage4` and `stage4-nobounds`: mip-concurrent at 97fa360 (staged hash 746af46cc223), patch version 5. `stage4` is the Stage 3 race with bound sharing: the HiGHS workers exchange integer bounds through the bound pool, and every seat but the first (`default`, the dual worker, which never exports) runs with its dual presolve reductions and symmetry handling off. `stage4-nobounds` (`--no-bound-sharing`) is the same binary without either, so it is Stage 3's race.
+
+| arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] | wins vs all | losses vs all |
+|---|---|---|---|---|---|---|---|
+| vanilla | 0.4228 | 10 | 0 | 0 | 60.0 | 2 | 7 |
+| all | 0.2108 | 10 | 0 | 0 | 60.0 | - | - |
+| stage1 | 0.0936 | 10 | 2 | 0 | 60.0 | 8 | 1 |
+| stage2 | 0.1163 | 10 | 2 | 0 | 60.0 | 8 | 1 |
+| stage3 | 0.0963 | 10 | 2 | 0 | 60.0 | 10 | 0 |
+| stage4 | 0.0894 | 10 | 1 | 0 | 60.0 | 10 | 0 |
+| stage4-nobounds | 0.0861 | 10 | 1 | 0 | 60.0 | 10 | 0 |
+
+Primal integral per instance:
+
+| instance | all | stage3 | stage4 | stage4-nobounds |
+|---|---|---|---|---|
+| CMS750_4 | 0.1736 | 0.0218 | 0.0218 | 0.0143 |
+| b1c1s1 | 0.2382 | 0.1390 | 0.1293 | 0.1065 |
+| comp21-2idx | 0.4663 | 0.4963 | 0.4108 | 0.4970 |
+| cvs16r128-89 | 0.0683 | 0.0166 | 0.0233 | 0.0224 |
+| graphdraw-domain | 0.0805 | 0.0326 | 0.0390 | 0.0356 |
+| neos-4300652-rahue | 0.4961 | 0.3287 | 0.1733 | 0.1686 |
+| nexp-150-20-8-5 | 0.2314 | 0.1388 | 0.1359 | 0.1409 |
+| ns1830653 | 0.3819 | 0.2237 | 0.2270 | 0.1553 |
+| rococoB10-011000 | 0.2539 | 0.1740 | 0.1757 | 0.2177 |
+| supportcase40 | 0.1451 | 0.0438 | 0.0307 | 0.0426 |
+
+Bound sharing over the 10 `stage4` races: the HiGHS workers exported 21788 column bounds to the pool and imported 409 single bounds that tightened their global domains. **Time blocked on the pool's shard locks: below 0.0001% of the HiGHS workers' run time on every instance** (shown as 0.0000% to four places). Exchange overhead (cutoffs and solution imports): median 0.010%, maximum 0.070%.
+
+What it shows:
+- **Bound sharing on against off: PI SGM 0.089 against 0.086 (+4%)**, level within noise. The paper measured about −10% on the primal integral from bound exchange. `stage4` is better on 4 instances (comp21-2idx 0.50 to 0.41, rococoB10-011000 0.22 to 0.18, supportcase40 0.043 to 0.031, nexp-150-20-8-5 marginally) and worse on 6, most clearly ns1830653 (0.155 to 0.227) and b1c1s1 (0.107 to 0.129).
+- **The noise floor is about 10% here.** `stage4-nobounds` runs Stage 3's race, and it scores 0.086 against `stage3`'s 0.096 (−11%), with per-instance swings up to 2× (ns1830653, CMS750_4). A 4% difference between the two Stage 4 arms says nothing either way.
+- Few bounds land: an import counts only where a pooled bound beats the worker's own, and only integer columns that presolve left untransformed are shared. HiGHS shifts every integer column with a nonzero lower bound, which excludes it; #34 maps those through. The confinement's cost (seven seats without dual reductions or symmetry handling) and the gain from the bounds that do land roughly cancel on this set.
+- Correctness, the epic's exit criterion, is not something this run can show: no arm proves an optimum here, so no wrong proof could surface. The evidence comes from elsewhere. The tests check every export against optima of the original model. A 180-race stress run on HiGHS's bundled models (60 parallel races, three rounds, with sharing and confinement live) had no crash or hang, and every race that ended "optimal" was at the true optimum.
+- One seed and 10 instances: a preliminary signal. The full suite (#30) decides.
