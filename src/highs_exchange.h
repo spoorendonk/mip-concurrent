@@ -53,6 +53,8 @@ inline constexpr double kImportMargin = 1e-9;
 // domain, pulling and applying what changed (mip-concurrent #28, #29).  The
 // dual/symmetry worker imports but never exports: its dual reductions and
 // symmetry handling may cut off optima the others keep.  Nor does a worker
+// below the race's feasibility tolerance, whose propagation can cut off
+// what is feasible at the race's.  Nor does a worker
 // export once the pool has refused one of its solutions: its bounds rest on
 // its own incumbent (the objective cutoff that derives them), which the
 // race then does not hold.

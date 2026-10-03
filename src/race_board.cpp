@@ -151,14 +151,19 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tol
         case WorkerStatus::kInfeasible:
             // A tighter tolerance can empty a tree the race's would not, so
             // neither reading is a proof from such a worker.  Infeasible
-            // cannot stand beside a solution in the pool.
+            // cannot stand beside a solution in the pool.  With the pool
+            // still empty, whatever the worker imported holds for every
+            // feasible solution: a bound exported with no incumbent anywhere
+            // rests on none (a worker whose incumbent the pool refused
+            // exports no more), and the pool is monotone, so it was empty
+            // at every export.
             if (!at_race_tolerance) {
                 break;
             }
-            if (imported) {
-                stop(StopReason::kOptimal);
-            } else if (!std::isfinite(pool_key())) {
+            if (!std::isfinite(pool_key())) {
                 stop(StopReason::kInfeasible);
+            } else if (imported) {
+                stop(StopReason::kOptimal);
             }
             break;
         case WorkerStatus::kUnbounded:

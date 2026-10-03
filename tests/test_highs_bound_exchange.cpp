@@ -172,13 +172,17 @@ struct Presolved {
 };
 
 // HiGHS's MIP presolve of `model`, as the solve runs it.
-Presolved presolve_model(const HighsLp& model) {
+// With `confined`, at the options `set_options` solves with.
+Presolved presolve_model(const HighsLp& model, bool confined = false) {
     Presolved presolved;
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
+        if (confined) {
+            highs.setOptionValue("presolve_rule_off", HighsInt{mip_concurrent::kDualPresolveRules});
+        }
         REQUIRE(highs.passModel(model) != HighsStatus::kError);
         REQUIRE(highs.presolve() != HighsStatus::kError);
         presolved.stack = highs.getPresolvePostsolveStack();
@@ -235,6 +239,8 @@ using PullBounds =
 struct Setup {
     bool presolve = true;
     bool export_bounds = true;
+    // Off for the dual worker, which keeps its dual reductions.
+    bool confined = true;
     const std::atomic<std::uint64_t>* version = nullptr;
     PullBounds pull;
     // Called at the first plunge's user-solution query, with its output.
@@ -268,11 +274,16 @@ struct Run {
     std::vector<Event> log;
 };
 
-void set_options(Highs& highs, bool presolve) {
+void set_options(Highs& highs, bool presolve, bool confined = true) {
     highs.setOptionValue("output_flag", false);
     highs.setOptionValue("threads", HighsInt{1});
     highs.setOptionValue("random_seed", HighsInt{0});
+    // As the race confines every exporter (`confine_dual_reductions`): an
+    // export resting on a dual reduction is what these tests must catch.
     highs.setOptionValue("mip_detect_symmetry", false);
+    if (confined) {
+        highs.setOptionValue("presolve_rule_off", HighsInt{mip_concurrent::kDualPresolveRules});
+    }
     highs.setOptionValue("presolve", presolve ? "on" : "off");
 }
 
@@ -283,7 +294,7 @@ Run solve(const HighsLp& model, const Setup& setup) {
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     std::jthread([&] {
         Highs highs;
-        set_options(highs, setup.presolve);
+        set_options(highs, setup.presolve, setup.confined);
         if (highs.passModel(model) == HighsStatus::kError) {
             return;
         }
@@ -436,6 +447,12 @@ TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][ex
     REQUIRE(idle.stats.bound_exports == 0);
     const Found optimum{key_of(model, idle.objective), idle.solution};
     REQUIRE(is_feasible(model, optimum.x));
+    // An optimum the run's own reductions did not choose: the other
+    // presolve setting's, which may be another of several optima.
+    const Run other = idle_run(model, !presolve);
+    REQUIRE(other.status == HighsModelStatus::kOptimal);
+    const Found other_optimum{key_of(model, other.objective), other.solution};
+    REQUIRE(is_feasible(model, other_optimum.x));
 
     Setup setup;
     setup.presolve = presolve;
@@ -455,7 +472,7 @@ TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][ex
     // walking the log backwards.
     std::size_t found = 0;
     std::size_t exports = 0;
-    std::vector<const Found*> later{&optimum};
+    std::vector<const Found*> later{&optimum, &other_optimum};
     for (auto event = run.log.rbegin(); event != run.log.rend(); ++event) {
         if (*event == Event::kFound) {
             ++found;
@@ -557,7 +574,9 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
     // Bounds a quarter either side of an optimum's value on the original
     // continuous columns presolve kept untransformed, pulled in setup.  On
     // flugpl those are implied integers, where the fractional bounds would be
-    // rounded: none is applied.  The scaling model keeps one continuous.
+    // rounded: none is applied.  Its implied integrality is a dual argument,
+    // so flugpl runs as the dual worker, unconfined, which imports too.  The
+    // scaling model keeps one continuous.
     struct Case {
         const char* name;
         HighsLp model;
@@ -567,7 +586,9 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
                                  Case{"continuous scaling", transforms().front().model, true});
     INFO(c.name);
     const HighsLp& model = c.model;
-    Presolved presolved = presolve_model(model);
+    // As the solve below presolves.
+    const bool confined = c.applied;
+    Presolved presolved = presolve_model(model, confined);
     check_record(model, presolved);
     std::vector<HighsInt> cols;
     for (HighsInt col = 0; col < presolved.reduced.num_col_; ++col) {
@@ -578,7 +599,10 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
         }
     }
     REQUIRE_FALSE(cols.empty());
-    const Run idle = idle_run(model, true);
+    Setup idle_setup;
+    idle_setup.export_bounds = false;
+    idle_setup.confined = confined;
+    const Run idle = solve(model, idle_setup);
     REQUIRE(idle.status == HighsModelStatus::kOptimal);
     std::vector<double> lower;
     std::vector<double> upper;
@@ -591,6 +615,7 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
     Setup setup;
     setup.version = &version;
     setup.export_bounds = false;
+    setup.confined = confined;
     setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& pulled_lower,
                      std::vector<double>& pulled_upper) {
         pulled = cols;

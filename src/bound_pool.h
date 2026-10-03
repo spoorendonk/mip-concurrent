@@ -120,8 +120,9 @@ public:
     [[nodiscard]] Stats stats() const;
 
 private:
-    // One cache line per counter group, so writers on different shards and
-    // the fast path's load do not share a line.
+    // Each shard, the counters and the global version on cache lines of
+    // their own, so the fast path's load shares no line with a writer.
+    // Writers on different shards still share the counters' line.
     static constexpr std::size_t kCacheLine = 64;
 
     struct alignas(kCacheLine) Shard {

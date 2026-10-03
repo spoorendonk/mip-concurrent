@@ -134,7 +134,7 @@ void confine_dual_reductions(std::span<WorkerConfig> configs);
 // `worker`; with a pool, the pool records improvements itself.
 // With a `pool` and `bounds`, it also shares variable bounds through
 // `bounds` (see `ExchangeSide`), exporting its own unless `config` is the
-// dual worker.
+// dual worker or it runs below the race's tolerance.
 // All must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,

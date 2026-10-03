@@ -106,12 +106,15 @@ public:
     void check_gap();
 
     // A MIP worker's run has returned with `status`; `imported` says whether
-    // it took any solution from the pool or searched under the pool's best
-    // objective as a cutoff, and `at_race_tolerance` whether it ran at the
-    // race's (loosest) feasibility tolerance.
-    // - Optimal, or infeasible after an import, stops the race as optimal,
-    //   from a worker at the race's tolerance only: a tighter one proves a
-    //   bound a looser solution can beat.
+    // it took any solution or bound from the pool or searched under the
+    // pool's best objective as a cutoff, and `at_race_tolerance` whether it
+    // ran at the race's (loosest) feasibility tolerance.
+    // - Optimal, or infeasible after an import while the pool holds a
+    //   solution, stops the race as optimal, from a worker at the race's
+    //   tolerance only: a tighter one proves a bound a looser solution can
+    //   beat.  Infeasible while the pool is empty is a proof of
+    //   infeasibility, imports or not: with no incumbent anywhere, every
+    //   shared bound holds for every feasible solution.
     // - Unbounded without an import stops it with that proof.
     // - Infeasible, or unbounded-or-infeasible, without an import stops it
     //   with that proof only from a worker at the race's tolerance, since a

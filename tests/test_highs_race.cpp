@@ -13,10 +13,12 @@
 #include "race.h"
 #include "small_models.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <format>
@@ -106,7 +108,11 @@ TEST_CASE("four HiGHS workers race flugpl to optimality", "[highs][race]") {
         if (result.status == WorkerStatus::kOptimal) {
             CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
         }
-        CHECK(result.dual_bound <= result.primal_bound);
+        // Up to rounding: once imported bounds fix its domain, a worker's dual
+        // bound comes from those bounds and its primal one from its solution,
+        // by different arithmetic that can differ by an ulp.
+        CHECK(result.dual_bound <=
+              result.primal_bound + 1e-12 * std::max(1.0, std::abs(result.primal_bound)));
         CHECK(result.run_time_s > 0.0);
         if (!result.solution.empty()) {
             CHECK(is_feasible(model, result.solution));

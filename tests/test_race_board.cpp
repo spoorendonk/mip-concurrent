@@ -173,9 +173,11 @@ TEST_CASE("only a worker's proof stops the race, until the last returns", "[boar
     for (const Case c :
          {Case{WorkerStatus::kOptimal, false, StopReason::kOptimal},
           Case{WorkerStatus::kInfeasible, false, StopReason::kInfeasible},
-          // The rule SCIP's concurrent mode uses: an emptied
-          // tree under an imported cutoff proves the pool's best.
-          Case{WorkerStatus::kInfeasible, true, StopReason::kOptimal},
+          // Without a solution in the pool, an import can only have been
+          // bounds that hold for every feasible solution: still a proof of
+          // infeasibility.  With one, the emptied tree proves the pool's
+          // best instead (see the summary test below).
+          Case{WorkerStatus::kInfeasible, true, StopReason::kInfeasible},
           Case{WorkerStatus::kUnbounded, false, StopReason::kUnbounded},
           Case{WorkerStatus::kUnboundedOrInfeasible, false, StopReason::kUnboundedOrInfeasible},
           Case{WorkerStatus::kUnbounded, true, std::nullopt},

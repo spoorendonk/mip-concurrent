@@ -268,7 +268,11 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 
     std::optional<ExchangeSide> exchange;
     if (pool != nullptr) {
-        exchange.emplace(*pool, worker, model.sense_, bounds, !config.dual_worker);
+        // Neither the dual worker nor one below the race's tolerance exports:
+        // the first's reductions may cut off optima the others keep, the
+        // second's propagation cuts off what is feasible at the race's.
+        exchange.emplace(*pool, worker, model.sense_, bounds,
+                         !config.dual_worker && at_race_tolerance);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker);
 
@@ -379,8 +383,8 @@ std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bo
 }
 
 // Whether a MIP worker searched under what the pools knew: an imported
-// solution, the pool's best as a cutoff, or an imported bound (which rests
-// on the incumbents its exporters published) all bound its search, so its
+// solution, the pool's best as a cutoff, or an imported bound (which may
+// rest on an incumbent its exporter published) all bound its search, so its
 // proof is one relative to the pool's best (see `RaceBoard::worker_done`).
 bool searched_under_pool(const ExchangeCounts& counts) {
     return counts.imported > 0 || counts.cutoffs > 0 || counts.bounds_imported > 0;
