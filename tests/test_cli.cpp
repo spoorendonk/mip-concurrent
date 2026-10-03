@@ -3,6 +3,7 @@
 #include "cli.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <expected>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -125,4 +126,57 @@ TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());
     CHECK(cli->help);
+}
+
+namespace {
+
+// `parse`, then `resolve_counts` on `hardware` threads.
+std::expected<mip_concurrent::CliArgs, std::string> resolve(
+    std::initializer_list<std::string_view> args, unsigned hardware = 16) {
+    auto cli = parse(args);
+    REQUIRE(cli.has_value());
+    return mip_concurrent::resolve_counts(*cli, hardware).transform([&] { return *cli; });
+}
+
+}  // namespace
+
+TEST_CASE("resolve_counts defaults the workers and the LNS seat", "[cli]") {
+    CHECK_FALSE(parse({"m.mps"})->lns.has_value());  // resolved by the caller
+
+    const auto half = resolve({"m.mps"}, 16);
+    REQUIRE(half.has_value());
+    CHECK(half->workers == 8);
+    CHECK(half->lns == 1);
+    CHECK(resolve({"m.mps"}, 3)->workers == 2);
+    CHECK(resolve({"m.mps"}, 0)->workers == 1);
+
+    // One seat stays a HiGHS worker, and without the exchange LNS has no
+    // pool to work through.
+    CHECK(resolve({"m.mps", "--workers", "1"})->lns == 0);
+    CHECK(resolve({"m.mps"}, 1)->lns == 0);
+    CHECK(resolve({"m.mps", "--workers", "2"})->lns == 1);
+    CHECK(resolve({"m.mps", "--no-exchange", "--no-heuristics"})->lns == 0);
+    // LNS is its own switch: --no-heuristics drops LocalMIP and FJ only.
+    CHECK(resolve({"m.mps", "--no-heuristics"})->lns == 1);
+}
+
+TEST_CASE("LNS workers take seats and leave at least one HiGHS worker", "[cli]") {
+    CHECK(parse({"m.mps", "--lns", "3"})->lns == 3);
+    CHECK(resolve({"m.mps", "--workers", "4", "--lns", "3"})->lns == 3);
+    CHECK(resolve({"m.mps", "--workers", "4", "--lns", "0"})->lns == 0);
+    CHECK(resolve({"m.mps", "--no-exchange", "--no-heuristics", "--lns", "0"})->lns == 0);
+
+    for (const auto& none : {resolve({"m.mps", "--workers", "4", "--lns", "4"}),
+                             resolve({"m.mps", "--workers", "1", "--lns", "1"}),
+                             resolve({"m.mps", "--lns", "8"}, 16)}) {
+        REQUIRE_FALSE(none.has_value());
+        CHECK(none.error().contains("at least one must remain"));
+    }
+
+    CHECK_FALSE(parse({"m.mps", "--lns", "-1"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--lns"}).has_value());
+    // Refused, not dropped, as the heuristic workers are.
+    const auto refused = parse({"m.mps", "--no-exchange", "--no-heuristics", "--lns", "1"});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().contains("--lns"));
 }

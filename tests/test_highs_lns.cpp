@@ -1,0 +1,317 @@
+// The LNS worker's sub-solve: a fresh HiGHS on the model with fixings applied
+// and the pool's best as cutoff.  Every run is bounded by nodes, never by the
+// clock, and seeded, so its outcome is the same under any load.
+
+#include "exchange_pool.h"
+#include "feasibility.h"
+#include "Highs.h"
+#include "highs_lns_worker.h"
+#include "highs_original_model.h"
+#include "highs_worker.h"
+#include "lns.h"
+#include "original_model.h"
+
+#include <algorithm>
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <span>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <vector>
+
+using mip_concurrent::ExchangePool;
+using mip_concurrent::Fixing;
+using mip_concurrent::LnsOutcome;
+using mip_concurrent::OriginalModel;
+using mip_concurrent::SubSolveLimits;
+using mip_concurrent::SubSolveResult;
+
+namespace {
+
+const std::string kInstancesDir = INSTANCES_DIR;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr auto kNoDeadline = std::chrono::steady_clock::time_point::max();
+constexpr int kCapacity = 10;
+constexpr int kSeed = 7;
+constexpr int kWorker = 3;
+// Far more nodes than any sub-solve here takes, and no time limit.
+constexpr SubSolveLimits kUnlimited{.nodes = 1'000'000, .time_s = kInf};
+
+// flugpl's optimal objective (MIPLIB 3).
+constexpr double kFlugplOptimum = 1201500.0;
+
+HighsLp read(const std::string& path) {
+    auto model = mip_concurrent::read_model(path);
+    REQUIRE(model.has_value());
+    return *model;
+}
+
+OriginalModel original_of(const HighsLp& model) {
+    auto original = mip_concurrent::to_original_model(model, kFeasTol);
+    REQUIRE(original.has_value());
+    return *original;
+}
+
+// `model` in `sense` with `offset` added to its objective, the same problem
+// either way: maximising the negated objective.
+HighsLp with_sense(HighsLp model, ObjSense sense, double offset) {
+    model.offset_ += offset;
+    if (sense == ObjSense::kMaximize) {
+        for (double& cost : model.col_cost_) {
+            cost = -cost;
+        }
+        model.offset_ = -model.offset_;
+        model.sense_ = ObjSense::kMaximize;
+    }
+    return model;
+}
+
+// One sub-solve on a thread of its own, as the LNS worker runs it: HiGHS's
+// scheduler is thread-local and sized by the first run on its thread (see
+// `run_highs_worker`).
+SubSolveResult solve(const HighsLp& model, std::span<const Fixing> fixings, double cutoff,
+                     const SubSolveLimits& limits, ExchangePool& pool,
+                     const std::stop_token& stop = {},
+                     const std::function<void()>& on_new_best = {}) {
+    SubSolveResult result;
+    std::jthread([&] {
+        result = mip_concurrent::solve_neighbourhood(model, fixings, cutoff, limits, kSeed, pool,
+                                                     kWorker, stop, kNoDeadline, on_new_best);
+    }).join();
+    return result;
+}
+
+// A plain single-threaded HiGHS run on `model`, on a thread of its own:
+// its optimum, or with `first_only` its first incumbent.  Empty on a failure,
+// which the caller's REQUIRE reports.
+std::vector<double> plain_solution(const HighsLp& model, bool first_only) {
+    std::vector<double> x;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", HighsInt{1});
+        if (first_only) {
+            highs.setOptionValue("mip_max_improving_sols", HighsInt{1});
+        }
+        if (highs.passModel(model) != HighsStatus::kError && highs.run() != HighsStatus::kError &&
+            highs.getSolution().value_valid) {
+            x = highs.getSolution().col_value;
+        }
+    }).join();
+    REQUIRE(x.size() == static_cast<std::size_t>(model.num_col_));
+    return x;
+}
+
+// Every other integer column of `model` fixed at its value in `x`.
+std::vector<Fixing> fix_every_other_integer(const HighsLp& model, const std::vector<double>& x) {
+    std::vector<Fixing> fixings;
+    bool take = true;
+    for (HighsInt j = 0; j < model.num_col_; ++j) {
+        if (model.integrality_[j] != HighsVarType::kInteger) {
+            continue;
+        }
+        if (take) {
+            fixings.push_back({.col = static_cast<int>(j), .value = std::round(x[j])});
+        }
+        take = !take;
+    }
+    REQUIRE(!fixings.empty());
+    return fixings;
+}
+
+bool honours(std::span<const Fixing> fixings, const std::vector<double>& x) {
+    return std::ranges::all_of(fixings, [&x](const Fixing& fixing) {
+        return std::abs(x[static_cast<std::size_t>(fixing.col)] - fixing.value) <= kFeasTol;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("a sub-solve publishes an improving solution before it returns", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    // The first new best requests the stop the sub-solve runs under.  Nothing
+    // else does, so a sub-solve that ends stopped was stopped by a publish
+    // made from inside its run.
+    std::stop_source stop;
+    std::size_t calls = 0;
+    const SubSolveResult result = solve(model, {}, kInf, kUnlimited, pool, stop.get_token(), [&] {
+        ++calls;
+        stop.request_stop();
+    });
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kStopped);
+    REQUIRE(result.published >= 1);
+    REQUIRE(result.new_best >= 1);
+    REQUIRE(calls == result.new_best);
+    REQUIRE(std::isfinite(pool.best_objective()));
+    REQUIRE(pool.best_entry().transform([](const ExchangePool::BestEntry& best) {
+        return best.worker;
+    }) == std::optional<int>(kWorker));
+}
+
+TEST_CASE("a sub-solve stopped before it starts does not run", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    std::stop_source stop;
+    stop.request_stop();
+    const SubSolveResult result = solve(model, {}, kInf, kUnlimited, pool, stop.get_token());
+    REQUIRE(result.outcome == LnsOutcome::kStopped);
+    REQUIRE(result.published == 0);
+    REQUIRE(result.solution.empty());
+}
+
+TEST_CASE("published solutions honour the fixings and are feasible for the model", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    // Around flugpl's first incumbent, which is not optimal: the neighbourhood
+    // holds better solutions than the reference, but not every solution.
+    const std::vector<Fixing> fixings = fix_every_other_integer(model, plain_solution(model, true));
+    const SubSolveResult result = solve(model, fixings, kInf, kUnlimited, pool);
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kImproved);
+    REQUIRE(result.published >= 1);
+    REQUIRE(is_feasible(model, result.solution));
+    REQUIRE(honours(fixings, result.solution));
+    REQUIRE(result.objective == pool.best_objective());
+    std::vector<double> best;
+    REQUIRE(pool.copy_best(best));
+    REQUIRE(is_feasible(model, best));
+    REQUIRE(honours(fixings, best));
+}
+
+TEST_CASE("the cutoff bounds a sub-solve in either sense, with an offset", "[highs][lns]") {
+    const ObjSense sense = GENERATE(ObjSense::kMinimize, ObjSense::kMaximize);
+    const double offset = 1000.0;
+    const HighsLp model = with_sense(read(kInstancesDir + "/flugpl.mps"), sense, offset);
+    const OriginalModel original = original_of(model);
+    // flugpl's optimum, in this model's sense and with its offset.
+    const double sign = sense == ObjSense::kMinimize ? 1.0 : -1.0;
+    const double optimum = sign * (kFlugplOptimum + offset);
+    const std::vector<double> best = plain_solution(model, false);
+    const std::vector<Fixing> fixings = fix_every_other_integer(model, best);
+
+    SECTION("a cutoff just worse than the optimum is beaten by it") {
+        ExchangePool pool(original, kCapacity);
+        const SubSolveResult result = solve(model, fixings, optimum + sign, kUnlimited, pool);
+        INFO(result.detail);
+        REQUIRE(result.outcome == LnsOutcome::kImproved);
+        REQUIRE(result.objective == Catch::Approx(optimum));
+        REQUIRE(result.new_best >= 1);
+        REQUIRE(pool.best_objective() == Catch::Approx(optimum));
+    }
+    SECTION("at the optimum, the neighbourhood is proven to hold nothing better") {
+        // The pool holds the optimum, as it holds the cutoff in the worker:
+        // finding it again is no new best.
+        ExchangePool pool(original, kCapacity);
+        REQUIRE(pool.publish(0, best) == mip_concurrent::PublishResult::kNewBest);
+        const SubSolveResult result = solve(model, fixings, optimum, kUnlimited, pool);
+        INFO(result.detail);
+        REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+    }
+}
+
+TEST_CASE("a sub-solve that hits its node limit without improving ends at the limit",
+          "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    // The optimum as cutoff, so nothing can improve, and no fixings, so
+    // proving that takes flugpl's whole tree, more than the one node allowed.
+    const SubSolveResult result =
+        solve(model, {}, kFlugplOptimum, SubSolveLimits{.nodes = 1, .time_s = kInf}, pool);
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kLimit);
+    REQUIRE(result.nodes <= 1);
+}
+
+TEST_CASE("a fixing outside its column's bounds is refused", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<Fixing> fixings = {{.col = 0, .value = model.col_upper_[0] + 1.0}};
+    const SubSolveResult result = solve(model, fixings, kInf, kUnlimited, pool);
+    REQUIRE(result.outcome == LnsOutcome::kError);
+    REQUIRE(result.published == 0);
+}
+
+TEST_CASE("a fixing within the tolerance of its column's bound is taken", "[highs][lns]") {
+    // An integer column whose upper bound sits just below an integer, as
+    // `mutation_fixings` rounds into: fixing it at that integer is within the
+    // pool's tolerance, so the neighbourhood runs.
+    HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    HighsInt col = 0;
+    while (col < model.num_col_ && (model.integrality_[col] != HighsVarType::kInteger ||
+                                    !std::isfinite(model.col_upper_[col]))) {
+        ++col;
+    }
+    REQUIRE(col < model.num_col_);
+    const double value = model.col_upper_[col];
+    model.col_upper_[col] = value - 1e-9;
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<Fixing> fixings = {{.col = static_cast<int>(col), .value = value}};
+    const SubSolveResult result = solve(model, fixings, kInf, kUnlimited, pool);
+    INFO(result.detail);
+    REQUIRE(result.outcome != LnsOutcome::kError);
+}
+
+TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
+    REQUIRE(pool.publish(0, first) == mip_concurrent::PublishResult::kNewBest);
+    const double before = pool.best_objective();
+    REQUIRE(before > kFlugplOptimum);
+
+    // The worker's first new best ends it, so the run is bounded by the
+    // neighbourhoods it takes to find one, not by a clock.  The deadline only
+    // keeps a broken loop from hanging the suite.
+    std::stop_source stop;
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    mip_concurrent::WorkerConfig config{
+        .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
+    mip_concurrent::WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_lns_worker(model, config, stop.get_token(), guard, pool,
+                                                kWorker, [&stop] { stop.request_stop(); });
+    }).join();
+
+    REQUIRE(stop.stop_requested());
+    CHECK(result.status == mip_concurrent::WorkerStatus::kStopped);
+    CHECK(result.exchange.new_best >= 1);
+    // The first neighbourhood is a mutation: the pool then holds one
+    // worker's solution only, so no crossover pair.
+    CHECK(result.lns[0].tried >= 1);
+    CHECK(pool.best_objective() < before);
+    CHECK(pool.best_entry().transform([&model](const ExchangePool::BestEntry& best) {
+        return best.worker == kWorker && is_feasible(model, best.solution);
+    }) == std::optional<bool>(true));
+}
+
+TEST_CASE("the LNS worker stopped before it starts runs no neighbourhood", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    std::stop_source stop;
+    stop.request_stop();
+    const mip_concurrent::WorkerConfig config{.kind = mip_concurrent::WorkerKind::kLns};
+    const mip_concurrent::WorkerResult result =
+        mip_concurrent::run_lns_worker(model, config, stop.get_token(), kNoDeadline, pool, kWorker);
+    CHECK(result.status == mip_concurrent::WorkerStatus::kStopped);
+    CHECK(result.lns[0].tried == 0);
+    CHECK(result.solution.empty());
+    CHECK(pool.version() == 0);
+}

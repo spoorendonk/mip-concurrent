@@ -66,12 +66,15 @@ DEFAULT_LOCK = "/tmp/bench.lock"
 # as the harness runs them.
 HARNESS_ARMS = ("all", "vanilla")
 # Race arms: mip-concurrent's flags beyond the model, the limit, --workers
-# and --seed.  The default race adds one LocalMIP and one FJ thread.
+# and --seed.  The default race adds one LocalMIP and one FJ thread, and from
+# Stage 3 on puts an LNS worker in the last of the --workers seats, so its
+# thread count stays --workers + 2.
 RACE_ARMS = {
     "stage1": (),
     "stage1-noexchange": ("--no-exchange", "--no-heuristics"),
     "stage1-noheur": ("--no-heuristics",),
     "stage2": (),
+    "stage3": (),
 }
 ARMS = ("vanilla", "all", *RACE_ARMS)
 # What `run` runs by default: Stage 0's arms and the newest stage's, the one
@@ -111,6 +114,14 @@ RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+
 # A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
 # Polls that find the pool unchanged (one atomic load each) are not timed.
 OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
+# An LNS worker's neighbourhoods by operator (a build from Stage 3 on):
+# `lns <worker> <operator> <tried> <improved> <no-better> <limit>`.
+LNS_RE = re.compile(
+    r"^lns\s+(\d+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$", re.MULTILINE
+)
+LNS_OPERATORS = ("mutation", "crossover")
+# The worker of an incumbent line: the publisher that lowered the race's best.
+INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
 # status rules (time limit, optimal) read a race as they read HiGHS.
 RACE_STATUS = {
@@ -775,6 +786,27 @@ def exchange_overhead(path: str) -> float | None:
     return sum(r[0] + r[1] for r in rows) / run if run > 0 else None
 
 
+def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None:
+    """A race's LNS neighbourhoods, {operator: (tried, improved, decided)} over
+    its LNS workers, decided being those that improved, proved nothing better
+    or hit a limit (not those the race's stop cut short, or that failed), and whether an LNS worker found its final incumbent; None for a
+    log without `lns` lines (a build from before Stage 3, a race without an
+    LNS worker, a killed race)."""
+    with open(path) as f:
+        text = f.read()
+    rows = LNS_RE.findall(text)
+    if not rows:
+        return None
+    counts = dict.fromkeys(LNS_OPERATORS, (0, 0, 0))
+    for _worker, op, tried, improved, no_better, limit in rows:
+        t, i, d = counts.get(op, (0, 0, 0))
+        decided = int(improved) + int(no_better) + int(limit)
+        counts[op] = (t + int(tried), i + int(improved), d + decided)
+    workers = {int(r[0]) for r in rows}
+    last = INCUMBENT_WORKER_RE.findall(text)
+    return counts, bool(last) and int(last[-1]) in workers
+
+
 def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
     """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays them out."""
     out: dict[int, dict] = {}
@@ -816,6 +848,48 @@ def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
     print("| arm | seed | instances | median | max |\n|---|---|---|---|---|")
     for a, seed, n, mid, worst in rows:
         print(f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} |")
+
+
+def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
+    """LNS per race arm that reports it, seed by seed, over the instances
+    whose log has `lns` lines: each operator's neighbourhoods tried and
+    improving, and the races whose final incumbent an LNS worker found."""
+    rows = []
+    for a in (a for a in arms if a in RACE_ARMS):
+        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            logs = os.path.join(output, a, seed_dir)
+            races = [
+                c
+                for i in instances
+                if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
+                and (c := lns_counts(log)) is not None
+            ]
+            if seed_dir.startswith("seed") and races:
+                rows.append((a, seed_dir, races))
+    if not rows:
+        return
+    print("\n### LNS\n")
+    print(
+        "Neighbourhoods tried and improving the pool per operator, summed over the instances;"
+        " success = improved / (improved + no better + limit), leaving out the ones the race's"
+        " stop cut short.  Final: races whose last incumbent an LNS worker found.\n"
+    )
+    head = " | ".join(f"{op} tried | improved | success" for op in LNS_OPERATORS)
+    print(f"| arm | seed | instances | {head} | final by LNS |")
+    print(f"|---|---|---|{'---|' * 3 * len(LNS_OPERATORS)}---|")
+    for a, seed, races in rows:
+        cells = []
+        for op in LNS_OPERATORS:
+            tried = sum(c[op][0] for c, _ in races)
+            improved = sum(c[op][1] for c, _ in races)
+            decided = sum(c[op][2] for c, _ in races)
+            rate = f"{improved / decided:.1%}" if decided else "-"
+            cells += [str(tried), str(improved), rate]
+        final = sum(by_lns for _, by_lns in races)
+        print(
+            f"| {a} | {seed.removeprefix('seed')} | {len(races)} | {' | '.join(cells)} "
+            f"| {final}/{len(races)} |"
+        )
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -936,6 +1010,7 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = rec["binary"]
             print(f"| {a} | {rec['sha256'][:12]} | {origin} |")
     print_overhead(output, arms, instances)
+    print_lns(output, arms, instances)
     print("\n### Primal integral per instance\n")
     print(f"| instance | {' | '.join(arms)} |")
     print(f"|---|{'---|' * len(arms)}")

@@ -4,13 +4,14 @@
 #include "Highs.h"
 #include "highs_exchange.h"
 #include "highs_heuristic_worker.h"
+#include "highs_lns_worker.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "incumbent_trace.h"
 #include "original_model.h"
 #include "race_board.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -39,14 +40,6 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // Entries the race's exchange pool keeps, as mip-heuristics' own
 // `kPoolCapacity`.
 constexpr int kExchangeCapacity = 10;
-
-template <typename T>
-std::expected<void, std::string> set_option(Highs& highs, const std::string& name, const T& value) {
-    if (highs.setOptionValue(name, value) == HighsStatus::kError) {
-        return std::unexpected(std::format("HiGHS rejected option '{}'", name));
-    }
-    return {};
-}
 
 std::expected<void, std::string> apply_options(Highs& highs,
                                                std::span<const OptionSetting> options) {
@@ -246,20 +239,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker);
 
-    // The race's stop, as HiGHS's MIP terminator: HiGHS polls it at every
-    // limit check, in sub-MIPs, RINS/RENS and strong branching too, and in
-    // its LP relaxations' simplex (not in IPM LPs or mip-heuristics' own
-    // HiGHS instances: see `run_highs_worker` in the header).  Owned here, and outlives the run and
-    // the bridge below.  Written by the bridge, on whichever thread requests the race's stop (a
-    // release store; at construction, on this thread, if the stop came first), and by HiGHS itself
-    // as the run ends; read by HiGHS on this thread (acquire).  The stop carries no data, so the
-    // ordering only makes the store visible at the next poll.  The bridge's destructor waits for a
-    // store in flight on another thread.
-    std::atomic<HighsModelStatus> terminator{HighsModelStatus::kNotset};
-    highs.setMipTerminator(&terminator);
-    const std::stop_callback stop_bridge(std::move(stop), [&terminator] {
-        terminator.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
-    });
+    // The race's stop, as HiGHS's MIP terminator; the deadline below covers
+    // what it does not reach.
+    const MipStopBridge stop_bridge(highs, std::move(stop));
 
     // HiGHS's clock starts inside `run`, so the limit is what is left of the
     // deadline now, after the setup and the model copy above.
@@ -330,8 +312,8 @@ std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs
 
 namespace {
 
-// The MIP workers' entries of `tolerances`, one per config: a heuristic
-// worker's counts for nothing.
+// The MIP workers' entries of `tolerances`, one per config: a heuristic or
+// LNS worker's counts for nothing.
 std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
                                    std::span<const double> tolerances) {
     std::vector<double> mip;
@@ -374,10 +356,12 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                 : Clock::time_point::max();
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
     const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));
+    // LNS, LocalMIP and FJ workers: none proves anything, and each works
+    // through the pool only.
     const bool has_heuristics = mip_workers < configs.size();
     if (has_heuristics && !exchange) {
         throw std::invalid_argument(
-            "heuristic workers need the solution pool, which a race "
+            "heuristic and LNS workers need the solution pool, which a race "
             "without exchange does not have");
     }
     // Heuristic workers return only on the race's stop, which the board
@@ -385,7 +369,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // limit would end the race.
     if (has_heuristics && mip_workers == 0 && !limited) {
         throw std::invalid_argument(
-            "a race of heuristic workers alone needs a time limit: nothing else ends it");
+            "a race of heuristic and LNS workers alone needs a time limit: nothing else ends it");
     }
     // The original model the final solution is re-checked against, and the
     // race's exchange pool checks every published one against.  At the
@@ -408,15 +392,19 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     }
     ExchangePool* shared = pool ? &*pool : nullptr;
     RaceBoard board(shared, original.sense, stop, gaps, mip_workers);
-    // A heuristic worker's new best can close the race's gap as a MIP
+    // A heuristic or LNS worker's new best can close the race's gap as a MIP
     // worker's can; it checks it on its own thread, as they do.
     const std::function<void()> check_gap = [&board] { board.check_gap(); };
-    // The heuristic workers' view of the model, built once and read by all
-    // of them.  At the tightest MIP worker's tolerance, so each MIP worker
-    // can import what they publish.
+    // The LocalMIP and FJ workers' view of the model, built once and read by
+    // all of them, and only for them: an LNS worker sub-solves the HiGHS
+    // model itself.  At the tightest MIP worker's tolerance, so each MIP
+    // worker can import what they publish.
+    const auto is_local_search = [](const WorkerConfig& config) {
+        return config.kind == WorkerKind::kLocalMip || config.kind == WorkerKind::kFj;
+    };
     std::optional<HeuristicModel> heuristics;
     std::string heuristics_refused;
-    if (has_heuristics) {
+    if (std::ranges::any_of(configs, is_local_search)) {
         try {
             heuristics.emplace(model, heuristic_tolerance(configs),
                                HighsOptions{}.small_matrix_value);
@@ -434,6 +422,10 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     std::vector<WorkerResult> workers = race(
         configs.size(), left_s, std::move(stop), [&](std::size_t worker, std::stop_token token) {
             const WorkerConfig& config = configs[worker];
+            if (config.kind == WorkerKind::kLns) {
+                return run_lns_worker(model, config, token, deadline, *shared,
+                                      static_cast<int>(worker), check_gap);
+            }
             if (!is_mip(config)) {
                 if (!heuristics) {
                     return WorkerResult{.kind = config.kind,

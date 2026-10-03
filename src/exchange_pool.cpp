@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -133,6 +134,44 @@ std::optional<ExchangePool::BestEntry> ExchangePool::best_entry() {
     return BestEntry{.objective = from_key(best.objective),
                      .worker = best.source,
                      .solution = std::move(best.solution)};
+}
+
+bool ExchangePool::crossover_pair(std::mt19937_64& rng, std::vector<double>& a,
+                                  std::vector<double>& b) {
+    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
+    const std::size_t n = entries.size();
+    // The first rank whose worker differs from the best entry's.  Every rank
+    // from there on has an entry of another worker above it: rank 0 if its
+    // own worker is not the best entry's, this one otherwise.  No rank
+    // before it has.
+    std::size_t first_other = 1;
+    while (first_other < n && entries[first_other].source == entries[0].source) {
+        ++first_other;
+    }
+    if (first_other >= n) {
+        return false;
+    }
+    std::uniform_int_distribution<std::size_t> pick_b(first_other, n - 1);
+    const std::size_t j = pick_b(rng);
+    const int other = entries[j].source;
+    std::size_t candidates = 0;
+    for (std::size_t i = 0; i < j; ++i) {
+        candidates += entries[i].source != other ? 1 : 0;
+    }
+    std::uniform_int_distribution<std::size_t> pick_a(0, candidates - 1);
+    std::size_t skip = pick_a(rng);
+    for (std::size_t i = 0; i < j; ++i) {
+        if (entries[i].source == other) {
+            continue;
+        }
+        if (skip == 0) {
+            a = std::move(entries[i].solution);
+            b = std::move(entries[j].solution);
+            return true;
+        }
+        --skip;
+    }
+    return false;  // unreachable: `candidates` counted at least one
 }
 
 bool ExchangePool::get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out) {

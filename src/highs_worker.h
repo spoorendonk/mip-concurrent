@@ -127,8 +127,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 double exchange_tolerance(std::span<const WorkerConfig> configs);
 
 // Each config's `mip_feasibility_tolerance`, as `exchange_tolerance` reads
-// it; a heuristic worker's entry counts for nothing, since its options are
-// not read.  A MIP worker below the race's loosest one
+// it; a heuristic or LNS worker's entry counts for nothing, since its options
+// are not read.  A MIP worker below the race's loosest one
 // is not trusted to prove infeasibility (see `RaceBoard::worker_done`).
 std::vector<double> feasibility_tolerances(std::span<const WorkerConfig> configs);
 
@@ -153,18 +153,19 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // columns it cannot check solutions over (see `to_original_model`), the
 // ablation included.
 //
-// A heuristic worker (`WorkerKind::kLocalMip`, `kFj`) runs on the same pool
-// as worker i (see `run_heuristic_worker`), so it needs `exchange`: without
+// A heuristic worker (`WorkerKind::kLocalMip`, `kFj`, see
+// `run_heuristic_worker`) or an LNS worker (`kLns`, see `run_lns_worker`)
+// works only through the pool, as worker i, so it needs `exchange`: without
 // it the call throws `std::invalid_argument`, and the no-exchange ablation
-// races the MIP workers alone.  It proves nothing and returns only on the
-// race's stop, so "every worker has returned" above means every MIP worker,
-// and a race of heuristic workers alone needs a finite `time_limit_s` (the
-// call throws `std::invalid_argument` without one);
-// a publish of its that lowers the pool's best checks the gap as a MIP
-// worker's does.
-// If mip-heuristics refuses the model (see `HeuristicModel`), the heuristic
-// workers return at once as `kError`, the refusal their detail, and the MIP
-// workers race alone.
+// races the MIP workers alone.  It proves nothing: its status and dual bound
+// never decide the race, and it returns only on the race's stop, so "every
+// worker has returned" above means every MIP worker, and a race without MIP
+// workers needs a finite `time_limit_s` (the call throws
+// `std::invalid_argument` without one); a publish of its that lowers the
+// pool's best checks the gap as a MIP worker's does.
+// If mip-heuristics refuses the model (see `HeuristicModel`, built only when
+// a LocalMIP or FJ worker runs), the LocalMIP and FJ workers return at once
+// as `kError`, the refusal their detail, and the others race without them.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {});

@@ -156,6 +156,8 @@ add_library(mip_concurrent STATIC
     src/exchange_pool.h
     src/incumbent_trace.cpp
     src/incumbent_trace.h
+    src/lns.cpp
+    src/lns.h
     src/original_model.cpp
     src/original_model.h
     src/portfolio.cpp
@@ -199,7 +201,10 @@ add_library(mip_concurrent_highs STATIC
     src/highs_exchange.h
     src/highs_heuristic_worker.cpp
     src/highs_heuristic_worker.h
+    src/highs_lns_worker.cpp
+    src/highs_lns_worker.h
     src/highs_portfolio.h
+    src/highs_run.h
     src/highs_worker.cpp
     src/highs_worker.h
 )
@@ -235,10 +240,12 @@ add_executable(mip_concurrent_tests
     tests/test_highs_external_exchange.cpp
     tests/test_highs_heuristics.cpp
     tests/test_highs_link.cpp
+    tests/test_highs_lns.cpp
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
     tests/test_highs_termination.cpp
     tests/test_incumbent_trace.cpp
+    tests/test_lns.cpp
     tests/test_original_model.cpp
     tests/test_portfolio.cpp
     tests/test_race.cpp

@@ -277,3 +277,36 @@ TEST_CASE("heuristic workers follow the HiGHS workers", "[portfolio]") {
     mip_concurrent::add_heuristic_workers(none, 0, 0, 0);
     CHECK(none.empty());
 }
+
+TEST_CASE("LNS workers take the last seats' places", "[portfolio]") {
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 3, 100);
+    configs[2].log_file = "worker_2.log";
+    const std::vector<WorkerConfig> seats = configs;
+    REQUIRE_FALSE(seats[2].options.empty());
+    mip_concurrent::add_lns_workers(configs, 1);
+    mip_concurrent::add_heuristic_workers(configs, 1, 1, 100);
+    REQUIRE(configs.size() == 5);
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(configs[i].kind == mip_concurrent::WorkerKind::kMip);
+        CHECK(configs[i].name == seats[i].name);
+        CHECK(names(configs[i].options) == names(seats[i].options));
+    }
+    // Its seat's seed and log file, no options: a sub-solve takes none.
+    CHECK(configs[2].kind == mip_concurrent::WorkerKind::kLns);
+    CHECK(configs[2].name == "lns");
+    CHECK(configs[2].seed == seats[2].seed);
+    CHECK(configs[2].log_file == "worker_2.log");
+    CHECK(configs[2].options.empty());
+    CHECK(configs[3].kind == mip_concurrent::WorkerKind::kLocalMip);
+    CHECK(configs[4].kind == mip_concurrent::WorkerKind::kFj);
+
+    const auto is_lns = [](const WorkerConfig& c) {
+        return c.kind == mip_concurrent::WorkerKind::kLns;
+    };
+    std::vector<WorkerConfig> unchanged = seats;
+    mip_concurrent::add_lns_workers(unchanged, 0);
+    CHECK(std::ranges::none_of(unchanged, is_lns));
+    std::vector<WorkerConfig> all = seats;
+    mip_concurrent::add_lns_workers(all, 5);
+    CHECK(std::ranges::all_of(all, is_lns));
+}

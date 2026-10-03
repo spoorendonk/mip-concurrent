@@ -68,6 +68,12 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config);
 std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t workers,
                                        int base_seed);
 
+// Turns the last `lns` of `configs`, at most all of them, into LNS workers
+// named "lns", as the paper replaces a branch-and-bound seat with its LNS
+// worker at the same thread count: each keeps its seed and log file, and
+// loses its options, which a sub-solve does not take.
+void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns);
+
 // Appends `local_mip` LocalMIP and `fj` FJ worker configs to `configs`,
 // after its HiGHS workers, named "local-mip" and "fj".  Worker i of the
 // whole list is seeded `base_seed` + i, wrapped to [0, 2^31).  A heuristic

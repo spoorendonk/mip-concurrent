@@ -5,12 +5,13 @@
 #include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "incumbent_trace.h"
+#include "lns.h"
 #include "lp_data/HighsLp.h"
 #include "portfolio.h"
 #include "race.h"
 #include "race_board.h"
 
-#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -53,9 +54,8 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
 
 // One line per worker, with its exchange counts, then the race's result and
 // whether its workers shared solutions, then each HiGHS worker's exchange
-// overhead, then its incumbent trace (the formats are in `kUsage`).
-// A worker's seat is named from `configs`; a worker the race added beyond
-// them, as heuristic workers will be, prints without one.
+// overhead, then each LNS worker's neighbourhoods, then its incumbent trace (the formats are in
+// `kUsage`). A worker's seat is named from `configs`; a worker beyond them prints without one.
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
                   bool exchange) {
     const auto seat = [&](std::size_t i) -> std::string_view {
@@ -101,6 +101,19 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
                          r.exchange.import_s, r.run_time_s);
         }
     }
+    // Each LNS worker's neighbourhoods by operator, indexed by `LnsOperator`.
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        if (r.kind != mip_concurrent::WorkerKind::kLns) {
+            continue;
+        }
+        for (std::size_t op = 0; op < r.lns.size(); ++op) {
+            const mip_concurrent::LnsCounts& c = r.lns[op];
+            std::println("lns         {} {} {} {} {} {}", i,
+                         mip_concurrent::to_string(static_cast<mip_concurrent::LnsOperator>(op)),
+                         c.tried, c.improved, c.no_better, c.limit);
+        }
+    }
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
         std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
                      incumbent.worker);
@@ -122,8 +135,10 @@ int run(std::span<const std::string_view> args) {
         std::print("{}", mip_concurrent::kUsage);
         return 0;
     }
-    if (cli->workers == 0) {
-        cli->workers = std::max(1U, (std::thread::hardware_concurrency() + 1) / 2);
+    if (auto resolved = mip_concurrent::resolve_counts(*cli, std::thread::hardware_concurrency());
+        !resolved) {
+        std::print(stderr, "mip-concurrent: {}\n\n{}", resolved.error(), mip_concurrent::kUsage);
+        return 2;
     }
 
     const auto portfolio = load_portfolio(*cli);
@@ -146,12 +161,15 @@ int run(std::span<const std::string_view> args) {
     std::vector<WorkerConfig> configs =
         mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
     if (!cli->log_dir.empty()) {
-        // The HiGHS workers only: a heuristic worker writes no log.
+        // The k seats only, LNS included: a LocalMIP or FJ worker writes no
+        // log.
         for (std::size_t i = 0; i < configs.size(); ++i) {
             configs[i].log_file =
                 (std::filesystem::path(cli->log_dir) / std::format("worker_{}.log", i)).string();
         }
     }
+    // Always set by `resolve_counts` above.
+    mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps);

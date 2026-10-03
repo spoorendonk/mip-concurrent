@@ -5,6 +5,7 @@
 // knows the engine; a worker is a callable returning a `WorkerResult`, and the
 // worker adapter supplies it.
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -40,6 +41,9 @@ enum class WorkerKind {
     // FJ until the pool holds a solution, then LocalMIP (see the worker
     // adapter).
     kFj,
+    // Large neighbourhood search: sub-MIPs around pooled solutions (see the
+    // worker adapter).
+    kLns,
 };
 
 // What sets one worker apart from the others.  A settings portfolio fills one
@@ -98,6 +102,18 @@ struct ExchangeCounts {
     double import_s = 0.0;
 };
 
+// The LNS worker's operators (`LnsOperator`, lns.h).
+inline constexpr std::size_t kLnsOperators = 2;
+
+// One LNS operator's neighbourhoods, by how their sub-solve ended (see
+// lns.h); `tried` counts every one, stopped and failed ones included.
+struct LnsCounts {
+    std::size_t tried = 0;
+    std::size_t improved = 0;
+    std::size_t no_better = 0;
+    std::size_t limit = 0;
+};
+
 // What one worker leaves behind.  Written by that worker's thread only, read
 // by the caller of `race` after every thread has joined.
 struct WorkerResult {
@@ -117,6 +133,9 @@ struct WorkerResult {
     std::vector<double> solution;
     double run_time_s = 0.0;
     ExchangeCounts exchange;
+    // An LNS worker's neighbourhoods, indexed by `LnsOperator`; zero for any
+    // other worker.
+    std::array<LnsCounts, kLnsOperators> lns{};
     // Whether a MIP worker ran at the race's feasibility tolerance, the
     // loosest any MIP worker runs with.  One below it proves bounds that
     // hold only at its own tolerance, which a looser solution can beat, so

@@ -11,10 +11,12 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <latch>
 #include <limits>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -46,6 +48,13 @@ OriginalModel line_model(OriginalModel::Sense sense = OriginalModel::Sense::kMin
             .value = {1.0},
             .is_integer = mask ? std::vector<bool>{true} : std::vector<bool>{},
             .feasibility_tolerance = 1e-6};
+}
+
+// A fixed seed, taken as a parameter so bugprone-random-generator-seed,
+// armed against predictable seeds in production code, does not read the
+// test's intended determinism as a finding.
+std::mt19937_64 seeded(std::uint64_t seed) {
+    return std::mt19937_64(seed);
 }
 
 std::vector<double> at(double x) {
@@ -202,6 +211,49 @@ TEST_CASE("restart material comes from the pool", "[pool]") {
         REQUIRE(out.size() == 1);
         REQUIRE((out[0] == 2.0 || out[0] == 4.0));
     }
+}
+
+TEST_CASE("crossover parents come from two different workers", "[pool]") {
+    // No integer mask: admission is by objective alone, so every publish
+    // below is admitted while the pool has room.
+    const OriginalModel model = line_model();
+    ExchangePool pool(model, 8);
+    std::mt19937_64 rng = seeded(11);
+    std::vector<double> a{-1.0};
+    std::vector<double> b{-1.0};
+
+    // Empty, then one worker's entries only: no pair, outputs untouched.
+    REQUIRE_FALSE(pool.crossover_pair(rng, a, b));
+    REQUIRE(pool.publish(0, at(2.0)) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(0, at(5.0)) == PublishResult::kAccepted);
+    REQUIRE_FALSE(pool.crossover_pair(rng, a, b));
+    REQUIRE(a == at(-1.0));
+    REQUIRE(b == at(-1.0));
+
+    // A second worker's entries, below the first's and in between: every
+    // pair drawn spans the two workers, `a` ranked better, and each of them
+    // turns up.  Objective x identifies the worker: 4 and 6 are worker 1's.
+    REQUIRE(pool.publish(1, at(4.0)) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(1, at(6.0)) == PublishResult::kAccepted);
+    const auto worker_of = [](double x) { return (x == 4.0 || x == 6.0) ? 1 : 0; };
+    std::vector<bool> seen_a(7, false);
+    std::vector<bool> seen_b(7, false);
+    for (int draw = 0; draw < 256; ++draw) {
+        REQUIRE(pool.crossover_pair(rng, a, b));
+        REQUIRE(a.size() == 1);
+        REQUIRE(b.size() == 1);
+        REQUIRE(worker_of(a[0]) != worker_of(b[0]));
+        REQUIRE(a[0] < b[0]);
+        seen_a[static_cast<std::size_t>(a[0])] = true;
+        seen_b[static_cast<std::size_t>(b[0])] = true;
+    }
+    // Ranks 2, 3, 4, 5, 6.  `b` is any rank with another worker's entry
+    // above it: 4, 5, 6 (3 has only worker 0's 2 above).  `a` is any entry
+    // of the other worker above `b`: 2 or 3 above 4, 4 above 5, and 2, 3 or
+    // 5 above 6.
+    REQUIRE(seen_b == std::vector<bool>{false, false, false, false, true, true, true});
+    REQUIRE(seen_a == std::vector<bool>{false, false, true, true, true, true, false});
 }
 
 TEST_CASE("lower_to keeps a contended atomic monotone", "[pool][concurrency]") {

@@ -313,6 +313,42 @@ TEST_CASE("race_highs refuses a heuristic worker without the solution pool", "[h
                     std::invalid_argument);
 }
 
+TEST_CASE("race_highs refuses an LNS worker without the pool or a limit", "[highs]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs = seeded_configs(2);
+    configs[1].kind = mip_concurrent::WorkerKind::kLns;
+    CHECK_THROWS_AS(mip_concurrent::race_highs(model, configs, kUnlimited, {}, /*exchange=*/false),
+                    std::invalid_argument);
+    // Alone, it returns only on the race's stop, and nothing else ends it.
+    const std::vector<WorkerConfig> alone(configs.begin() + 1, configs.end());
+    CHECK_THROWS_AS(mip_concurrent::race_highs(model, alone, kUnlimited, {}),
+                    std::invalid_argument);
+}
+
+// What an LNS worker returns, whatever it found, never decides the race: a
+// MIP worker's proof does, and a race without MIP workers has neither a proof
+// nor a dual bound.
+TEST_CASE("an LNS worker is no MIP worker to the race", "[highs][race]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    std::vector<WorkerConfig> configs = seeded_configs(2);
+    configs[1].kind = mip_concurrent::WorkerKind::kLns;
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {});
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kFlugplOptimum));
+    REQUIRE(race.workers.size() == 2);
+    CHECK(race.workers[0].kind == mip_concurrent::WorkerKind::kMip);
+    CHECK(race.workers[1].kind == mip_concurrent::WorkerKind::kLns);
+    CHECK_FALSE(mip_concurrent::all_mip_workers_failed(configs, race.workers));
+
+    std::stop_source stop;
+    stop.request_stop();
+    const std::vector<WorkerConfig> alone(configs.begin() + 1, configs.end());
+    const RaceResult lns_only = mip_concurrent::race_highs(model, alone, 60.0, stop);
+    CHECK(lns_only.status != RaceStatus::kError);
+    CHECK(lns_only.status != RaceStatus::kOptimal);
+    CHECK(lns_only.dual_bound == -kInf);
+}
+
 namespace {
 
 // The trace's mechanism, whatever the race found: strictly improving in the

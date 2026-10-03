@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -72,6 +73,12 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         cli.config_path = value;
     } else if (arg == "--log-dir") {
         cli.log_dir = value;
+    } else if (arg == "--lns") {
+        std::size_t lns = 0;
+        if (auto set = set_count(lns, arg, value, 0); !set) {
+            return set;
+        }
+        cli.lns = lns;
     } else if (arg == "--local-mip") {
         return set_count(cli.local_mip, arg, value, 0);
     } else if (arg == "--fj") {
@@ -130,7 +137,30 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             "--no-exchange races the HiGHS workers alone, and LocalMIP and FJ workers only "
             "work through the exchange: add --no-heuristics (or --local-mip 0 --fj 0)");
     }
+    // Without the exchange the default is 0, so only an explicit count can
+    // ask for LNS workers there.
+    if (!cli.exchange && cli.lns.value_or(0) > 0) {
+        return std::unexpected(
+            "--no-exchange races the HiGHS workers alone, and LNS workers only work through the "
+            "exchange: drop --lns (or give --lns 0)");
+    }
     return cli;
+}
+
+std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_threads) {
+    if (cli.workers == 0) {
+        cli.workers = std::max<std::size_t>(1, (std::size_t{hardware_threads} + 1) / 2);
+    }
+    if (!cli.lns) {
+        cli.lns = cli.workers >= 2 && cli.exchange ? 1 : 0;
+    }
+    if (*cli.lns >= cli.workers) {
+        return std::unexpected(std::format(
+            "--lns {} leaves no HiGHS worker of {}: LNS workers take the place of HiGHS seats, "
+            "and at least one must remain",
+            *cli.lns, cli.workers));
+    }
+    return {};
 }
 
 }  // namespace mip_concurrent

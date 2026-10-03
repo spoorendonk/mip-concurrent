@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,12 +16,13 @@ inline constexpr std::string_view kUsage =
     "usage: mip-concurrent <model> [--time-limit s] [--workers k] [--seed s]\n"
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
-    "                      [--local-mip n] [--fj n] [--no-heuristics]\n"
+    "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
     "                      [--no-exchange]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
-    "  --workers k     racing workers; they take the portfolio's first k seats, cycling\n"
-    "                  when k exceeds them (default: half the hardware threads)\n"
+    "  --workers k     solver threads: the portfolio's first k seats, cycling when k\n"
+    "                  exceeds them, the last --lns of them LNS workers (default: half\n"
+    "                  the hardware threads)\n"
     "  --seed s        base random seed; each seat adds its own offset (default: 0)\n"
     "  --config file   a portfolio: '[seat]' sections of 'name = value' engine options,\n"
     "                  replacing the built-in seats, with options before the first\n"
@@ -30,17 +32,21 @@ inline constexpr std::string_view kUsage =
     "  --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option\n"
     "                  (default: 1e-4); a config may not set it per seat\n"
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
-    "  --local-mip n   LocalMIP worker threads beside the k HiGHS workers (default: 1)\n"
+    "  --lns n         LNS workers in place of the last n of the k seats, so at least\n"
+    "                  one HiGHS worker remains (default: 1 when k is 2 or more and\n"
+    "                  the exchange is on, else 0)\n"
+    "  --local-mip n   LocalMIP worker threads beside the k workers (default: 1)\n"
     "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
     "                  (default: 1)\n"
-    "  --no-heuristics neither, whatever --local-mip and --fj say\n"
+    "  --no-heuristics neither LocalMIP nor FJ, whatever --local-mip and --fj say;\n"
+    "                  LNS workers stay (--lns 0 drops them)\n"
     "  --no-exchange   the ablation: each HiGHS worker races alone, sharing no\n"
-    "                  solutions; LocalMIP and FJ workers only work through the\n"
-    "                  exchange, so it is a usage error without --no-heuristics\n"
-    "                  (or --local-mip 0 --fj 0)\n"
+    "                  solutions; LNS, LocalMIP and FJ workers only work through the\n"
+    "                  exchange, so it is a usage error with --lns above 0, or without\n"
+    "                  --no-heuristics (or --local-mip 0 --fj 0)\n"
     "\n"
-    "LocalMIP and FJ workers run until the race ends, which it does when its last\n"
-    "HiGHS worker returns if nothing ends it before.\n"
+    "LNS, LocalMIP and FJ workers run until the race ends, which it does when its\n"
+    "last HiGHS worker returns if nothing ends it before.\n"
     "\n"
     "Output: a line per worker, then the race's status, objective, dual bound, gap,\n"
     "time (s), exchange and winner, then a line per HiGHS worker with the seconds\n"
@@ -48,6 +54,10 @@ inline constexpr std::string_view kUsage =
     "time (zero overhead without the exchange; polls that find the pool unchanged,\n"
     "one atomic load each, are not timed):\n"
     "  overhead    <worker> <cutoff seconds> <import seconds> <run seconds>\n"
+    "then a line per LNS worker and operator (mutation, crossover) with the\n"
+    "neighbourhoods it tried and how many improved the pool, proved nothing better\n"
+    "or hit their limit:\n"
+    "  lns         <worker> <operator> <tried> <improved> <no-better> <limit>\n"
     "then one line per improvement of the race's best objective, in order, the last\n"
     "one the objective reported:\n"
     "  incumbent   <seconds since the race started> <objective> <worker>\n"
@@ -59,8 +69,11 @@ inline constexpr std::string_view kUsage =
 struct CliArgs {
     std::string model_path;
     double time_limit_s = std::numeric_limits<double>::infinity();
-    // 0 until the caller resolves it to half the hardware threads.
+    // Solver threads, HiGHS and LNS workers together; 0 until
+    // `resolve_counts`.
     std::size_t workers = 0;
+    // Of `workers`, the LNS workers; unset until `resolve_counts`.
+    std::optional<std::size_t> lns;
     int seed = 0;
     std::string config_path;
     std::string log_dir;
@@ -68,12 +81,19 @@ struct CliArgs {
     // Heuristic worker threads beside the HiGHS workers.
     std::size_t local_mip = 1;
     std::size_t fj = 1;
-    // Whether the workers share solutions; off only without heuristic workers.
+    // Whether the workers share solutions; off only without LNS and
+    // heuristic workers.
     bool exchange = true;
     bool help = false;
 };
 
 // `args` excludes the program name.
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args);
+
+// Resolves what `parse_args` leaves to the machine: `workers`, when not
+// given, to half of `hardware_threads` (at least 1), and `lns`, when not
+// given, to 1 when there are two workers or more and the exchange is on, else
+// to 0.  Refuses an `lns` that leaves no HiGHS worker.
+std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_threads);
 
 }  // namespace mip_concurrent

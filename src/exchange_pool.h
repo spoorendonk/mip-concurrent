@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
 #include <vector>
 
 // mip-heuristics' core types, held behind a pointer so this header, and
@@ -113,6 +114,10 @@ public:
     [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x);
     [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x, double objective);
 
+    // The model every solution is checked against; read-only, so any thread
+    // may read it.
+    [[nodiscard]] const OriginalModel& model() const { return model_; }
+
     // The change hint, 0 before the first admitted publish.
     [[nodiscard]] std::uint64_t version() const { return version_.load(std::memory_order_acquire); }
 
@@ -152,6 +157,21 @@ public:
     // empty.
     bool copy_best(std::vector<double>& out);
     bool get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out);
+
+    // Crossover parents for the LNS worker: two pooled entries published by
+    // different workers, `a` ranked better than `b`.  False, with both
+    // untouched, when the pool holds no two entries from different workers.
+    //
+    // The draw is SCIP ALNS's (`varFixingsCrossover`, heur_alns.c, scipopt/
+    // scip commit a01de2cf, line 3086), biased towards better entries: with
+    // the entries ranked best first, `b` uniformly from ranks [1, n), then
+    // `a` uniformly from the ranks above `b`.  Restricted here to pairs from
+    // different workers: `b` is drawn from the ranks that have an entry of
+    // another worker above them, `a` from those entries.
+    //
+    // It copies every entry under the pool lock (`sorted_entries`, as
+    // `best_entry`), which is fine once per neighbourhood, not on a hot path.
+    bool crossover_pair(std::mt19937_64& rng, std::vector<double>& a, std::vector<double>& b);
 
     // The best entry with its objective (model sense) and the worker that
     // published it; nullopt while the pool is empty.  For the race's result

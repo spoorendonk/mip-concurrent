@@ -220,6 +220,14 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
     return configs;
 }
 
+void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns) {
+    for (WorkerConfig& config : std::span(configs).last(std::min(lns, configs.size()))) {
+        config.name = "lns";
+        config.kind = WorkerKind::kLns;
+        config.options.clear();
+    }
+}
+
 void add_heuristic_workers(std::vector<WorkerConfig>& configs, std::size_t local_mip,
                            std::size_t fj, int base_seed) {
     configs.reserve(configs.size() + local_mip + fj);

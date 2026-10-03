@@ -41,7 +41,7 @@ RACE = os.path.join(BUILD, "mip-concurrent")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
 HARNESS_ARMS = ("all", "vanilla")
-RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur", "stage2")
+RACE_ARMS = ("stage1", "stage1-noexchange", "stage1-noheur", "stage2", "stage3")
 
 
 def stages(*args: str) -> subprocess.CompletedProcess[str]:
@@ -225,7 +225,7 @@ class DryRun(StagesCase):
         args = self.run_args("--dry-run")
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("arms   vanilla all stage2", proc.stdout.splitlines())
+        self.assertIn("arms   vanilla all stage3", proc.stdout.splitlines())
 
     def test_race_commands_carry_the_configuration(self) -> None:
         out = os.path.join(self.dir, "out")
@@ -250,6 +250,7 @@ class DryRun(StagesCase):
                 [],
                 ["--no-exchange", "--no-heuristics"],
                 ["--no-heuristics"],
+                [],
                 [],
             )
         ]
@@ -399,7 +400,7 @@ class Resume(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
-        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10), strict=True):
+        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10, 10), strict=True):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)
             self.assertEqual(record["threads"], threads)
@@ -901,6 +902,38 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("### Exchange overhead", proc.stdout)
 
+    def test_lns(self) -> None:
+        # race_log alternates its incumbents between workers 0 and 1, so
+        # 30n20b8's and cbs-cta's last is worker 1's: an LNS worker's on
+        # cbs-cta, not on 30n20b8, whose LNS worker is 0.  air05 has no
+        # incumbent; mik-250-20-75-4 has no lns lines (a race without LNS)
+        # and is not counted.  30n20b8's 11th mutation was cut short by the
+        # stop: tried, but not in the success rate.
+        for inst, lns, rows in (
+            ("30n20b8", 0, [("mutation", 11, 4, 5, 1), ("crossover", 2, 1, 1, 0)]),
+            ("air05", 1, [("mutation", 6, 0, 6, 0), ("crossover", 0, 0, 0, 0)]),
+            ("cbs-cta", 1, [("mutation", 4, 2, 2, 0), ("crossover", 3, 0, 3, 0)]),
+        ):
+            with open(
+                os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
+            ) as f:
+                f.writelines(
+                    f"lns         {lns} {op} {t} {i} {n} {lim}\n"
+                    for op, t, i, n, lim in rows
+                )
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        table = proc.stdout.split("### LNS", 1)[1].split("###", 1)[0]
+        self.assertRegex(
+            table,
+            r"(?m)^\| stage1 \| 0 \| 3 \| 21 \| 6 \| 30\.0% \| 5 \| 1 \| 20\.0% \| 1/3 \|$",
+        )
+
+    def test_no_lns_lines_no_lns_table(self) -> None:
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("### LNS", proc.stdout)
+
     def test_another_reference_arm(self) -> None:
         proc = self.report("--reference", "stage1")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -1010,7 +1043,9 @@ class EndToEnd(StagesCase):
         for arm, cells in rows.items():
             self.assertEqual(cells[1], "2", arm)
         with open(os.path.join(out, "runs.csv")) as f:
-            self.assertEqual(len(list(csv.DictReader(f))), 10)
+            self.assertEqual(
+                len(list(csv.DictReader(f))), 2 * (len(HARNESS_ARMS) + len(RACE_ARMS))
+            )
 
 
 if __name__ == "__main__":
