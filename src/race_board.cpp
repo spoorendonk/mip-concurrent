@@ -156,7 +156,10 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tol
             // feasible solution: a bound exported with no incumbent anywhere
             // rests on none (a worker whose incumbent the pool refused
             // exports no more), and the pool is monotone, so it was empty
-            // at every export.
+            // at every export.  This rests on HiGHS publishing an incumbent
+            // before it tightens anything under it, which holds at threads=1
+            // only: its parallel workers lower their limits before the sync
+            // that publishes.
             if (!at_race_tolerance) {
                 break;
             }
