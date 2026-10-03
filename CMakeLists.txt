@@ -144,12 +144,14 @@ if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
         "the tests read them from there.")
 endif()
 
-# The race, its configuration, the command line and the exchange pool, whose
-# headers name no HiGHS type.  The exchange pool builds on mip-heuristics'
+# The race, its configuration, the command line, the exchange pool and the
+# bound pool, whose headers name no HiGHS type.  The exchange pool builds on mip-heuristics'
 # `SolutionPool` behind a pointer: linked privately, so no HiGHS or
 # mip-heuristics header reaches a target through `mip_concurrent`'s own
 # headers.
 add_library(mip_concurrent STATIC
+    src/bound_pool.cpp
+    src/bound_pool.h
     src/cli.cpp
     src/cli.h
     src/exchange_pool.cpp
@@ -232,6 +234,7 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/test_bound_pool.cpp
     tests/test_cli.cpp
     tests/test_exchange_pool.cpp
     tests/test_exchange_side.cpp
