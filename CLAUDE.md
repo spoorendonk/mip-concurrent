@@ -66,6 +66,7 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 - **`[serial]` is a reserved tag** and the *last* resort for a timing-dependent test: `CMakeLists.txt` registers `[serial]` cases with `RUN_SERIAL TRUE` and everything else (`~[serial]`) in parallel; the two specs must partition the suite exactly. Prefer, in order: take the clock out of the fixture; assert the mechanism with a one-sided bound; only then tag it. **Never widen a constant** to stop a flake.
 - Concurrency code is tested for its mechanism (versions, visibility, ordering of publish/pull), not for wall-clock outcomes.
 - Concurrency tests carry `[race]` and must pass under ThreadSanitizer (Build & Test).
+- A change to how the race's stop reaches HiGHS, or a new HiGHS solve path under it (an LNS sub-solve), is also stress-run before push: many short races at once on a bundled model (e.g. 60 parallel `egout --workers 2 --time-limit 5`, three rounds), counting hangs and crashes. A stop landing mid-root only happens under load, and TSan does not find a HiGHS state machine bug; turn what it finds into a timeless test (a log-line trigger, as the termination tests do).
 
 ## Development Workflow
 

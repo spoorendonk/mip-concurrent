@@ -474,3 +474,65 @@ TEST_CASE("the simplex bails out on its terminator", "[highs][termination]") {
     CHECK(highs.getModelStatus() == HighsModelStatus::kOptimal);
     CHECK(interrupted_iterations < highs.getInfo().simplex_iteration_count);
 }
+
+TEST_CASE("a stop before the root's restart ends the solve", "[highs][termination]") {
+    // An LNS neighbourhood's shape: half of egout's integer columns fixed at
+    // the optimum, and the optimum as cutoff, so the root restarts (37.5% of
+    // its integers inactive).  The stop lands at the root's second display
+    // row, after its LP and before the restart test: the log is timeless,
+    // so that point is fixed by the solve's effort, not by the clock.
+    // `performRestart` then re-presolves and returns early on the terminator
+    // with the rebuild half done; without the patch's guard the root went
+    // back to its start on that state, crashing or restarting without end.
+    HighsLp model = read("egout.mps");
+    std::vector<double> optimum;
+    double optimal_objective = 0.0;
+    std::jthread([&] {
+        Highs plain;
+        plain.setOptionValue("output_flag", false);
+        plain.setOptionValue("threads", HighsInt{1});
+        REQUIRE(plain.passModel(model) == HighsStatus::kOk);
+        plain.run();
+        optimum = plain.getSolution().col_value;
+        optimal_objective = plain.getInfo().objective_function_value;
+    }).join();
+    REQUIRE(optimum.size() == static_cast<std::size_t>(model.num_col_));
+    for (HighsInt j = 0; j < model.num_col_; j += 2) {
+        if (model.integrality_[j] == HighsVarType::kInteger) {
+            model.col_lower_[j] = model.col_upper_[j] = std::round(optimum[j]);
+        }
+    }
+
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    bool restarted_after_stop = false;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("log_to_console", false);
+        highs.setOptionValue("objective_bound", optimal_objective);
+        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+        std::atomic<HighsModelStatus> terminator{HighsModelStatus::kNotset};
+        highs.setMipTerminator(&terminator);
+        int rows = 0;
+        highs.setCallback([&](int callback_type, const std::string& message,
+                              const HighsCallbackOutput* /*data_out*/,
+                              HighsCallbackInput* /*data_in*/, void* /*user_data*/) {
+            if (callback_type != kCallbackLogging) {
+                return;
+            }
+            // A display row: the gap column's percent and the time column's
+            // seconds.
+            if (message.contains('%') && message.ends_with("s\n") && ++rows == 2) {
+                terminator.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+            }
+            if (rows >= 2 && message.contains("restarting")) {
+                restarted_after_stop = true;
+            }
+        });
+        highs.startCallback(kCallbackLogging);
+        highs.run();
+        status = highs.getModelStatus();
+    }).join();
+    CHECK(restarted_after_stop);
+    CHECK(status == HighsModelStatus::kHighsInterrupt);
+}

@@ -45,7 +45,8 @@ endif()
 # Version 1: the banner.
 # Version 2: the user-solution pre-screen fix (#32).
 # Version 3: Stage 2 exchange patches (#15, #16, #17).
-set(PATCH_VERSION "3")
+# Version 4: the terminated-restart guard in evaluateRootNode (Stage 3).
+set(PATCH_VERSION "4")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -699,4 +700,31 @@ if(_found EQUAL -1)
     message(STATUS "Applied the dive's poll (#15, #16) to HighsSearch.cpp")
 else()
     message(STATUS "Dive's poll (#15, #16) already in HighsSearch.cpp, skipping")
+endif()
+
+# ── HighsMipSolverData.cpp: a stop during the root LP ends the root (Stage 3) ──
+# The terminator interrupts the root LP's simplex (#17), which the LP
+# relaxation reports as an error, not infeasible, so `evaluateRootNode` goes
+# on to its first restart test.  With enough columns fixed (an LNS
+# neighbourhood) it restarts, and `performRestart` returns early on
+# `terminate()` without setting a model status, so the root jumps back to
+# `restart:` and loops, re-presolving without end or crashing on a domain the
+# early return left half-built.  The second restart site in the same function
+# already returns on `terminate()` after `performRestart`; the first gets the
+# same guard.
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+set(_key "      // mip-concurrent: as the second restart site, stop on a terminated solve.\n      if (mipsolver.terminate()) return clockOff(profiling);\n")
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      profiling->stop(kMipClockPerformRestart);\n      ++numRestartsRoot;\n")
+    mc_replace_once(MIP_DATA_CONTENT
+      "${_anchor}"
+      "      profiling->stop(kMipClockPerformRestart);\n${_key}      ++numRestartsRoot;\n"
+      "the terminated-restart guard in evaluateRootNode")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 1 "HighsMipSolverData.cpp"
+        "the terminated-restart guard in evaluateRootNode")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the terminated-restart guard to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Terminated-restart guard already in HighsMipSolverData.cpp, skipping")
 endif()
