@@ -46,7 +46,8 @@ endif()
 # Version 2: the user-solution pre-screen fix (#32).
 # Version 3: Stage 2 exchange patches (#15, #16, #17).
 # Version 4: the terminated-restart guard in evaluateRootNode (Stage 3).
-set(PATCH_VERSION "4")
+# Version 5: Stage 4, switchable dual presolve reductions (#26).
+set(PATCH_VERSION "5")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -164,6 +165,131 @@ function(mc_expect content needle count file what)
             "cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
     endif()
 endfunction()
+
+# ── Dual presolve reductions, switchable (#26) ──
+# With bounds shared between workers, dual reductions in two workers could
+# together cut off every optimal solution, so all but one worker run without
+# them, through `presolve_rule_off`.  Upstream, three of the dual rules ignore
+# their bit, and one dual argument has none:
+#   - Dominated columns (rule 5, bit 32) sat before kPresolveRuleFirstAllowOff,
+#     so its bit was refused with a warning.  The enum below moves that marker
+#     onto it instead of moving the rule: every rule keeps its value and bit,
+#     so existing masks (the light-separation seat's 114688) mean what they
+#     did.  Both routines applying it, detectDominatedCol (strong and weak
+#     domination; the forcing-column branch keeps its own bit) and the
+#     pairwise dominatedColumns, are gated on it.
+#   - Dual fixing (rule 17, bit 131072) and column stuffing (rule 18, bit
+#     262144) were settable but never read; dualFixing and
+#     singletonColStuffing are gated on them.
+#   - The implied row-dual arguments, Achterberg et al.'s "dual substitution
+#     and bound strengthening" (INFORMS J. Comput. 32(2), section 4.4, beside
+#     dual fixing): an inequality whose implied row dual forces it tight
+#     treated as an equation (row presolve, column implied bounds, implied
+#     integrality) or as the row a free column is substituted from (free
+#     column substitution, the aggregator); and the dual detection of an
+#     implied-integer continuous column, which keeps only an optimal integral
+#     value.  None has a rule of its own, so the dual-fixing bit switches them
+#     off too, leaving each to treat only true equations as such.
+# Forcing columns (bit 128), dependent free columns (bit 2048) and parallel
+# rows and columns (bit 8192) already honour their bits.  Cutoff-based
+# reductions (reduced-cost fixing, objective propagation) are not presolve
+# rules and stay on.
+set(HCONST_H "${SOURCE_DIR}/highs/lp_data/HConst.h")
+file(READ "${HCONST_H}" HCONST_CONTENT)
+set(_key "  kPresolveRuleDominatedCol = kPresolveRuleFirstAllowOff,  // mip-concurrent #26\n")
+string(FIND "${HCONST_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HCONST_CONTENT
+      "  kPresolveRuleDominatedCol,\n  // The remaining rules can be switched off\n  kPresolveRuleFirstAllowOff,\n  kPresolveRuleForcingRow = kPresolveRuleFirstAllowOff,\n"
+      "  // The remaining rules can be switched off\n  kPresolveRuleFirstAllowOff,\n${_key}  kPresolveRuleForcingRow,\n"
+      "the switchable dominated-column rule (#26)")
+    mc_expect("${HCONST_CONTENT}" "mip-concurrent #26" 1 "HConst.h"
+        "the switchable dominated-column rule (#26)")
+    file(WRITE "${HCONST_H}" "${HCONST_CONTENT}")
+    message(STATUS "Applied the switchable dominated-column rule (#26) to HConst.h")
+else()
+    message(STATUS "Switchable dominated-column rule (#26) already in HConst.h, skipping")
+endif()
+
+set(PRESOLVE_DIR "${SOURCE_DIR}/highs/presolve")
+file(READ "${PRESOLVE_DIR}/HPresolve.h" HPRESOLVE_H_CONTENT)
+set(_key "  bool dualImpliedArgumentsAllowed() const;  // mip-concurrent #26\n")
+string(FIND "${HPRESOLVE_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_H_CONTENT
+      "  bool isDualImpliedFree(HighsInt row) const;\n"
+      "  bool isDualImpliedFree(HighsInt row) const;\n${_key}"
+      "HPresolve::dualImpliedArgumentsAllowed (#26)")
+    mc_expect("${HPRESOLVE_H_CONTENT}" "mip-concurrent #26" 1 "HPresolve.h"
+        "HPresolve::dualImpliedArgumentsAllowed (#26)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolve.h" "${HPRESOLVE_H_CONTENT}")
+    message(STATUS "Applied the dual-argument switch (#26) to HPresolve.h")
+else()
+    message(STATUS "Dual-argument switch (#26) already in HPresolve.h, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolve.cpp" HPRESOLVE_CONTENT)
+set(_key "bool HPresolve::dualImpliedArgumentsAllowed() const {")
+string(FIND "${HPRESOLVE_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    # The implied row-dual arguments.  They read the option itself, not
+    # analysis_.allow_rule_: okSetInput calls isDualImpliedFree before run()
+    # sets that up.
+    set(_def [=[
+// mip-concurrent #26: the implied row-dual arguments are dual reductions,
+// switched off with dual fixing (see the patch script).
+bool HPresolve::dualImpliedArgumentsAllowed() const {
+  return !(options->presolve_rule_off & (HighsInt{1} << kPresolveRuleDualFixing));
+}
+
+bool HPresolve::isDualImpliedFree(HighsInt row) const {
+  if (!dualImpliedArgumentsAllowed()) return isEquation(row);
+]=])
+    mc_replace_once(HPRESOLVE_CONTENT
+      "bool HPresolve::isDualImpliedFree(HighsInt row) const {\n"
+      "${_def}"
+      "the dual-argument switch in isDualImpliedFree (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  bool isLbndPositive =\n      implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
+      "  bool isLbndPositive =\n      dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n      implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
+      "the dual-argument switch in isImpliedEquationAtLower (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  bool isUbndNegative =\n      implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
+      "  bool isUbndNegative =\n      dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n      implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
+      "the dual-argument switch in isImpliedEquationAtUpper (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  if (!runDualDetection) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
+      "  // mip-concurrent #26: the dual detection keeps only an optimal value.\n  if (!runDualDetection || !dualImpliedArgumentsAllowed())\n    return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
+      "the dual-argument switch in isImpliedInteger (#26)")
+
+    # The rules: each routine returns before doing anything when its bit is set.
+    mc_replace_once(HPRESOLVE_CONTENT
+      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n"
+      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
+      "the dominated-column switch in dominatedColumns (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "    if (direction * bound == -kHighsInf) return Result::kDualInfeasible;\n"
+      "    if (direction * bound == -kHighsInf) return Result::kDualInfeasible;\n    // mip-concurrent #26\n    if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
+      "the dominated-column switch in detectDominatedCol (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "    if (direction * bound != -kHighsInf) {\n"
+      "    if (direction * bound != -kHighsInf) {\n      // mip-concurrent #26\n      if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
+      "the weakly-dominated-column switch in detectDominatedCol (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "HPresolve::Result HPresolve::dualFixing(HighsPostsolveStack& postsolve_stack,\n                                        HighsInt col) {\n"
+      "HPresolve::Result HPresolve::dualFixing(HighsPostsolveStack& postsolve_stack,\n                                        HighsInt col) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleDualFixing]) return Result::kOk;\n"
+      "the dual-fixing switch (#26)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "HPresolve::Result HPresolve::singletonColStuffing(\n    HighsPostsolveStack& postsolve_stack, HighsInt col) {\n"
+      "HPresolve::Result HPresolve::singletonColStuffing(\n    HighsPostsolveStack& postsolve_stack, HighsInt col) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleColStuffing]) return Result::kOk;\n"
+      "the column-stuffing switch (#26)")
+    mc_expect("${HPRESOLVE_CONTENT}" "mip-concurrent #26" 9 "HPresolve.cpp"
+        "the dual presolve switches (#26)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
+    message(STATUS "Applied the dual presolve switches (#26) to HPresolve.cpp")
+else()
+    message(STATUS "Dual presolve switches (#26) already in HPresolve.cpp, skipping")
+endif()
 
 # ── External stop (#17): what the blocks below do ──
 # HiGHS's MIP solver carries a terminator (HighsTerminator): a record of

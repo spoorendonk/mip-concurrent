@@ -217,6 +217,9 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
         configs[i].options.insert(configs[i].options.end(), seat.options.begin(),
                                   seat.options.end());
     }
+    if (!configs.empty()) {
+        configs.front().dual_worker = true;
+    }
     return configs;
 }
 
@@ -225,6 +228,7 @@ void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns) {
         config.name = "lns";
         config.kind = WorkerKind::kLns;
         config.options.clear();
+        config.dual_worker = false;
     }
 }
 

@@ -64,14 +64,16 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config);
 // kMaxDistinctSeedWorkers workers, since the offsets, and so the stride, stay
 // below kMaxSeedOffset and the seeds then span less than 2^31.  A portfolio
 // without seats gives every worker the common options and seed
-// `base_seed` + i.
+// `base_seed` + i.  Worker 0, the first seat (the built-in portfolio's
+// "default"), is the dual worker (`WorkerConfig::dual_worker`); no other is.
 std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t workers,
                                        int base_seed);
 
 // Turns the last `lns` of `configs`, at most all of them, into LNS workers
 // named "lns", as the paper replaces a branch-and-bound seat with its LNS
 // worker at the same thread count: each keeps its seed and log file, and
-// loses its options, which a sub-solve does not take.
+// loses its options, which a sub-solve does not take, and is no longer the
+// dual worker if it was: that one is a MIP worker or none.
 void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns);
 
 // Appends `local_mip` LocalMIP and `fj` FJ worker configs to `configs`,

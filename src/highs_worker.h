@@ -85,6 +85,26 @@ std::expected<void, std::string> check_options(std::span<const OptionSetting> op
 // hide until a larger K reaches its seat.  The error names the seat.
 std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 
+// HiGHS's dual presolve rules as a `presolve_rule_off` mask, bit r for
+// PresolveRuleType r (lp_data/HConst.h): dominated columns (5, bit 32),
+// forcing columns (7, bit 128), dependent free columns (11, bit 2048),
+// parallel rows and columns (13, bit 8192; parallel rows go with it), dual
+// fixing (17, bit 131072, which also switches off the implied row-dual
+// arguments) and column stuffing (18, bit 262144).  This repository's HiGHS
+// patch makes each of them switchable (#26).
+inline constexpr int kDualPresolveRules = 32 + 128 + 2048 + 8192 + 131072 + 262144;
+
+// Confines dual reductions and symmetry handling to the dual worker
+// (`WorkerConfig::dual_worker`), for a race that shares bounds: every other
+// MIP worker of `configs` gets `presolve_rule_off` with `kDualPresolveRules`
+// OR-ed into the mask it already sets, and `mip_detect_symmetry = false`,
+// both appended to its options, so they win.  Cutoff-based reductions
+// (reduced-cost fixing, objective propagation, bound-exceeding conflicts)
+// stay on everywhere: they hold for every solution better than the
+// incumbent.  Heuristic and LNS workers, whose options are not read, are
+// left alone.
+void confine_dual_reductions(std::span<WorkerConfig> configs);
+
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
 // `stop` reaches HiGHS as its MIP terminator, polled at every MIP limit

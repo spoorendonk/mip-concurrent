@@ -210,6 +210,38 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
     return {};
 }
 
+static_assert(kDualPresolveRules ==
+              ((1 << kPresolveRuleDominatedCol) | (1 << kPresolveRuleForcingCol) |
+               (1 << kPresolveRuleDependentFreeCols) | (1 << kPresolveRuleParallelRowsAndCols) |
+               (1 << kPresolveRuleDualFixing) | (1 << kPresolveRuleColStuffing)));
+static_assert(kPresolveRuleDominatedCol >= kPresolveRuleFirstAllowOff,
+              "dominated-column fixing must be switchable: is this repository's HiGHS patch (#26) "
+              "applied?");
+
+void confine_dual_reductions(std::span<WorkerConfig> configs) {
+    static const std::string kRuleOff = "presolve_rule_off";
+    Highs parser;
+    parser.setOptionValue("output_flag", false);
+    for (WorkerConfig& config : configs) {
+        if (config.kind != WorkerKind::kMip || config.dual_worker) {
+            continue;
+        }
+        // The mask the worker would run with, read as `feasibility_tolerances`
+        // reads a tolerance: in order, the last setting wins, parsed by HiGHS
+        // itself.  One HiGHS rejects leaves the worker failing at configure
+        // time whatever follows it.
+        parser.setOptionValue(kRuleOff, HighsInt{0});
+        for (const OptionSetting& option : config.options) {
+            if (option.name == kRuleOff) {
+                parser.setOptionValue(option.name, option.value);
+            }
+        }
+        const HighsInt mask = parser.getOptions().presolve_rule_off | kDualPresolveRules;
+        config.options.push_back({.name = kRuleOff, .value = std::to_string(mask)});
+        config.options.push_back({.name = "mip_detect_symmetry", .value = "false"});
+    }
+}
+
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,

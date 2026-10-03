@@ -58,6 +58,13 @@ struct WorkerConfig {
     std::vector<OptionSetting> options;
     // The worker's own log file; empty turns its output off.
     std::string log_file;
+    // Whether this is the race's one MIP worker allowed dual reductions and
+    // symmetry handling once bounds are shared: together, those of two
+    // workers could cut off every optimal solution.  `assign_seats` marks
+    // the first worker and `add_lns_workers` unmarks one it converts; the
+    // worker adapter switches them off in every other MIP worker (see
+    // `confine_dual_reductions`).
+    bool dual_worker = false;
 };
 
 enum class WorkerStatus {
