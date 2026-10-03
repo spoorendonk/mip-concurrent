@@ -53,3 +53,46 @@ What drove the differences:
 - **No arm proves optimality within 60 s.** The set was chosen to be still open at 60 s, so proofs are not what this smoke run measures.
 
 The first run (2026-10-02, f820039) had the HiGHS arms single-threaded and is superseded by this one.
+
+## Stage 3 (2026-10-03)
+
+Same machine, tree and protocol as above; the earlier arms are those runs, unchanged. `stage3`: mip-concurrent at 4a82348, patch version 4. The Stage 2 race with its last seat (`fast-branching`) replaced by the LNS worker, at the same 10 threads: 7 HiGHS seats, LNS, LocalMIP and FJ.
+
+| arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] | wins vs all | losses vs all |
+|---|---|---|---|---|---|---|---|
+| vanilla | 0.4228 | 10 | 0 | 0 | 60.0 | 2 | 7 |
+| all | 0.2108 | 10 | 0 | 0 | 60.0 | - | - |
+| stage1 | 0.0936 | 10 | 2 | 0 | 60.0 | 8 | 1 |
+| stage2 | 0.1163 | 10 | 2 | 0 | 60.0 | 8 | 1 |
+| stage3 | 0.0963 | 10 | 2 | 0 | 60.0 | 10 | 0 |
+
+Primal integral per instance:
+
+| instance | all | stage1 | stage2 | stage3 |
+|---|---|---|---|---|
+| CMS750_4 | 0.1736 | 0.0148 | 0.0144 | 0.0218 |
+| b1c1s1 | 0.2382 | 0.1455 | 0.1609 | 0.1390 |
+| comp21-2idx | 0.4663 | 0.5967 | 0.5953 | 0.4963 |
+| cvs16r128-89 | 0.0683 | 0.0626 | 0.0627 | 0.0166 |
+| graphdraw-domain | 0.0805 | 0.0121 | 0.0127 | 0.0326 |
+| neos-4300652-rahue | 0.4961 | 0.0774 | 0.4305 | 0.3287 |
+| nexp-150-20-8-5 | 0.2314 | 0.1511 | 0.1513 | 0.1388 |
+| ns1830653 | 0.3819 | 0.1788 | 0.2156 | 0.2237 |
+| rococoB10-011000 | 0.2539 | 0.1648 | 0.1678 | 0.1740 |
+| supportcase40 | 0.1451 | 0.1403 | 0.1575 | 0.0438 |
+
+LNS neighbourhoods over the 10 races:
+
+| operator | tried | improved the pool | success |
+|---|---|---|---|
+| mutation | 5185 | 78 | 1.5% |
+| crossover | 717 | 17 | 2.4% |
+
+Success is improved / (improved + no better + limit); a neighbourhood the race's stop cut short counts as tried only. **An LNS worker found the race's final incumbent on 8 of 10 instances.** Exchange overhead of the HiGHS workers: median 0.010%, maximum 0.029%.
+
+What it shows:
+- **Stage 3 against Stage 2: PI SGM 0.116 to 0.096 (−17%)**, at equal threads. The paper reports −20% for the same replacement (0.0134 to 0.0107). Against `all` it is the first arm with no loss: 10 wins, 0 losses.
+- Per instance, Stage 3 is better than Stage 2 on 6 of 10. The largest gains are supportcase40 (0.158 to 0.044), cvs16r128-89 (0.063 to 0.017) and comp21-2idx (0.60 to 0.50). It is worse on 4: graphdraw-domain (0.013 to 0.033), CMS750_4 (0.014 to 0.022), and within ±0.01 on ns1830653 and rococoB10-011000. Those are instances where the replaced branch-and-bound seat or a faster early incumbent mattered more than late improvement.
+- Most neighbourhoods are cheap and empty: about 590 per race, nearly all proven to hold nothing better under the cutoff (5757 of 5902; 40 hit a limit, 10 were cut short by the stop). The ~1.6% that improve carry the race's late progress, as the final-incumbent share shows.
+- Against Stage 1 the PI SGM is level (0.096 against 0.094). Stage 1's lead is still the one neos-4300652-rahue run (0.08), which swings from run to run as noted above. Without it, Stage 3 is 0.084 against Stage 1's 0.096.
+- One seed and 10 instances: a preliminary signal. The full suite (#30) decides.
