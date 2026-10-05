@@ -440,8 +440,12 @@ TEST_CASE("a race sharing bounds keeps bell5's optimum and its dual worker's bou
 
     const bool sharing = GENERATE(true, false);
     INFO("bound sharing " << sharing);
-    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {},
-                                                       /*exchange=*/true, {}, sharing);
+    // A zero relative gap, so the race proves the optimum rather than stop
+    // within the default 1e-4 of it, which it reaches at an objective that
+    // depends on the threads' timing.
+    const RaceResult race =
+        mip_concurrent::race_highs(model, configs, kUnlimited, {},
+                                   /*exchange=*/true, {.relative = 0.0}, sharing);
     CHECK(race.status == RaceStatus::kOptimal);
     CHECK(race.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
     CHECK(is_feasible(model, race.solution));
