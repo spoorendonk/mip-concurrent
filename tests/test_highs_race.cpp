@@ -4,6 +4,7 @@
 // the model's sense.  Outcomes are fixed by the model and the seeds, not by the
 // clock: HiGHS is deterministic single-threaded.
 
+#include "exchange_pool.h"
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_portfolio.h"
@@ -376,7 +377,13 @@ void check_trace(const RaceResult& race, ObjSense sense) {
     }
     CHECK(race.trace.front().time_s >= 0.0);
     CHECK(race.trace.back().time_s <= race.run_time_s);
-    CHECK(race.trace.back().objective == race.objective);
+    // The reported objective, up to the margin (every worker's solution here
+    // passes the race's check): within it, the reported solution can be the
+    // last entry's found again by another worker, an ulp better in its
+    // arithmetic, and the win stays with the entry's finder.
+    CHECK(std::abs(race.trace.back().objective - race.objective) <=
+          mip_concurrent::kImportMargin * std::max(1.0, std::abs(race.objective)));
+    CHECK(race.winner == race.trace.back().worker);
     for (const mip_concurrent::Incumbent& entry : race.trace) {
         CHECK(entry.worker < race.workers.size());
     }

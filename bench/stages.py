@@ -132,7 +132,7 @@ BOUNDS_RE = re.compile(
 BOUNDPOOL_RE = re.compile(
     r"^boundpool\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\S+)$", re.MULTILINE
 )
-# The worker of an incumbent line: the publisher that lowered the race's best.
+# The worker of an incumbent line: the publisher that improved the race's best.
 INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
 # status rules (time limit, optimal) read a race as they read HiGHS.

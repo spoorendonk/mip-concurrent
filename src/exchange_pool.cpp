@@ -83,11 +83,12 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     // Lower the fast lane to `k` unless someone got it lower first: exactly,
     // since it must equal the pool's best entry.  A new best is one the pool
     // itself counts as one, by more than its 1e-9 relative margin over the
-    // lowest it has seen (`improved_best`, decided under its lock): an
+    // last best it counted (`improved_best`, decided under its lock): an
     // objective an ulp below the best is the best found again in another
     // worker's arithmetic, and must not credit a publisher, enter the trace
-    // or wake the race's gap check.  Against the lowest seen, a run of ulp
-    // steps cannot add up unreported.  Not gated on lowering the fast lane: a
+    // or wake the race's gap check.  Against the last counted, not the
+    // lowest admitted, a run of ulp steps adds up until one is reported.
+    // Not gated on lowering the fast lane: a
     // publish ulps below this one that took the lock after it but lowered the
     // lane first is no new best, so this one is.
     lower_to(best_key_, k);

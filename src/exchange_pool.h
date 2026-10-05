@@ -2,7 +2,9 @@
 
 #include "original_model.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,12 +20,34 @@ namespace mip_concurrent {
 
 class IncumbentTrace;
 
+// How much an objective must beat another by, relative to max(1, |other|),
+// to count as better rather than the same solution's objective computed in
+// another arithmetic.  A worker recomputes a solution's objective in its own
+// arithmetic (HiGHS in its presolved space, a heuristic incrementally), so
+// the same solution comes back an ulp or so off.  Every comparison of a new
+// objective with a shared one takes it: a worker importing a pooled
+// solution, a heuristic or LNS worker publishing, the pool counting a new
+// best and the incumbent trace.  1e-9 is the margin
+// mip-heuristics' `SolutionPool` itself counts an improvement by
+// (`kImprovementObjMargin`), far below any gap tolerance.  Relative, so it
+// hides an improvement smaller than 1e-9 of the objective, offset included:
+// at an objective of 1e10, one of 10.
+inline constexpr double kImportMargin = 1e-9;
+
+// `key`, an objective in minimisation form, less the margin: what another
+// objective must lie below to beat `key` rather than be `key` found again.
+// +inf stays +inf, which any finite objective beats; the margin would make
+// it inf - inf, a NaN no objective compares below.
+inline double tightened(double key) {
+    return std::isfinite(key) ? key - (kImportMargin * std::max(1.0, std::abs(key))) : key;
+}
+
 // What one publish did.
 enum class PublishResult {
     kInvalid,      // failed the publisher-side check; the pool is untouched
     kNotAdmitted,  // feasible, but the pool's admission policy refused it
     kAccepted,     // admitted, without improving the best objective
-    kNewBest,      // admitted, and lowered the fast lane by more than 1e-9 relative
+    kNewBest,      // admitted, and improved the best by more than `kImportMargin`
 };
 
 // Lowers `target` to `value` unless it already holds a value at most as
@@ -75,9 +99,10 @@ inline bool lower_to(std::atomic<double>& target, double value) {
 // Both atomics are lock-free (asserted below), so the fast lane and the
 // version check never block on a publisher holding the pool lock.
 //
-// With a trace, the publisher whose publish lowered the fast lane records it
-// there (see `IncumbentTrace` for its synchronisation), so the trace holds
-// every improvement of the pool's best, each a checked solution.
+// With a trace, the publisher whose publish the pool counts a new best
+// records it there (see `IncumbentTrace` for its synchronisation), so the
+// trace holds every improvement of the pool's best by more than
+// `kImportMargin`, each a checked solution.
 class ExchangePool {
 public:
     // `model` must outlive the pool; it is read concurrently by every

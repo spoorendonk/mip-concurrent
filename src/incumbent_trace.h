@@ -34,9 +34,9 @@ struct Incumbent {
 // `mutex_` guards `entries_`.  It is taken only on an improvement, which is
 // rare next to anything else a worker does, and held for one comparison, one
 // clock read and one push_back into reserved storage; no I/O.  Comparing and
-// reading the clock under the lock makes the trace strictly improving in
-// objective and non-decreasing in time whatever order concurrent
-// improvements arrive in: one that arrives after a better one is dropped.
+// reading the clock under the lock makes the trace improving in objective
+// and non-decreasing in time whatever order concurrent improvements arrive
+// in: one that arrives after a better one is dropped.
 class IncumbentTrace {
 public:
     using Clock = std::chrono::steady_clock;
@@ -47,17 +47,19 @@ public:
     IncumbentTrace(const IncumbentTrace&) = delete;
     IncumbentTrace& operator=(const IncumbentTrace&) = delete;
 
-    // Records `objective`, found by `worker`, if it strictly beats the last
-    // entry in the model's sense.  Thread-safe.
+    // Records `objective`, found by `worker`, if it beats the last entry in
+    // the model's sense by more than `kImportMargin`: one within it is the
+    // last entry found again, whose time and finder the trace keeps.
+    // Thread-safe.
     void record(std::size_t worker, double objective);
 
     // The trace, once no thread records any more.  `objective` and `winner`
     // are the race's reported result.  When the reported objective beats the
-    // last entry, it is appended at the current time: the race may report a
-    // worker's own final solution that no publish ranked, a pool refusal or a
-    // solution HiGHS never passed through its callback, and the trace's last
-    // entry is the reported objective in every other case.  Without a winner
-    // nothing is appended.
+    // last entry, by the margin `record` takes, it is appended at the current
+    // time: the race may report a worker's own final solution that no publish
+    // ranked, a pool refusal or a solution HiGHS never passed through its
+    // callback, and the trace's last entry is the reported objective, up to
+    // the margin, in every other case.  Without a winner nothing is appended.
     [[nodiscard]] std::vector<Incumbent> finish(double objective,
                                                 std::optional<std::size_t> winner);
 

@@ -1,5 +1,6 @@
 #include "incumbent_trace.h"
 
+#include "exchange_pool.h"
 #include "original_model.h"
 
 #include <chrono>
@@ -26,7 +27,7 @@ IncumbentTrace::IncumbentTrace(OriginalModel::Sense sense, Clock::time_point sta
 }
 
 void IncumbentTrace::append_locked(std::size_t worker, double objective) {
-    if (!entries_.empty() && !(key(objective) < key(entries_.back().objective))) {
+    if (!entries_.empty() && !(key(objective) < tightened(key(entries_.back().objective)))) {
         return;
     }
     const double time_s = std::chrono::duration<double>(Clock::now() - start_).count();

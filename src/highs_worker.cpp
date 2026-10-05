@@ -396,6 +396,22 @@ double loosest_of(std::span<const double> tolerances) {
                               : std::ranges::max(tolerances);
 }
 
+// Closes the race's trace on its reported result.  When the trace's last
+// entry is the reported objective up to the margin, the reported solution can
+// be that entry's found again, an ulp better in another worker's arithmetic
+// (a HiGHS worker reporting back the solution it imported), so the win goes
+// to the entry's finder.  The last entry can also be better than the
+// reported objective by more: without exchange, a worker's incumbent is
+// traced before the race checks it, and the check may refuse it.
+void close_trace(RaceResult& result, IncumbentTrace& trace) {
+    result.trace = trace.finish(result.objective, result.winner);
+    if (result.winner && !result.trace.empty() &&
+        std::abs(result.trace.back().objective - result.objective) <=
+            kImportMargin * std::max(1.0, std::abs(result.objective))) {
+        result.winner = result.trace.back().worker;
+    }
+}
+
 }  // namespace
 
 double exchange_tolerance(std::span<const WorkerConfig> configs) {
@@ -520,7 +536,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         });
     const bool time_limit_reached = limited && Clock::now() >= deadline;
     RaceResult result = summarize(std::move(workers), shared, original, board, time_limit_reached);
-    result.trace = trace.finish(result.objective, result.winner);
+    close_trace(result, trace);
     if (bound_pool) {
         result.bound_pool = bound_pool->stats();
     }

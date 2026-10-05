@@ -63,14 +63,15 @@ struct SubSolveResult {
 // own.
 //
 // The outcome: `kStopped` when `stop` or `deadline` ended the run, whatever it
-// found; otherwise `kImproved` when one of its publishes lowered the pool's
-// best (as SCIP counts a neighbourhood's new incumbents; one that only beat a
-// cutoff another worker has since beaten is no improvement); otherwise
-// `kNoBetter` when HiGHS finished (optimal, or infeasible under the cutoff) or
-// stopped at the solution limit, `kLimit` at the node or the neighbourhood's
-// own time limit, and `kError` for anything else.  The terminator does not
-// reach HiGHS's presolve, so a stop requested during it takes effect once
-// presolve returns, within the neighbourhood's time limit at most.
+// found; otherwise `kImproved` when the pool admitted one of its publishes,
+// each of which beat the pool's best by `kImportMargin` (as SCIP counts a
+// neighbourhood's new incumbents; one that only beat a cutoff another worker
+// has since beaten is no improvement); otherwise `kNoBetter` when HiGHS
+// finished (optimal, or infeasible under the cutoff) or stopped at the
+// solution limit, `kLimit` at the node or the neighbourhood's own time limit,
+// and `kError` for anything else.  The terminator does not reach HiGHS's
+// presolve, so a stop requested during it takes effect once presolve returns,
+// within the neighbourhood's time limit at most.
 SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing> fixings,
                                    double cutoff, const SubSolveLimits& limits, int seed,
                                    ExchangePool& pool, int worker, const std::stop_token& stop,

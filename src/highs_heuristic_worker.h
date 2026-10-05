@@ -72,7 +72,7 @@ RestartSource pool_restart_source(ExchangePool& pool);
 //
 // Every solution the heuristic's own pool accepts that beats `pool`'s best
 // is published to it as worker `worker`, which checks it against the
-// original model; a publish that lowers the pool's best calls
+// original model; a publish the pool counts a new best calls
 // `on_new_best`, on this thread.  A
 // stalled search restarts from `pool.get_restart`: the pool's best or a
 // crossover of pooled solutions, falling back to the heuristic's own pool

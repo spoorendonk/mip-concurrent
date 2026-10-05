@@ -18,6 +18,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -233,10 +234,11 @@ TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense"
     const WorkerResult alone = run_on_pool(model, pool, 0, WorkerConfig{});
     INFO(alone.detail);
     REQUIRE(alone.status == WorkerStatus::kOptimal);
-    // Several incumbents, so several of its own cutoffs polled.  Published,
-    // not new bests: at egout's offset the pool's 1e-9 relative margin is
-    // about 3e3, more than any of egout's improvements.
-    REQUIRE(alone.exchange.published >= 2);
+    // Several incumbents, each lowering the pool's best: a lone worker's
+    // incumbents only improve, so every admitted publish counts.  Not new
+    // bests: at egout's offset the pool's 1e-9 relative margin is about 3e3,
+    // more than any of egout's improvements.
+    REQUIRE(pool.version() >= 2);
     REQUIRE(alone.exchange.polls > 0);
     REQUIRE(alone.exchange.cutoffs == 0);
     REQUIRE(alone.exchange.imported == 0);

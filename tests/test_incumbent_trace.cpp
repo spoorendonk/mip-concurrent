@@ -8,6 +8,8 @@
 #include "original_model.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
 #include <cstddef>
 #include <latch>
 #include <limits>
@@ -100,6 +102,22 @@ TEST_CASE("finish closes the trace with a better reported objective", "[trace]")
     CHECK(entries.back().objective == 2.0);
     CHECK(entries.back().worker == 5);
     check_ordered(entries, OriginalModel::Sense::kMinimize);
+}
+
+TEST_CASE("a re-find within the margin keeps the finder and its time", "[trace]") {
+    const OriginalModel::Sense sense =
+        GENERATE(OriginalModel::Sense::kMinimize, OriginalModel::Sense::kMaximize);
+    const double better = sense == OriginalModel::Sense::kMinimize ? -kInf : kInf;
+    IncumbentTrace trace(sense, IncumbentTrace::Clock::now());
+    trace.record(0, 1e5);
+    // Another worker's copy, an ulp better in its arithmetic, and the race
+    // reporting that copy at the end: neither is an improvement.
+    const double copy = std::nextafter(1e5, better);
+    trace.record(1, copy);
+    const std::vector<Incumbent> entries = trace.finish(copy, 1);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].objective == 1e5);
+    CHECK(entries[0].worker == 0);
 }
 
 TEST_CASE("finish appends nothing without a winner", "[trace]") {

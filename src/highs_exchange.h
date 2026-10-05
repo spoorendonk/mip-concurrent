@@ -9,30 +9,10 @@
 #include "lp_data/HighsCallback.h"
 #include "race.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <vector>
 
 namespace mip_concurrent {
-
-// How much a pooled solution must beat a worker's primal bound by, relative
-// to max(1, |bound|), before the worker imports it.  HiGHS recomputes an
-// imported solution's objective in its own arithmetic, so the bound it then
-// reports can sit an ulp or so above the pooled objective; a strict
-// comparison would offer the same solution again at every later version
-// change, and HiGHS would map and refuse it every time.  1e-9 is the margin
-// mip-heuristics' `SolutionPool` itself counts an improvement by
-// (`kImprovementObjMargin`), far below any gap tolerance.
-inline constexpr double kImportMargin = 1e-9;
-
-// `key`, an objective in minimisation form, less the margin: what another
-// objective must lie below to beat `key` rather than be `key` found again in
-// HiGHS's arithmetic.  +inf stays +inf, which any finite objective beats; the
-// margin would make it inf - inf, a NaN no objective compares below.
-inline double tightened(double key) {
-    return std::isfinite(key) ? key - (kImportMargin * std::max(1.0, std::abs(key))) : key;
-}
 
 // One worker's side of the solution exchange.
 //
