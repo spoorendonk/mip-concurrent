@@ -117,18 +117,6 @@ std::expected<void, std::string> configure_sub_solve(Highs& highs, double object
             [&] { return set_option(highs, "mip_feasibility_tolerance", feasibility_tolerance); });
 }
 
-// Whether `objective` beats `cutoff` in minimisation form `sense * value`, by
-// the margin a pooled solution must beat a worker's bound by before it is
-// imported (`kImportMargin`): an objective that equals the cutoff up to
-// HiGHS's own arithmetic is the pool's best found again, not an improvement.
-bool beats(double sense, double objective, double cutoff) {
-    if (!std::isfinite(cutoff)) {
-        return std::isfinite(objective);
-    }
-    return (sense * objective) <
-           (sense * cutoff) - (kImportMargin * std::max(1.0, std::abs(cutoff)));
-}
-
 // How a finished sub-solve ended.  The race's stop comes first: a run it ended
 // says nothing the adaptation may read, an improvement included, and the loop
 // is ending anyway.  `deadline_limited` says that HiGHS's time limit was what
@@ -140,7 +128,7 @@ LnsOutcome classify(HighsModelStatus status, bool improved, bool deadline_limite
         // Only `solve_neighbourhood`'s own interrupt, after
         // `kImprovingSolutions` solutions beat the cutoff: SCIP's solution
         // limit, which lowers the fixing rate as a solved neighbourhood does.
-        // Without a new best, other workers beat those solutions meanwhile.
+        // Without a publish, other workers beat those solutions meanwhile.
         case HighsModelStatus::kInterrupt:
             return improved ? LnsOutcome::kImproved : LnsOutcome::kNoBetter;
         case HighsModelStatus::kTimeLimit:
@@ -243,14 +231,20 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
     // Each improving solution, published from inside the run: HiGHS hands it
     // over postsolved, in the original model's columns, with its objective in
     // the model's sense with the offset, as `ExchangeSide::publish` takes it.
-    // Those that beat the cutoff are counted, and once there are
-    // `kImprovingSolutions` the interrupt callback, at HiGHS's next limit
-    // check, ends the run as `kInterrupt` (the race's stop ends it as
-    // `kHighsInterrupt`).  The callback runs on this thread (threads=1) and
+    // Those that beat the cutoff by the import margin are counted, and once
+    // there are `kImprovingSolutions` the interrupt callback, at HiGHS's next
+    // limit check, ends the run as `kInterrupt` (the race's stop ends it as
+    // `kHighsInterrupt`).  Only those that also beat the pool's best *now*,
+    // which other workers may have lowered below the cutoff, are published:
+    // the reference, found again at the cutoff (see above), would otherwise
+    // be pooled again at every neighbourhood, crowding out the entries
+    // crossover draws from.  The callback runs on this thread (threads=1) and
     // holds `result`, `pool`, `on_new_best` and `strict` by reference, all of
     // which outlive the run.
     int strict = 0;
-    highs.setCallback([&result, &pool, worker, &on_new_best, &strict, sense, cutoff](
+    // An infinite cutoff, of either sign, is none: every solution beats it.
+    const double cutoff_key = std::isfinite(cutoff) ? tightened(sense * cutoff) : kInf;
+    highs.setCallback([&result, &pool, worker, &on_new_best, &strict, sense, cutoff_key](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
@@ -261,7 +255,11 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
         if (callback_type != kCallbackMipImprovingSolution) {
             return;
         }
-        strict += static_cast<int>(beats(sense, data_out->objective_function_value, cutoff));
+        const double key = sense * data_out->objective_function_value;
+        strict += static_cast<int>(key < cutoff_key);
+        if (key >= tightened(sense * pool.best_objective())) {
+            return;
+        }
         const PublishResult published =
             pool.publish(worker, data_out->mip_solution, data_out->objective_function_value);
         result.published += static_cast<std::size_t>(published == PublishResult::kAccepted ||
@@ -289,7 +287,7 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
     result.nodes = info.mip_node_count;
     result.outcome = run_status == HighsStatus::kError
                          ? LnsOutcome::kError
-                         : classify(model_status, result.new_best > 0, deadline_limited);
+                         : classify(model_status, result.published > 0, deadline_limited);
     result.detail = highs.modelStatusToString(model_status);
     return result;
 }

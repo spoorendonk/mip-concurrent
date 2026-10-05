@@ -26,7 +26,7 @@ struct Incumbent {
 
 // Shared state.  Owned by the race driver, which outlives every worker
 // thread.  Written by whichever thread improves the race's best objective:
-// with exchange, the publisher whose publish lowered the pool's best
+// with exchange, the publisher whose publish the pool counted a new best
 // (`ExchangePool`), so every entry is a solution the pool checked; without
 // it, each HiGHS worker on a new incumbent of its own.  Read by the driver
 // once every worker has joined (`finish`).

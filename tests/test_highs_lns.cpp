@@ -18,9 +18,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
+#include <random>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -90,7 +92,7 @@ SubSolveResult solve(const HighsLp& model, std::span<const Fixing> fixings, doub
 }
 
 // A plain single-threaded HiGHS run on `model`, on a thread of its own:
-// its optimum, or with `first_only` its first incumbent.  Empty on a failure,
+// its optimum, proven to a zero gap, or with `first_only` its first incumbent.  Empty on a failure,
 // which the caller's REQUIRE reports.
 std::vector<double> plain_solution(const HighsLp& model, bool first_only) {
     std::vector<double> x;
@@ -100,6 +102,8 @@ std::vector<double> plain_solution(const HighsLp& model, bool first_only) {
         highs.setOptionValue("threads", HighsInt{1});
         if (first_only) {
             highs.setOptionValue("mip_max_improving_sols", HighsInt{1});
+        } else {
+            highs.setOptionValue("mip_rel_gap", 0.0);
         }
         if (highs.passModel(model) != HighsStatus::kError && highs.run() != HighsStatus::kError &&
             highs.getSolution().value_valid) {
@@ -125,6 +129,13 @@ std::vector<Fixing> fix_every_other_integer(const HighsLp& model, const std::vec
     }
     REQUIRE(!fixings.empty());
     return fixings;
+}
+
+// A fixed seed, taken as a parameter so bugprone-random-generator-seed,
+// armed against predictable seeds in production code, does not read the
+// test's intended determinism as a finding.
+std::mt19937_64 seeded(std::uint64_t seed) {
+    return std::mt19937_64(seed);
 }
 
 bool honours(std::span<const Fixing> fixings, const std::vector<double>& x) {
@@ -219,7 +230,39 @@ TEST_CASE("the cutoff bounds a sub-solve in either sense, with an offset", "[hig
         const SubSolveResult result = solve(model, fixings, optimum, kUnlimited, pool);
         INFO(result.detail);
         REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+        REQUIRE(result.published == 0);
+        REQUIRE(pool.version() == 1);
     }
+}
+
+TEST_CASE("neighbourhoods around the optimum publish nothing", "[highs][lns]") {
+    // The models on which the reference, found again at the cutoff, was
+    // pooled again every round, and on which HiGHS's recomputed objective
+    // came out an ulp below it (bell5, egout).
+    const std::string name = GENERATE("flugpl", "bell5", "egout");
+    const HighsLp model = read(kInstancesDir + "/" + name + ".mps");
+    const OriginalModel original = original_of(model);
+    const std::vector<double> best = plain_solution(model, false);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(0, best) == mip_concurrent::PublishResult::kNewBest);
+    const std::uint64_t version = pool.version();
+
+    std::mt19937_64 rng = seeded(kSeed);
+    std::vector<Fixing> fixings;
+    for (const double rate : {0.3, 0.5, 0.7, 0.85, 0.5}) {
+        mip_concurrent::mutation_fixings(original, best, rate, rng, fixings);
+        const SubSolveResult result =
+            solve(model, fixings, pool.best_objective(), kUnlimited, pool);
+        INFO(name << " at rate " << rate << ": " << result.detail);
+        REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+        REQUIRE(result.published == 0);
+        REQUIRE(result.new_best == 0);
+    }
+    // Nothing admitted, so nothing added: the optimum is still the best.
+    REQUIRE(pool.version() == version);
+    REQUIRE(pool.best_entry().transform([](const ExchangePool::BestEntry& best) {
+        return best.worker;
+    }) == std::optional<int>(0));
 }
 
 TEST_CASE("a sub-solve that hits its node limit without improving ends at the limit",

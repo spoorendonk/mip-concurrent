@@ -92,13 +92,8 @@ void ExchangeSide::pull_bounds(std::vector<HighsInt>& cols, std::vector<double>&
 }
 
 bool ExchangeSide::pull(double primal_key, std::vector<double>& x, double& objective) {
-    // Without an incumbent the key is +inf and stays so: the margin would
-    // make it inf - inf, a NaN no objective compares below.
-    const double tightened =
-        std::isfinite(primal_key)
-            ? primal_key - (kImportMargin * std::max(1.0, std::abs(primal_key)))
-            : primal_key;
-    const std::optional<double> pulled = pool_.pull(worker_, seen_, sense_ * tightened, x);
+    const std::optional<double> pulled =
+        pool_.pull(worker_, seen_, sense_ * tightened(primal_key), x);
     if (!pulled) {
         return false;
     }

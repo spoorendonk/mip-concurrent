@@ -40,7 +40,8 @@ struct SubSolveResult {
     std::vector<double> solution;
     double run_time_s = 0.0;
     std::int64_t nodes = 0;
-    // Publishes the pool admitted, and of those the ones that lowered its best.
+    // Publishes the pool admitted, and of those the ones it reported as a new
+    // best.  `published` is nonzero exactly when the outcome may be kImproved.
     std::size_t published = 0;
     std::size_t new_best = 0;
     // The engine's status text, or what went wrong.
@@ -51,9 +52,10 @@ struct SubSolveResult {
 // the calling thread, until it finishes, hits `limits`, `stop` is requested or
 // `deadline` passes.  `cutoff` is the pool's best objective (model sense,
 // offset included), given to HiGHS as its objective bound; infinite for none.
-// Every improving solution HiGHS reports is published to `pool` as `worker`
-// from inside the run, not when it returns; a publish that lowers the pool's
-// best calls `on_new_best`, on this thread.  A fixing must name a column of
+// Each improving solution HiGHS reports that beats the pool's best by
+// `kImportMargin` is published to `pool` as `worker` from inside the run, not
+// when it returns; a publish the pool reports as a new best calls
+// `on_new_best`, on this thread.  A fixing must name a column of
 // `model` and lie within its bounds, up to the pool's feasibility tolerance;
 // one that does not ends the call as `kError` without a run.  The run stops
 // after three solutions that beat `cutoff`, as SCIP's ALNS sub-solve does.  `limits.nodes` is

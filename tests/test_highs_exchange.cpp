@@ -187,12 +187,14 @@ TEST_CASE("a published solution becomes another worker's primal bound by import"
     REQUIRE(importer.exchange.import_rejected == 0);
     REQUIRE(importer.primal_bound == Catch::Approx(pool.best_objective()));
     REQUIRE(is_feasible(model, importer.solution));
-    // Pins the import to that first query: from then on HiGHS reports only
-    // incumbents strictly below the imported optimum (at most rounding
-    // below it), each of which lowers the pool's best.  Had the worker
-    // started without it, its own first, worse incumbents would have been
-    // admitted without being the best.
-    REQUIRE(importer.exchange.published == importer.exchange.new_best);
+    // Pins the import to that first query: from then on HiGHS reports at
+    // most the imported optimum found again, rounding below it, which the
+    // pool admits without counting it a new best.  Had the worker started
+    // without it, it would have published its own worse incumbents first,
+    // as the finder did.
+    REQUIRE(finder.exchange.published >= 2);
+    REQUIRE(importer.exchange.published <= 1);
+    REQUIRE(importer.exchange.new_best == 0);
 }
 
 TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense",
@@ -231,7 +233,10 @@ TEST_CASE("a worker's own publishes are no external cutoff, by offset and sense"
     const WorkerResult alone = run_on_pool(model, pool, 0, WorkerConfig{});
     INFO(alone.detail);
     REQUIRE(alone.status == WorkerStatus::kOptimal);
-    REQUIRE(alone.exchange.new_best >= 2);
+    // Several incumbents, so several of its own cutoffs polled.  Published,
+    // not new bests: at egout's offset the pool's 1e-9 relative margin is
+    // about 3e3, more than any of egout's improvements.
+    REQUIRE(alone.exchange.published >= 2);
     REQUIRE(alone.exchange.polls > 0);
     REQUIRE(alone.exchange.cutoffs == 0);
     REQUIRE(alone.exchange.imported == 0);

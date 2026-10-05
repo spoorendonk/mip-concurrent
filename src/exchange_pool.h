@@ -23,7 +23,7 @@ enum class PublishResult {
     kInvalid,      // failed the publisher-side check; the pool is untouched
     kNotAdmitted,  // feasible, but the pool's admission policy refused it
     kAccepted,     // admitted, without improving the best objective
-    kNewBest,      // admitted, and lowered the fast lane
+    kNewBest,      // admitted, and lowered the fast lane by more than 1e-9 relative
 };
 
 // Lowers `target` to `value` unless it already holds a value at most as

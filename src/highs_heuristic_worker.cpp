@@ -117,14 +117,10 @@ bool improves_on_pool(const ExchangePool& pool, double sense, double view_object
     // empty, in either sense.  A stale read, from another worker publishing
     // meanwhile, at worst publishes one solution the pool then ranks below
     // its best.
-    const double best = sense * pool.best_objective();
-    if (std::isinf(best)) {
-        return view_objective < best;
-    }
     // By more than rounding: the heuristic's objective is updated
     // incrementally, so the pool's own best, found again, can come back an
     // ulp or so lower.  The margin is the one imports use.
-    return view_objective < best - (kImportMargin * std::max(1.0, std::abs(best)));
+    return view_objective < tightened(sense * pool.best_objective());
 }
 
 HeuristicModel::HeuristicModel(const HighsLp& model, double feastol, double epsilon)

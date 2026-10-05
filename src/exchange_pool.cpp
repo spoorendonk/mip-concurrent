@@ -76,20 +76,29 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     // `try_add` holds the pool lock for the insertion alone, which copies `x`
     // into the new entry (a move overload is requested in mip-heuristics
     // #177); `x` was built and checked before, unlocked.
-    if (!pool_->try_add(k, x, worker).accepted) {
+    const SolutionPool::AddResult added = pool_->try_add(k, x, worker);
+    if (!added.accepted) {
         return PublishResult::kNotAdmitted;
     }
-    // Lower the fast lane to `k` unless someone got it lower first.  The
-    // pool's own `improved_best` is not used: it applies a 1e-9 margin, and
-    // the fast lane must equal the pool's best entry exactly.
-    const bool lowered = lower_to(best_key_, k);
-    if (lowered && trace_ != nullptr) {
+    // Lower the fast lane to `k` unless someone got it lower first: exactly,
+    // since it must equal the pool's best entry.  A new best is one the pool
+    // itself counts as one, by more than its 1e-9 relative margin over the
+    // lowest it has seen (`improved_best`, decided under its lock): an
+    // objective an ulp below the best is the best found again in another
+    // worker's arithmetic, and must not credit a publisher, enter the trace
+    // or wake the race's gap check.  Against the lowest seen, a run of ulp
+    // steps cannot add up unreported.  Not gated on lowering the fast lane: a
+    // publish ulps below this one that took the lock after it but lowered the
+    // lane first is no new best, so this one is.
+    lower_to(best_key_, k);
+    const bool new_best = added.improved_best;
+    if (new_best && trace_ != nullptr) {
         trace_->record(static_cast<std::size_t>(worker), objective);
     }
     // After the insertion and the fast lane, so a consumer that sees this
     // version sees both.
     version_.fetch_add(1, std::memory_order_release);
-    return lowered ? PublishResult::kNewBest : PublishResult::kAccepted;
+    return new_best ? PublishResult::kNewBest : PublishResult::kAccepted;
 }
 
 std::optional<double> ExchangePool::pull(int worker, std::uint64_t& seen, double primal_bound,

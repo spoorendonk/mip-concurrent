@@ -5,12 +5,15 @@
 // only record and the main thread asserts after joining.
 
 #include "exchange_pool.h"
+#include "incumbent_trace.h"
 #include "original_model.h"
 #include "rng.h"
 
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <latch>
@@ -24,6 +27,7 @@
 namespace {
 
 using mip_concurrent::ExchangePool;
+using mip_concurrent::IncumbentTrace;
 using mip_concurrent::OriginalModel;
 using mip_concurrent::PublishResult;
 
@@ -125,6 +129,26 @@ TEST_CASE("a publish that is admitted but not best leaves the fast lane", "[pool
     REQUIRE(pool.publish(0, at(2.0)) == PublishResult::kAccepted);  // a tie is not new
     REQUIRE(pool.version() == 3);
     REQUIRE(pool.best_objective() == 2.0);
+}
+
+TEST_CASE("a publish an ulp below the best is no new best", "[pool]") {
+    const OriginalModel::Sense sense =
+        GENERATE(OriginalModel::Sense::kMinimize, OriginalModel::Sense::kMaximize);
+    const bool minimise = sense == OriginalModel::Sense::kMinimize;
+    const OriginalModel model = line_model(sense);
+    IncumbentTrace trace(sense, IncumbentTrace::Clock::now());
+    ExchangePool pool(model, 4, &trace);
+    REQUIRE(pool.publish(0, at(1e5)) == PublishResult::kNewBest);
+    // The same vector, its objective an ulp better in another arithmetic.
+    const double ulp_better = std::nextafter(1e5, minimise ? 0.0 : kInf);
+    REQUIRE(pool.publish(1, at(1e5), ulp_better) == PublishResult::kAccepted);
+    // Admitted and in the fast lane, exactly, but not credited.
+    REQUIRE(pool.version() == 2);
+    REQUIRE(pool.best_objective() == ulp_better);
+    REQUIRE(trace.finish(pool.best_objective(), std::nullopt).size() == 1);
+    // A real gain past the ulp step is one, against the first best.
+    const double better = minimise ? 1e5 - 1 : 1e5 + 1;
+    REQUIRE(pool.publish(1, at(better)) == PublishResult::kNewBest);
 }
 
 TEST_CASE("objectives stay in the model's sense when maximising", "[pool]") {

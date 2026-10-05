@@ -41,7 +41,7 @@ enum class LnsOperator {
 
 // How one sub-solve ended, as the adaptation reads it.
 enum class LnsOutcome {
-    // It found a solution better than the cutoff, and published it.
+    // It found a solution better than the pool's best, and published it.
     kImproved,
     // It proved the neighbourhood holds nothing better than the cutoff.
     kNoBetter,
