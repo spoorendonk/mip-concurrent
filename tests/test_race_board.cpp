@@ -1,7 +1,7 @@
 // When the race stops and what it reports, without an engine: the gap in
 // both senses, which dual bounds count, which worker outcomes are proofs,
 // the first stop reason winning, a race of fake workers in which one never
-// returns on its own, a worker's exception kept from the race, and
+// returns on its own, many MIP workers ending at once, a worker's exception kept from the race, and
 // `summarize`'s status rule, solution and bounds.
 
 #include "exchange_pool.h"
@@ -9,12 +9,17 @@
 #include "race.h"
 #include "race_board.h"
 
+#include <algorithm>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <latch>
 #include <limits>
 #include <new>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
@@ -319,6 +324,99 @@ TEST_CASE("a worker that throws leaves the pool's best and the race's result", "
     CHECK(result.objective == 4.0);
     CHECK(result.solution == at(4.0));
     CHECK(result.winner == std::optional<std::size_t>(0));
+}
+
+TEST_CASE("workers ending at once give one workers-done, keep a proof and raise the dual",
+          "[board][race]") {
+    // kWorkers MIP workers end at once, each first reporting seeded dual
+    // bounds and checking the gap, while an observer watches the best dual.
+    // Three properties of the board's atomics, whatever the interleaving:
+    // - Without a proof, the count of running workers crosses zero exactly
+    //   once, at the last: a board counting one more worker than end at once
+    //   is not stopped, and the held-back worker's end stops it with
+    //   kWorkersDone.  A lost decrement leaves it running; a doubled one
+    //   stops it early.  A load-then-store decrement in place of the
+    //   `fetch_sub` failed this test in 3 of 5 runs on a 12-thread machine.
+    // - With one worker's proof among them, the reason is that proof: the
+    //   prover records it before its own decrement, so the last decrement,
+    //   which records kWorkersDone only when no reason is, comes after it.
+    // - The best dual never falls and ends at the highest bound reported.
+    // The pool's best, 1000, is far above every bound (at most 500), so no
+    // gap check stops the race.
+    constexpr int kWorkers = 8;
+    constexpr int kReportsEach = 2000;
+    constexpr int kRounds = 50;
+    constexpr double kPrimal = 1000.0;
+    constexpr double kDualMax = 500.0;
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(0, at(kPrimal)) == PublishResult::kNewBest);
+    std::mt19937 seeds(38);
+
+    for (int round = 0; round < kRounds; ++round) {
+        // Even rounds: no proof, one worker held back.  Odd rounds: every
+        // worker ends at once, one of them with a proof of optimality.
+        const bool with_proof = round % 2 == 1;
+        const auto prover = static_cast<int>(seeds() % kWorkers);
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{},
+                        with_proof ? kWorkers : kWorkers + 1);
+
+        std::vector<double> highest(kWorkers, -kInf);
+        std::vector<std::uint32_t> worker_seeds(kWorkers);
+        for (std::uint32_t& seed : worker_seeds) {
+            seed = seeds();
+        }
+        int falls = 0;
+        std::atomic<int> running{kWorkers};
+        std::latch start(kWorkers + 1);
+        {
+            std::vector<std::jthread> threads;
+            threads.reserve(kWorkers + 1);
+            for (int w = 0; w < kWorkers; ++w) {
+                threads.emplace_back([&, w] {
+                    std::mt19937 random(worker_seeds[w]);
+                    std::uniform_real_distribution<double> dual(0.0, kDualMax);
+                    start.arrive_and_wait();
+                    for (int n = 0; n < kReportsEach; ++n) {
+                        const double bound = dual(random);
+                        highest[w] = std::max(highest[w], bound);
+                        board.report_dual(bound);
+                        board.check_gap();
+                    }
+                    const bool proves = with_proof && w == prover;
+                    board.worker_done(proves ? WorkerStatus::kOptimal : WorkerStatus::kStopped,
+                                      /*imported=*/proves);
+                    running.fetch_sub(1, std::memory_order_release);
+                });
+            }
+            // A do-while, so the observer looks at least once however the
+            // threads are scheduled.
+            threads.emplace_back([&] {
+                double last = -kInf;
+                start.arrive_and_wait();
+                do {
+                    const double now = board.best_dual();
+                    falls += static_cast<int>(now < last);
+                    last = now;
+                } while (running.load(std::memory_order_acquire) > 0);
+            });
+        }  // join
+
+        INFO("round " << round);
+        REQUIRE(falls == 0);
+        REQUIRE(board.best_dual() == *std::ranges::max_element(highest));
+        if (with_proof) {
+            REQUIRE(stop.stop_requested());
+            REQUIRE(board.reason() == StopReason::kOptimal);
+        } else {
+            REQUIRE_FALSE(stop.stop_requested());
+            REQUIRE(board.reason() == StopReason::kNone);
+            board.worker_done(WorkerStatus::kStopped, false);
+            REQUIRE(stop.stop_requested());
+            REQUIRE(board.reason() == StopReason::kWorkersDone);
+        }
+    }
 }
 
 TEST_CASE("an optimal proof under a refused incumbent does not end the race", "[board]") {
