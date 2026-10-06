@@ -266,22 +266,24 @@ class DryRun(StagesCase):
         # One solve at a time by default.
         self.assertTrue(any(ln.startswith("jobs   1 (") for ln in lines), lines)
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
+        # At seed 3 the arms' order is rotated by 3 places (seed mod arms);
+        # the A/A twin runs at seed 3 + 1000.
         expected = [
-            (name, arm_flags)
+            (name, seed, arm_flags)
             for name in ("flugpl", "egout")
-            for arm_flags in (
-                [],
-                ["--no-exchange", "--no-heuristics"],
-                ["--no-heuristics"],
-                [],
-                [],
-                [],
-                [],
-                ["--no-bound-sharing"],
+            for seed, arm_flags in (
+                ("3", []),  # stage2
+                ("3", []),  # stage3
+                ("3", []),  # stage4
+                ("1003", []),  # stage4-aa
+                ("3", ["--no-bound-sharing"]),
+                ("3", []),  # stage1
+                ("3", ["--no-exchange", "--no-heuristics"]),
+                ("3", ["--no-heuristics"]),
             )
         ]
         self.assertEqual(len(cmds), len(expected))
-        for cmd, (name, extra) in zip(cmds, expected):
+        for cmd, (name, seed, extra) in zip(cmds, expected):
             model = os.path.join(os.path.abspath(INSTANCES), f"{name}.mps")
             self.assertEqual(
                 cmd,
@@ -293,7 +295,7 @@ class DryRun(StagesCase):
                     "--workers",
                     "5",
                     "--seed",
-                    "3",
+                    seed,
                     *extra,
                 ],
             )
@@ -301,8 +303,9 @@ class DryRun(StagesCase):
 
     def test_runs_interleave_per_instance_and_seed(self) -> None:
         # Per instance, per seed, every arm in turn: the HiGHS arms' harness
-        # process, then each race arm, so drift falls on every arm alike.
-        # A run already in the tree is skipped without changing the order.
+        # process, then each race arm, so drift falls on every arm alike;
+        # the race arms' order rotates with the seed.  A run already in the
+        # tree is skipped without changing the order.
         out = os.path.join(self.dir, "out")
         done = os.path.join(out, "stage4-nobounds", "seed1")
         os.makedirs(done)
@@ -331,15 +334,21 @@ class DryRun(StagesCase):
                 ("flugpl", "0", "stage4"),
                 ("flugpl", "0", "stage4-nobounds"),
                 ("flugpl", "1", "highs"),
-                ("flugpl", "1", "stage4"),
+                ("flugpl", "1", "stage4"),  # stage4-nobounds seed 1 is done
                 ("egout", "0", "highs"),
                 ("egout", "0", "stage4"),
                 ("egout", "0", "stage4-nobounds"),
                 ("egout", "1", "highs"),
-                ("egout", "1", "stage4"),
                 ("egout", "1", "stage4-nobounds"),
+                ("egout", "1", "stage4"),
             ],
         )
+
+    def test_full_suite_leaves_out_the_aa_twin(self) -> None:
+        args = self.run_args("--dry-run", "--suite", "full")
+        proc = stages(*args[: args.index("--arms")], "--dry-run", "--suite", "full")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("arms   vanilla all stage4 stage4-nobounds", proc.stdout)
 
     def test_smoke_suite_runs_five_seeds(self) -> None:
         args = self.run_args("--dry-run")
@@ -452,6 +461,13 @@ class Resume(StagesCase):
     def test_refuses_another_time_limit(self) -> None:
         proc = self.stages_run("--wall-time-budget", "0", time_limit="9")
         self.assertFails(proc, "time_limit: tree has 5.0, this run has 9.0")
+
+    def test_missing_vanilla_binary_on_resume(self) -> None:
+        proc = self.stages_run(
+            "--wall-time-budget", "0", vanilla=os.path.join(self.dir, "none")
+        )
+        self.assertFails(proc, "no vanilla binary at")
+        self.assertNotIn("Traceback", proc.stderr)
 
     def test_refuses_another_vanilla_binary(self) -> None:
         other = fake_highs(os.path.join(self.dir, "other-highs"), on_solve="true")
@@ -1070,7 +1086,8 @@ class RaceScoring(unittest.TestCase):
 # Race logs over three seeds, each one incumbent at z* at time t: p = 2 on
 # [0, t), 0 after, so a run's primal integral is 2t / T.  `stage4-aa` repeats
 # `stage4` log for log (the A/A control); `stage3` is worse on every instance
-# and has only seeds 0 and 1, so stage4/stage3 pairs on those two.
+# and has only seeds 0 and 1, so stage4/stage3 pairs on those two and is
+# flagged for unequal seeds.
 PAIRED_TIMES = {
     # instance: stage4's t per seed 0, 1, 2; stage3's t factor
     "30n20b8": ((5, 10, 20), 2.0),
@@ -1079,6 +1096,7 @@ PAIRED_TIMES = {
     "p200x1188c": ((25, 5, 15), 1.2),
 }
 SHIFT = 0.001
+Z975 = statistics.NormalDist().inv_cdf(0.975)
 
 
 def log_ratio(a: list[float], b: list[float]) -> float:
@@ -1086,8 +1104,16 @@ def log_ratio(a: list[float], b: list[float]) -> float:
     return math.log(sgm(a, SHIFT) + SHIFT) - math.log(sgm(b, SHIFT) + SHIFT)
 
 
+def normal_interval(diffs: list[float]) -> tuple[float, float, float]:
+    """exp(mean), exp(mean -+ z se): the harness's paired ratio and interval."""
+    n = len(diffs)
+    mean = sum(diffs) / n
+    se = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (n - 1)) / math.sqrt(n)
+    return math.exp(mean), math.exp(mean - Z975 * se), math.exp(mean + Z975 * se)
+
+
 def paired_rows(stdout: str) -> dict[str, list[str]]:
-    """The paired table's cells after the pair, by pair."""
+    """The paired table's cells after the pair, by pair, in table order."""
     table = stdout.split("### Paired comparisons", 1)[1].split("###", 1)[0]
     return {
         m.group(1): m.group(2).split(" | ")
@@ -1103,17 +1129,19 @@ class PairedScoring(unittest.TestCase):
         self.tree = self.tmp.name
         self.pi: dict[str, dict[str, list[float]]] = {}
         for inst, (times, factor) in PAIRED_TIMES.items():
-            for arm, seeds in (
-                ("stage4", times),
-                ("stage4-aa", times),
-                ("stage3", [t * factor for t in times[:2]]),
-            ):
-                self.pi.setdefault(arm, {})[inst] = [2 * t / T for t in seeds]
-                for seed, t in enumerate(seeds):
-                    path = os.path.join(self.tree, arm, f"seed{seed}")
-                    os.makedirs(path, exist_ok=True)
-                    with open(os.path.join(path, f"{inst}.log"), "w") as f:
-                        f.write(race_log([(t, Z_STAR[inst])], "time limit", T))
+            self.write("stage4", inst, times)
+            self.write("stage4-aa", inst, times)
+            self.write("stage3", inst, [t * factor for t in times[:2]])
+
+    def write(self, arm: str, inst: str, times, log=race_log) -> None:
+        """One run per seed, its incumbent at z* at time t."""
+        self.pi.setdefault(arm, {})[inst] = [2 * t / T for t in times]
+        status = "Time limit reached" if log is highs_log else "time limit"
+        for seed, t in enumerate(times):
+            path = os.path.join(self.tree, arm, f"seed{seed}")
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(path, f"{inst}.log"), "w") as f:
+                f.write(log([(t, Z_STAR[inst])], status, T))
 
     def report(self, *extra: str) -> subprocess.CompletedProcess[str]:
         return stages(
@@ -1136,32 +1164,26 @@ class PairedScoring(unittest.TestCase):
         # The default pairs the tree has, in COMPARISONS order.
         self.assertEqual(list(rows), ["stage4/stage3", "stage4/stage4-aa (A/A)"])
 
-        # stage4 against stage3 on the two seeds both ran.
+        # stage4 against stage3 on the two seeds both ran: every log-ratio
+        # negative, the harness's normal interval below 1.
         diffs = [
             log_ratio(self.pi["stage4"][i][:2], self.pi["stage3"][i])
             for i in PAIRED_TIMES
         ]
-        n, seeds, ratio, ci, med, counts, verdict = rows["stage4/stage3"]
-        self.assertEqual((n, seeds), ("4", "2"))
-        # Printed to three decimals.
-        self.assertAlmostEqual(float(ratio), math.exp(sum(diffs) / 4), delta=6e-4)
-        self.assertAlmostEqual(
-            float(med), math.exp(statistics.median(diffs)), delta=6e-4
-        )
-        lo, hi = map(float, ci.strip("[]").split(", "))
-        # A bootstrap mean lies between the smallest and largest log-ratio,
-        # and every one is negative, so the interval excludes 1.
-        self.assertLessEqual(math.exp(min(diffs)) - 5e-4, lo)
-        self.assertLessEqual(lo, float(ratio))
-        self.assertLessEqual(float(ratio), hi)
-        self.assertLessEqual(hi, math.exp(max(diffs)) + 5e-4)
+        ratio, lo, hi = normal_interval(diffs)
         self.assertLess(hi, 1.0)
-        self.assertEqual((counts, verdict), ("4/0/0", "better"))
+        n, seeds, r, ci, _p, med, counts, _sign_p, verdict = rows["stage4/stage3"]
+        self.assertEqual((n, seeds, counts), ("4", "2", "4/0/0"))
+        self.assertEqual(r, f"{ratio:.3f}")
+        self.assertEqual(ci, f"[{lo:.3f}, {hi:.3f}]")
+        self.assertEqual(med, f"{math.exp(statistics.median(diffs)):.3f}")
+        # stage3 has no seed 2: decided, and flagged.
+        self.assertEqual(verdict, "better, unequal seeds")
 
         # The A/A control: identical runs, so no difference at all.
         self.assertEqual(
-            rows["stage4/stage4-aa (A/A)"],
-            ["4", "3", "1.000", "[1.000, 1.000]", "1.000", "0/4/0", "undecided"],
+            " | ".join(rows["stage4/stage4-aa (A/A)"]),
+            "4 | 3 | 1.000 | [1.000, 1.000] | 1.000 | 1.000 | 0/4/0 | 1.000 | undecided",
         )
 
         # Per instance, the log-ratio of each pair.
@@ -1169,15 +1191,56 @@ class PairedScoring(unittest.TestCase):
         for inst, d in zip(PAIRED_TIMES, diffs):
             self.assertRegex(table, rf"(?m)^\| {inst} \| {d:+.3f} \| \+0\.000 \|$")
 
-        # Deterministic: the bootstrap is seeded.
-        self.assertEqual(self.report().stdout, proc.stdout)
+    def test_mixed_signs_are_undecided(self) -> None:
+        # One seed each.  Integrals 2t / T with t (stage2, stage1) = (10, 5),
+        # (4, 8), (5, 10), (20, 10): log-ratios about +log 2, -log 2,
+        # -log 2, +log 2, mean 0.000925, sd 0.7946, se 0.3973, so
+        # exp(mean -+ 1.96 se) = [0.459, 2.182], p = 0.998; median ratio
+        # exp((-0.68696 + 0.68818) / 2) = 1.001; 2 better, 2 worse, sign p 1.
+        for inst, (t2, t1) in zip(
+            PAIRED_TIMES, ((10, 5), (4, 8), (5, 10), (20, 10)), strict=True
+        ):
+            self.write("stage2", inst, [t2])
+            self.write("stage1", inst, [t1])
+        proc = self.report("--pairs", "stage2/stage1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            " | ".join(paired_rows(proc.stdout)["stage2/stage1"]),
+            "4 | 1 | 1.001 | [0.459, 2.182] | 0.998 | 1.001 | 2/0/2 | 1.000 | undecided",
+        )
+
+    def test_named_pairs_with_a_highs_arm(self) -> None:
+        # `all`, a HiGHS arm, takes twice stage4's time at every seed.
+        for inst, (times, _) in PAIRED_TIMES.items():
+            self.write("all", inst, [2 * t for t in times], log=highs_log)
+        proc = self.report("--pairs", "stage4/stage4-aa", "stage4/all")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = paired_rows(proc.stdout)
+        # In the order named, not COMPARISONS'.
+        self.assertEqual(list(rows), ["stage4/stage4-aa (A/A)", "stage4/all"])
+        diffs = [
+            log_ratio(self.pi["stage4"][i], self.pi["all"][i]) for i in PAIRED_TIMES
+        ]
+        ratio, lo, hi = normal_interval(diffs)
+        row = rows["stage4/all"]
+        self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
+        self.assertEqual((row[6], row[8]), ("4/0/0", "better"))
+
+    def test_too_few_instances(self) -> None:
+        only = os.path.join(self.tree, "one.txt")
+        with open(only, "w") as f:
+            f.write("air05\n")
+        proc = self.report("--instances", only)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = paired_rows(proc.stdout)
+        self.assertEqual(rows["stage4/stage3"], ["1", *["-"] * 7, "too few instances"])
+        self.assertNotIn("### Paired log-ratio per instance", proc.stdout)
 
     def test_named_pairs(self) -> None:
         proc = self.report("--pairs", "stage3/stage4")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        rows = paired_rows(proc.stdout)
-        self.assertEqual(list(rows), ["stage3/stage4"])
-        self.assertEqual(rows["stage3/stage4"][5:], ["0/0/4", "worse"])
+        row = paired_rows(proc.stdout)["stage3/stage4"]
+        self.assertEqual((row[6], row[8]), ("0/0/4", "worse, unequal seeds"))
 
     def test_refused_pairs(self) -> None:
         proc = self.report("--pairs", "stage4/all")

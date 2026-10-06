@@ -31,10 +31,10 @@ Every arm gets the same threads per solve: a race is `--workers` HiGHS
 seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
 `threads` set to that sum, so a single HiGHS and the race are compared at
 equal threads.  Runs are interleaved: per instance and seed, the harness's
-arms (one harness process) and then each race arm, so slow drift falls on
-every arm alike; `--jobs` solves at a time, 1 by default, so each solve has
+arms (one harness process) and then each race arm, rotated by the seed, so
+slow drift falls on every arm alike; `--jobs` solves at a time, 1 by default, so each solve has
 the machine to itself.  `report` adds each compared pair's paired
-log-ratio of the primal integral with a bootstrap interval.  See
+log-ratio of the primal integral with the harness's interval.  See
 bench/README.md.
 """
 
@@ -52,7 +52,6 @@ import json
 import math
 import os
 import platform
-import random
 import re
 import shlex
 import shutil
@@ -111,11 +110,9 @@ COMPARISONS = (
     ("stage4", "stage4-nobounds"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
-# The paired intervals' bootstrap: resamples of the instances, from a fixed
-# seed, so a report is the same every time it is printed.
-BOOTSTRAP_RESAMPLES = 10000
-BOOTSTRAP_SEED = 0
-CONFIDENCE = 0.95
+# An A/A twin runs at seed + this, so its difference from its arm includes
+# what a different seed changes, as the difference between two arms does.
+AA_SEED_OFFSET = 1000
 # What `run` runs by default: Stage 0's arms and the newest stage's, the one
 # today's build is.  An earlier stage's arms run only when named, from that
 # stage's build (--build-dir), so a build never lands under an older stage's
@@ -138,6 +135,7 @@ SUITES = {
         "time_limit": 60.0,
         "output": os.path.join(REPO, "bench", "results", "smoke"),
         "seeds": [0, 1, 2, 3, 4],
+        "arms": list(DEFAULT_RUN_ARMS),
     },
     # The harness's instances_mipfeas.txt, resolved where the harness lies.
     "full": {
@@ -145,6 +143,9 @@ SUITES = {
         "time_limit": 600.0,
         "output": os.path.join(REPO, "bench", "results", "full"),
         "seeds": [0],
+        # The A/A control is a smoke-run instrument: on the full suite it
+        # would add a whole race arm's campaign.
+        "arms": [a for a in DEFAULT_RUN_ARMS if not a.endswith(AA_SUFFIX)],
     },
 }
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
@@ -448,8 +449,6 @@ def preflight(
     resolves it.
     """
     for arm, binary in arms.items():
-        if arm == "vanilla" and not os.access(binary, os.X_OK):
-            die(f"no vanilla binary at {binary}; set VANILLA_HIGHS or --vanilla")
         try:
             if arm == "vanilla":
                 rb.check_binary(binary, flag="--vanilla-binary", expect_patched=False)
@@ -573,7 +572,8 @@ def race_command(
         "--workers",
         str(args.workers),
         "--seed",
-        str(seed),
+        # Logged under `seed`, so it pairs with its arm's run there.
+        str(seed + (AA_SEED_OFFSET if twin_of(arm) else 0)),
         *RACE_ARMS[arm],
     ]
 
@@ -615,6 +615,10 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         )
         for a in arms
     }
+    if "vanilla" in binaries and not os.access(binaries["vanilla"], os.X_OK):
+        die(
+            f"no vanilla binary at {binaries['vanilla']}; set VANILLA_HIGHS or --vanilla"
+        )
     if manifest is not None:
         check_resume(manifest, binaries, args.workers, args.time_limit)
         check_stage_binary(known, {a: binaries[a] for a in new if a in RACE_ARMS})
@@ -629,16 +633,27 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
 
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     race_arms = [a for a in RACE_ARMS if a in arms]
+
     # Interleaved: per instance, per seed, every arm in turn (the HiGHS arms
     # as one harness process, `None`, then each race arm), so the arms an
     # instance compares run minutes apart and slow drift (thermal state,
     # background load) falls on all of them alike, not on one arm's block.
-    units = [*([None] if harness_arms else []), *race_arms]
+    # The race arms' order rotates with the seed, so no arm always runs in
+    # the same place, right after the HiGHS arms or right before the next
+    # instance.
+    def units(seed: int) -> list[str | None]:
+        k = seed % len(race_arms) if race_arms else 0
+        return [
+            *([None] if harness_arms else []),
+            *race_arms[k:],
+            *race_arms[:k],
+        ]
+
     todo_runs = [
         (n, s, a)
         for n in instances
         for s in args.seeds
-        for a in units
+        for a in units(s)
         if pending(output, n, [s], harness_arms if a is None else [a])
     ]
     todo = [n for n in instances if pending(output, n, args.seeds, arms)]
@@ -1045,25 +1060,6 @@ def parse_pair(text: str) -> tuple[str, str]:
     return a, b
 
 
-def bootstrap_interval(diffs: list[float]) -> tuple[float, float]:
-    """The percentile bootstrap interval of mean(diffs), as ratios exp(.).
-
-    Resamples the instances with replacement, BOOTSTRAP_RESAMPLES times from
-    BOOTSTRAP_SEED, so the same tree always prints the same interval; the
-    bounds are the ceil(R * 0.025)-th and ceil(R * 0.975)-th smallest of the
-    R resampled means.  Instances, not runs, are what is resampled: the
-    claim is about instances like these, and an instance's seeds are not
-    independent of each other.
-    """
-    rng = random.Random(BOOTSTRAP_SEED)
-    n = len(diffs)
-    means = sorted(sum(rng.choices(diffs, k=n)) / n for _ in range(BOOTSTRAP_RESAMPLES))
-    tail = (1.0 - CONFIDENCE) / 2.0
-    lo = means[math.ceil(BOOTSTRAP_RESAMPLES * tail) - 1]
-    hi = means[math.ceil(BOOTSTRAP_RESAMPLES * (1.0 - tail)) - 1]
-    return math.exp(lo), math.exp(hi)
-
-
 def print_paired(
     ar: ModuleType,
     pi: dict[str, dict[int, dict[str, float]]],
@@ -1072,57 +1068,69 @@ def print_paired(
 ) -> None:
     """Each pair's paired per-instance log-ratio of the primal integral.
 
-    Per instance, each arm's integral is the shifted geometric mean (the
-    SGM's own shift) over the seeds both arms ran it at, so the pair's ratio,
-    exp(mean log-ratio), is the ratio of the two arms' SGMs over those runs.
-    The ratio and the better/tied/worse counts are the harness's `paired`;
-    the bootstrap interval and the median ratio are computed here.  A pair is
-    decided when its interval excludes 1 (no change).
+    The ratio, its 95% interval, p and the sign test are the harness's
+    `paired`; a pair is decided when that interval excludes 1 (no change).
+    Two things are computed here because the harness lacks them
+    (mip-heuristics #179): per instance, each arm's integral as the shifted
+    geometric mean over the seeds both arms ran, rather than one seed-median
+    run, so the ratio is that of the arms' SGMs over every paired run; and
+    the median ratio.  A pair whose arms ran different seed sets on some
+    instance (a failed or missing run) is flagged: it is compared only on
+    the common seeds, so an arm cannot gain by losing its bad runs unseen.
     """
     shift = ar.MIPFEAS_SHIFT
     rows, per_instance = [], {}
     for a, b in pairs:
-        names, xs, ys, seeds = [], [], [], []
+        names, xs, ys, seeds, unequal = [], [], [], [], False
         for i in instances:
-            common = [
-                s for s in sorted(pi[a]) if i in pi[a][s] and i in pi[b].get(s, {})
-            ]
+            sa = {s for s, runs in pi[a].items() if i in runs}
+            sb = {s for s, runs in pi[b].items() if i in runs}
+            unequal |= sa != sb
+            common = sorted(sa & sb)
             if common:
                 names.append(i)
                 seeds.append(len(common))
+                # Seed-paired values: mip-heuristics #179.
                 xs.append(ar.shifted_geomean([pi[a][s][i] for s in common], shift))
                 ys.append(ar.shifted_geomean([pi[b][s][i] for s in common], shift))
         label = f"{a}/{b}" + (" (A/A)" if twin_of(b) == a else "")
         if len(names) < 2:
             rows.append(
-                f"| {label} | {len(names)} | - | - | - | - | - | too few instances |"
+                f"| {label} | {len(names)} | - | - | - | - | - | - | - | too few instances |"
             )
             continue
         st = ar.paired(xs, ys, shift)
         diffs = [math.log(x + shift) - math.log(y + shift) for x, y in zip(xs, ys)]
         per_instance[label] = dict(zip(names, diffs))
-        lo, hi = bootstrap_interval(diffs)
-        verdict = "better" if hi < 1.0 else "worse" if lo > 1.0 else "undecided"
+        verdict = (
+            "better" if st.ci_hi < 1.0 else "worse" if st.ci_lo > 1.0 else "undecided"
+        )
+        if unequal:
+            verdict += ", unequal seeds"
         span = f"{min(seeds)}" + (f"-{max(seeds)}" if max(seeds) > min(seeds) else "")
+        # The median ratio: mip-heuristics #179.
         rows.append(
-            f"| {label} | {st.n} | {span} | {st.ratio:.3f} | [{lo:.3f}, {hi:.3f}] "
+            f"| {label} | {st.n} | {span} | {st.ratio:.3f} "
+            f"| [{st.ci_lo:.3f}, {st.ci_hi:.3f}] | {st.p:.3f} "
             f"| {math.exp(median(diffs)):.3f} | {st.better}/{st.tied}/{st.worse} "
-            f"| {verdict} |"
+            f"| {st.sign_p:.3f} | {verdict} |"
         )
     if not rows:
         return
     print("\n### Paired comparisons\n")
     print(
-        "Primal integral, numerator over denominator; lower is better.  Ratio:"
-        " exp(mean per-instance log-ratio), each instance's integral the SGM over"
-        " the seeds both arms ran.  CI: 95% percentile bootstrap over instances"
-        f" ({BOOTSTRAP_RESAMPLES} resamples, seed {BOOTSTRAP_SEED}).  Verdict:"
-        " better or worse when the interval excludes 1, else undecided.  An A/A"
-        " pair runs one binary under two labels: its interval is the noise.\n"
+        "Primal integral, numerator over denominator; lower is better.  Each"
+        " instance's integral is the SGM over the seeds both arms ran (the arms"
+        " table above shows one seed-median run).  Ratio, 95% CI and p: the"
+        " harness's paired log-ratio, exp(mean +- 1.96 se).  Sign p: its sign test."
+        "  Verdict: better or worse when the interval excludes 1, else undecided;"
+        " `unequal seeds`: the arms ran different seeds on some instance (a failed"
+        " or missing run), compared on the common ones.  An A/A pair runs one"
+        " binary under two labels at different seeds: its interval is the noise.\n"
     )
     print(
-        "| pair | instances | seeds | ratio | 95% CI | median ratio "
-        "| better/tied/worse | verdict |\n|---|---|---|---|---|---|---|---|"
+        "| pair | instances | seeds | ratio | 95% CI | p | median ratio "
+        "| better/tied/worse | sign p | verdict |\n|---|---|---|---|---|---|---|---|---|---|"
     )
     print("\n".join(rows))
     if not per_instance:
@@ -1238,7 +1246,9 @@ def cmd_report(args: argparse.Namespace) -> None:
         )
     print(
         "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
-        " worse final objective than the reference arm."
+        " worse final objective than the reference arm.  With several seeds each"
+        " instance is its harness seed-median run here; the paired comparisons use"
+        " every seed."
     )
     pi = {
         a: {
@@ -1342,9 +1352,9 @@ def main() -> None:
         "--arms",
         nargs="+",
         choices=ARMS,
-        default=list(DEFAULT_RUN_ARMS),
-        help=f"default: {' '.join(DEFAULT_RUN_ARMS)}; an earlier stage's arms only "
-        "from that stage's build (--build-dir)",
+        help=f"default: the suite's; smoke {' '.join(SUITES['smoke']['arms'])}, full "
+        f"the same without the A/A twin; an earlier stage's arms only from that "
+        "stage's build (--build-dir)",
     )
     run.add_argument(
         "--seeds",
@@ -1421,6 +1431,7 @@ def main() -> None:
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
         args.seeds = list(dict.fromkeys(args.seeds or suite["seeds"]))
+        args.arms = args.arms or suite["arms"]
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:
