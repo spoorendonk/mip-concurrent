@@ -6,7 +6,9 @@
 
 #include "race.h"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <latch>
@@ -118,6 +120,36 @@ TEST_CASE("a stop requested mid-race under a limit is no time limit", "[race]") 
     for (const WorkerResult& result : run.workers) {
         CHECK(result.status == WorkerStatus::kStopped);
     }
+}
+
+TEST_CASE("a stop before the deadline is no time limit when the joins come after it", "[race]") {
+    // Worker 0 requests the stop before the deadline; every other worker
+    // returns only once the deadline has passed, so the race's wait times
+    // out with workers still running.  Only the stop's own stamp tells that
+    // the stop came first: neither the wait's outcome nor the clock after
+    // the join does.  The deadline is near, so the test is short; a machine
+    // too slow to reach worker 0 before it skips rather than fails.
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kAhead = std::chrono::milliseconds(200);
+    const Clock::time_point deadline = Clock::now() + kAhead;
+    std::stop_source stop;
+    std::atomic<bool> requested_in_time{false};
+    const RaceRun run =
+        race(kWorkers, deadline, stop, [&](std::size_t worker, const std::stop_token&) {
+            if (worker == 0 && Clock::now() < deadline) {
+                requested_in_time.store(true, std::memory_order_relaxed);
+                stop.request_stop();
+            }
+            std::this_thread::sleep_until(deadline);
+            while (Clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            return WorkerResult{.status = WorkerStatus::kStopped};
+        });
+    if (!requested_in_time.load(std::memory_order_relaxed)) {
+        SKIP("worker 0 started after the deadline");
+    }
+    CHECK_FALSE(run.timed_out);
 }
 
 TEST_CASE("a worker that returns does not stop the others", "[race]") {

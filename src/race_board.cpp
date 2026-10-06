@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
-#include <functional>
 #include <limits>
 #include <new>
 #include <optional>
@@ -211,26 +210,22 @@ void RaceBoard::stop(StopReason reason) {
     stop_.request_stop();
 }
 
-WorkerResult RaceBoard::run_worker(WorkerKind kind, const std::function<WorkerResult()>& run) {
-    WorkerResult result;
+WorkerResult RaceBoard::failed(WorkerKind kind, const std::exception& error) const {
+    // An empty detail and a short literal allocate nothing, so after a
+    // `bad_alloc` the result is still made and `worker_done` still reached;
+    // the message is added only if there is memory for it.
+    WorkerResult result = error_result(kind, sense_, {});
     try {
-        result = run();
-    } catch (const std::exception& error) {
-        // An empty detail and a short literal allocate nothing, so after a
-        // `bad_alloc` the result is still made and `worker_done` still
-        // reached; the message is added only if there is memory for it.
-        result = error_result(kind, sense_, {});
-        try {
-            result.detail = std::string("exception: ") + error.what();
-        } catch (const std::bad_alloc&) {
-            result.detail = "exception";
-        }
-    }
-    if (kind == WorkerKind::kMip) {
-        worker_done(result.status, searched_under_pool(result.exchange), result.at_race_tolerance,
-                    result.exchange.publish_refused > 0);
+        result.detail = std::string("exception: ") + error.what();
+    } catch (const std::bad_alloc&) {
+        result.detail = "exception";
     }
     return result;
+}
+
+void RaceBoard::report_done(const WorkerResult& result) {
+    worker_done(result.status, searched_under_pool(result.exchange), result.at_race_tolerance,
+                result.exchange.publish_refused > 0);
 }
 
 namespace {

@@ -10,11 +10,13 @@
 #include "race.h"
 
 #include <atomic>
+#include <concepts>
 #include <cstddef>
-#include <functional>
+#include <exception>
 #include <optional>
 #include <stop_token>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace mip_concurrent {
@@ -138,7 +140,21 @@ public:
     // MIP worker's result then goes to `worker_done`, its imports, tolerance
     // and refusals read off the result, so the board's count of running MIP
     // workers reaches zero whatever happened.  Thread-safe, as `worker_done`.
-    WorkerResult run_worker(WorkerKind kind, const std::function<WorkerResult()>& run);
+    // A template, so nothing that could throw (a `std::function` built
+    // around `run`) stands outside the `try`.
+    template <std::invocable F>
+    WorkerResult run_worker(WorkerKind kind, F&& run) {
+        WorkerResult result;
+        try {
+            result = std::forward<F>(run)();
+        } catch (const std::exception& error) {
+            result = failed(kind, error);
+        }
+        if (kind == WorkerKind::kMip) {
+            report_done(result);
+        }
+        return result;
+    }
 
     // Records `reason` if none is yet, and requests the race's stop.
     void stop(StopReason reason);
@@ -151,6 +167,14 @@ public:
 
 private:
     [[nodiscard]] double pool_key() const;
+
+    // `run_worker`'s error result for `error`; makes it even when memory
+    // has run out.
+    [[nodiscard]] WorkerResult failed(WorkerKind kind, const std::exception& error) const;
+
+    // `worker_done` for a MIP worker's `result`, its imports, tolerance and
+    // refusals read off it.
+    void report_done(const WorkerResult& result);
 
     const ExchangePool* pool_;
     const double sense_;

@@ -153,6 +153,13 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
             done.wait(lock, all_returned);
         }
     }
+    if (returned) {
+        // Every worker returned on its own: unless a stop was stamped
+        // already, the race's own request below ends nothing, and a wake
+        // just past the deadline must not stamp it late.
+        StopStamp none = StopStamp::kNone;
+        stamped.compare_exchange_strong(none, StopStamp::kEarly, std::memory_order_relaxed);
+    }
     stop.request_stop();
     threads.clear();  // joins
     stamp.reset();
