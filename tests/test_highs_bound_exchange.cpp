@@ -414,6 +414,59 @@ std::int64_t tighter_than_model(const HighsLp& model, const std::vector<HighsInt
     return tighter;
 }
 
+// Every export of a run on `name`, with presolve and without, against the
+// optimum and every solution found after it.  Each setting's optimum is
+// solved for once and serves both runs: a run is checked against its own
+// setting's optimum and the other's, an optimum its own reductions did not
+// choose, which may be another of several.
+void check_exports(const std::string& name) {
+    const HighsLp model = read(name);
+    std::vector<Run> idle;  // indexed by the presolve setting
+    std::vector<Found> optima;
+    for (const bool presolve : {false, true}) {
+        INFO(name << (presolve ? " with presolve" : " without presolve"));
+        idle.push_back(idle_run(model, presolve));
+        REQUIRE(idle.back().status == HighsModelStatus::kOptimal);
+        REQUIRE(idle.back().stats.bound_exports == 0);
+        optima.push_back({key_of(model, idle.back().objective), idle.back().solution});
+        REQUIRE(is_feasible(model, optima.back().x));
+    }
+
+    for (const bool presolve : {false, true}) {
+        INFO(name << (presolve ? " with presolve" : " without presolve"));
+        const Run& own = idle[static_cast<std::size_t>(presolve)];
+        Setup setup;
+        setup.presolve = presolve;
+        const Run run = solve(model, setup);
+        // Exporting leaves the search as it was.
+        REQUIRE(run.nodes == own.nodes);
+        REQUIRE(run.objective == Catch::Approx(own.objective));
+        REQUIRE(std::cmp_equal(run.stats.bound_exports, run.exports.size()));
+        std::int64_t exported = 0;
+        for (const Export& e : run.exports) {
+            exported += static_cast<std::int64_t>(e.cols.size());
+        }
+        REQUIRE(run.stats.bounds_exported == exported);
+        REQUIRE(run.stats.bound_pulls == 0);
+
+        // Each export against both optima and every solution found after
+        // it, walking the log backwards.
+        std::size_t found = 0;
+        std::size_t exports = 0;
+        std::vector<const Found*> later{&optima.front(), &optima.back()};
+        for (auto event = run.log.rbegin(); event != run.log.rend(); ++event) {
+            if (*event == Event::kFound) {
+                ++found;
+                later.push_back(&run.found[run.found.size() - found]);
+            } else if (*event == Event::kExport) {
+                ++exports;
+                check_valid(model, run.exports[run.exports.size() - exports], later);
+            }
+        }
+        REQUIRE(exports == run.exports.size());
+    }
+}
+
 }  // namespace
 
 TEST_CASE("presolve records the columns it transforms, and the inverse map",
@@ -436,53 +489,15 @@ TEST_CASE("presolve records the columns it transforms, and the inverse map",
     }
 }
 
+// Two cases, so ctest runs gesa2, which takes most of the time, beside the
+// rest: as one case of 18 s, the set ran past ctest's 120 s timeout under
+// two parallel ctest runs and a build.
 TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][export]") {
-    const std::string name =
-        GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps", "gesa2.mps");
-    const bool presolve = GENERATE(true, false);
-    INFO(name << (presolve ? " with presolve" : " without presolve"));
-    const HighsLp model = read(name);
-    const Run idle = idle_run(model, presolve);
-    REQUIRE(idle.status == HighsModelStatus::kOptimal);
-    REQUIRE(idle.stats.bound_exports == 0);
-    const Found optimum{key_of(model, idle.objective), idle.solution};
-    REQUIRE(is_feasible(model, optimum.x));
-    // An optimum the run's own reductions did not choose: the other
-    // presolve setting's, which may be another of several optima.
-    const Run other = idle_run(model, !presolve);
-    REQUIRE(other.status == HighsModelStatus::kOptimal);
-    const Found other_optimum{key_of(model, other.objective), other.solution};
-    REQUIRE(is_feasible(model, other_optimum.x));
+    check_exports(GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps"));
+}
 
-    Setup setup;
-    setup.presolve = presolve;
-    const Run run = solve(model, setup);
-    // Exporting leaves the search as it was.
-    REQUIRE(run.nodes == idle.nodes);
-    REQUIRE(run.objective == Catch::Approx(idle.objective));
-    REQUIRE(std::cmp_equal(run.stats.bound_exports, run.exports.size()));
-    std::int64_t exported = 0;
-    for (const Export& e : run.exports) {
-        exported += static_cast<std::int64_t>(e.cols.size());
-    }
-    REQUIRE(run.stats.bounds_exported == exported);
-    REQUIRE(run.stats.bound_pulls == 0);
-
-    // Each export against the optimum and every solution found after it,
-    // walking the log backwards.
-    std::size_t found = 0;
-    std::size_t exports = 0;
-    std::vector<const Found*> later{&optimum, &other_optimum};
-    for (auto event = run.log.rbegin(); event != run.log.rend(); ++event) {
-        if (*event == Event::kFound) {
-            ++found;
-            later.push_back(&run.found[run.found.size() - found]);
-        } else if (*event == Event::kExport) {
-            ++exports;
-            check_valid(model, run.exports[run.exports.size() - exports], later);
-        }
-    }
-    REQUIRE(exports == run.exports.size());
+TEST_CASE("exported bounds are valid on the original model of gesa2", "[highs][bounds][export]") {
+    check_exports("gesa2.mps");
 }
 
 TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][export]") {
