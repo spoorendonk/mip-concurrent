@@ -6,6 +6,7 @@
 // worker adapter supplies it.
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -192,21 +193,26 @@ struct RaceRun {
     std::vector<WorkerResult> workers;
     // Whether the time limit ended the race: its stop was first requested at
     // or after the deadline, by the race's own wait timing out or by anyone
-    // else no earlier (a worker's engine reaching its own copy of the
-    // deadline, say, and ending the race through its board).  False for a
-    // stop requested before the deadline, or before the race began, however
-    // late the workers then join; always false without a limit.
+    // else no earlier (a worker's engine reaching the same deadline, say, and
+    // ending the race through its board).  False for a stop requested before
+    // the deadline, or before the race began, however late the workers then
+    // join; always false without a limit.
     bool timed_out = false;
 };
 
 // Runs `body(i, stop)` for every i in [0, num_workers), each on a thread of
 // its own, and returns the results by index once every call has returned.
-// `stop` is the race's one stop signal: it is requested once `time_limit_s`
-// has passed, and whoever else holds it may request it earlier.  A limit of
-// `kNoTimeLimit` or more is no limit.  An exception escaping a body requests
-// the stop, and the first such exception by worker index is rethrown here
-// after every thread has joined; a body whose failure must not discard the
+// `stop` is the race's one stop signal: it is requested once `deadline` has
+// passed, and whoever else holds it may request it earlier.  A deadline of
+// `time_point::max()` is none.  An exception escaping a body requests the
+// stop, and the first such exception by worker index is rethrown here after
+// every thread has joined; a body whose failure must not discard the
 // others' results catches its own (see `RaceBoard::run_worker`).
+RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point deadline,
+             std::stop_source stop, const WorkerBody& body);
+
+// `race` with a deadline `time_limit_s` from the call; a limit of
+// `kNoTimeLimit` or more is none.
 RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop,
              const WorkerBody& body);
 

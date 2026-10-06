@@ -57,32 +57,53 @@ WorkerResult error_result(WorkerKind kind, double sense, std::string detail) {
             .dual_bound = -sense * kInf};
 }
 
+namespace {
+
+// When the race's stop was first requested, relative to its deadline (see
+// `race`).
+enum class StopStamp { kNone, kEarly, kLate };
+
+}  // namespace
+
 RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop,
              const WorkerBody& body) {
     using Clock = std::chrono::steady_clock;
-    const Clock::time_point start = Clock::now();
-    const bool limited = time_limit_s < kNoTimeLimit;
     const Clock::time_point deadline =
-        limited ? start + std::chrono::duration_cast<Clock::duration>(
-                              std::chrono::duration<double>(time_limit_s))
-                : Clock::time_point::max();
+        time_limit_s < kNoTimeLimit
+            ? Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                 std::chrono::duration<double>(time_limit_s))
+            : Clock::time_point::max();
+    return race(num_workers, deadline, std::move(stop), body);
+}
 
-    // Whether the stop was first requested before the deadline (see
-    // `RaceRun::timed_out`).  A stop requested before the race began is, with
-    // no clock read.  Otherwise `stamp` decides, run once by whichever thread
-    // requests the stop, inside its `request_stop` (or here, at construction,
-    // if that came first).  Release store there, acquire load below, after
-    // `stamp`'s destructor, which waits for a callback still running on
-    // another thread: a worker can return as soon as it sees the stop,
-    // before an outside requester's callback has run.
-    std::atomic<bool> stopped_early{stop.stop_requested()};
-    const auto note_stop = [&stopped_early, deadline] {
-        if (Clock::now() < deadline) {
-            stopped_early.store(true, std::memory_order_release);
-        }
+RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point deadline,
+             std::stop_source stop, const WorkerBody& body) {
+    using Clock = std::chrono::steady_clock;
+    const bool limited = deadline != Clock::time_point::max();
+
+    // When the stop was first requested (see `RaceRun::timed_out`).  One
+    // requested before the race began is early, with no clock read.
+    // Otherwise `on_stop` stamps it, run by whichever thread requests the
+    // stop first, inside its `request_stop`, after the token reads as
+    // stopped; the first stamp wins (compare-exchange), so the run at
+    // construction after a stop already requested changes nothing.  Release
+    // there, acquire below, after `stamp`'s destructor, which waits for a
+    // callback running on another thread.  What it does not guarantee: a
+    // callback not yet started when `stamp` is destroyed never runs.  An
+    // outside requester can still be running earlier callbacks (the
+    // workers' bridges; libstdc++ runs them last registered first) when
+    // every worker has seen the stop and returned.  Unstamped, the wait's
+    // own outcome decides below: the workers all returned before the race
+    // stopped waiting, or the deadline came first.
+    std::atomic<StopStamp> stamped{stop.stop_requested() ? StopStamp::kEarly : StopStamp::kNone};
+    const auto on_stop = [&stamped, deadline] {
+        StopStamp none = StopStamp::kNone;
+        stamped.compare_exchange_strong(
+            none, Clock::now() < deadline ? StopStamp::kEarly : StopStamp::kLate,
+            std::memory_order_release, std::memory_order_relaxed);
     };
-    std::optional<std::stop_callback<decltype(note_stop)>> stamp;
-    stamp.emplace(stop.get_token(), note_stop);
+    std::optional<std::stop_callback<decltype(on_stop)>> stamp;
+    stamp.emplace(stop.get_token(), on_stop);
 
     // Element i of each vector is written by worker i's thread only and read
     // here after the join, which orders the two.
@@ -121,11 +142,13 @@ RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop
         throw;
     }
 
+    // Whether every worker returned before the wait ended at the deadline.
+    bool returned = true;
     {
         std::unique_lock lock(mutex);
         const auto all_returned = [&running] { return running == 0; };
         if (limited) {
-            done.wait_until(lock, deadline, all_returned);
+            returned = done.wait_until(lock, deadline, all_returned);
         } else {
             done.wait(lock, all_returned);
         }
@@ -139,8 +162,10 @@ RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop
             std::rethrow_exception(error);
         }
     }
+    const StopStamp when = stamped.load(std::memory_order_acquire);
     return {.workers = std::move(results),
-            .timed_out = limited && !stopped_early.load(std::memory_order_acquire)};
+            .timed_out =
+                limited && (when == StopStamp::kLate || (when == StopStamp::kNone && !returned))};
 }
 
 }  // namespace mip_concurrent

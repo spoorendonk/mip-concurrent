@@ -95,6 +95,31 @@ TEST_CASE("a stop before the deadline is no time limit, however late the joins",
     CHECK(run.workers.size() == kWorkers);
 }
 
+TEST_CASE("a stop requested mid-race under a limit is no time limit", "[race]") {
+    // A limit far beyond the test: worker 0 requests the stop once every
+    // worker is inside its body, the others wait for it.  Neither the race
+    // nor its deadline requested the stop, so it did not time out; a race
+    // that read a limited run as timed out unless the stop came before it
+    // began would report one.
+    constexpr double kFarLimit = 1e6;
+    std::stop_source stop;
+    std::latch started(kWorkers);
+    const RaceRun run =
+        race(kWorkers, kFarLimit, stop, [&](std::size_t worker, const std::stop_token& token) {
+            started.arrive_and_wait();
+            if (worker == 0) {
+                stop.request_stop();
+                return WorkerResult{.status = WorkerStatus::kStopped};
+            }
+            return wait_for_stop(token);
+        });
+    CHECK(stop.stop_requested());
+    CHECK_FALSE(run.timed_out);
+    for (const WorkerResult& result : run.workers) {
+        CHECK(result.status == WorkerStatus::kStopped);
+    }
+}
+
 TEST_CASE("a worker that returns does not stop the others", "[race]") {
     std::latch first_returned(1);
     const std::stop_source stop;

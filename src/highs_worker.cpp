@@ -506,20 +506,15 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         }
     }
 
-    // What the setup above left of the limit.
-    const double left_s =
-        limited ? std::max(std::chrono::duration<double>(deadline - Clock::now()).count(), 0.0)
-                : time_limit_s;
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     // Each worker runs through the board, which turns an exception into the
-    // worker's error and reports a MIP worker's end, whatever it was.
-    // The race's deadline is `left_s` from its own start, so after
-    // `deadline` by a function call; a HiGHS worker's own limit expires after
-    // it by the time from computing what is left to HiGHS starting its clock,
-    // which is longer, so a HiGHS time limit that ends the race through the
+    // worker's error and reports a MIP worker's end, whatever it was.  The
+    // race waits for the same `deadline` that every HiGHS worker's own limit
+    // counts down to, from a later start, so a HiGHS time limit never
+    // expires before the race's deadline: one that ends the race through the
     // board counts as the time limit (see `RaceRun::timed_out`).
     RaceRun run = race(
-        configs.size(), left_s, std::move(stop), [&](std::size_t worker, std::stop_token token) {
+        configs.size(), deadline, std::move(stop), [&](std::size_t worker, std::stop_token token) {
             const WorkerConfig& config = configs[worker];
             return board.run_worker(config.kind, [&] {
                 if (config.kind == WorkerKind::kLns) {

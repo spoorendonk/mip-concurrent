@@ -200,9 +200,10 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     }
     const double sense = model.sense();
     result.solution = std::move(sink.best());
-    // Its objective as the pool computed it on taking it, not the view's:
-    // the search keeps that one incrementally, and the race reports a
-    // worker's solution only with a bound that agrees with its point's.
+    // Its objective recomputed here on the pool's original model, as the
+    // pool's check computed it on taking the solution, not the view's: the
+    // search keeps that one incrementally, and the race reports a worker's
+    // solution only with a bound that agrees with its point's.
     result.primal_bound = pool.model()
                               .checked_objective(result.solution)
                               .value_or(sense * std::numeric_limits<double>::infinity());

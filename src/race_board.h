@@ -117,8 +117,9 @@ public:
     //   bound a looser solution can beat, and one whose incumbent was refused
     //   proved optimal a solution the race does not hold, under that
     //   incumbent as its cutoff.  Infeasible while the pool is empty is a
-    //   proof of infeasibility, imports or not: with no incumbent anywhere,
-    //   every shared bound holds for every feasible solution.
+    //   proof of infeasibility, imports or not, from a worker at the race's
+    //   tolerance whose incumbents the pool all took: with no incumbent
+    //   anywhere, every shared bound holds for every feasible solution.
     // - Unbounded without an import stops it with that proof.
     // - Infeasible, or unbounded-or-infeasible, without an import stops it
     //   with that proof only from a worker at the race's tolerance, since a
