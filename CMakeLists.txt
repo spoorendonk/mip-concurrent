@@ -304,8 +304,8 @@ catch_discover_tests(mip_concurrent_tests
 # is the first 3.10 with tarfile's extraction filters, which stages.py
 # stages with.
 find_package(Python3 3.10.12 REQUIRED COMPONENTS Interpreter)
-foreach(_case DryRun Failures Resume RunFailure Lock Scoring RaceScoring RaceEndToEnd
-        EndToEnd)
+foreach(_case DryRun Failures Resume RunFailure Lock Scoring RaceScoring PairedScoring
+        RaceEndToEnd EndToEnd)
     add_test(NAME bench_stages_${_case}
         COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stages.${_case}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bench")

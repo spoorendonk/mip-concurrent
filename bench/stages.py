@@ -9,14 +9,16 @@ dependency (never copied into this repository):
     bench/stages.py report   score every arm in a tree side by side
 
 Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, at the
-default race's thread count (`--workers` + 2), run by the harness's own `run_benchmark.py`.  The race arms
-(`stage1`, `stage1-noexchange`, `stage1-noheur`, `stage2`) run `mip-concurrent`, whose
-incumbent trace this driver turns into the harness's own `SolveResult`, so
-every arm is scored by the same harness functions.
+default race's thread count (`--workers` + 2), run by the harness's own
+`run_benchmark.py`.  The race arms (`stage1` ... `stage4-nobounds`, see
+RACE_ARMS) run `mip-concurrent`, whose incumbent trace this driver turns into
+the harness's own `SolveResult`, so every arm is scored by the same harness
+functions.  `<stage>-aa` repeats a stage's main arm from the same binary
+under a second label: the A/A control.
 
 Two suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
-at 60 s, run at every stage; and `full`, the harness's 233 MIPFEAS instances
-at 600 s, run once at the last stage.
+at 60 s and seeds 0-4, run at every stage; and `full`, the harness's 233
+MIPFEAS instances at 600 s, run once at the last stage.
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -28,9 +30,12 @@ and a resume refuses an arm whose binary changed.
 Every arm gets the same threads per solve: a race is `--workers` HiGHS
 seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
 `threads` set to that sum, so a single HiGHS and the race are compared at
-equal threads.  The harness's arms run one harness process per instance,
-then the race arms; `--jobs` solves at a time, 1 by default, so each solve
-has the machine to itself.  See bench/README.md.
+equal threads.  Runs are interleaved: per instance and seed, the harness's
+arms (one harness process) and then each race arm, so slow drift falls on
+every arm alike; `--jobs` solves at a time, 1 by default, so each solve has
+the machine to itself.  `report` adds each compared pair's paired
+log-ratio of the primal integral with a bootstrap interval.  See
+bench/README.md.
 """
 
 from __future__ import annotations
@@ -44,8 +49,10 @@ import hashlib
 import importlib
 import io
 import json
+import math
 import os
 import platform
+import random
 import re
 import shlex
 import shutil
@@ -69,7 +76,7 @@ HARNESS_ARMS = ("all", "vanilla")
 # and --seed.  The default race adds one LocalMIP and one FJ thread, and from
 # Stage 3 on puts an LNS worker in the last of the --workers seats, so its
 # thread count stays --workers + 2.
-RACE_ARMS = {
+STAGE_ARMS = {
     "stage1": (),
     "stage1-noexchange": ("--no-exchange", "--no-heuristics"),
     "stage1-noheur": ("--no-heuristics",),
@@ -78,7 +85,37 @@ RACE_ARMS = {
     "stage4": (),
     "stage4-nobounds": ("--no-bound-sharing",),
 }
+# The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
+# the same flags and the same binary (a stage's arms share one), so the
+# pair's difference is run-to-run noise alone.  Placed after the arm, so the
+# two run back to back on each (instance, seed).
+AA_SUFFIX = "-aa"
+RACE_ARMS = {
+    name: flags
+    for arm, flags in STAGE_ARMS.items()
+    for name in ((arm,) if "-" in arm else (arm, arm + AA_SUFFIX))
+}
 ARMS = ("vanilla", "all", *RACE_ARMS)
+# The pairs `report` compares by default, numerator first, where the tree
+# has both: what each stage's arms were added to isolate (bench/README.md),
+# each stage against the one before, and the A/A controls.  A later stage
+# adds its own.
+COMPARISONS = (
+    ("all", "vanilla"),
+    ("stage1", "all"),
+    ("stage1-noheur", "stage1-noexchange"),
+    ("stage1", "stage1-noheur"),
+    ("stage2", "stage1"),
+    ("stage3", "stage2"),
+    ("stage4", "stage3"),
+    ("stage4", "stage4-nobounds"),
+    *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
+)
+# The paired intervals' bootstrap: resamples of the instances, from a fixed
+# seed, so a report is the same every time it is printed.
+BOOTSTRAP_RESAMPLES = 10000
+BOOTSTRAP_SEED = 0
+CONFIDENCE = 0.95
 # What `run` runs by default: Stage 0's arms and the newest stage's, the one
 # today's build is.  An earlier stage's arms run only when named, from that
 # stage's build (--build-dir), so a build never lands under an older stage's
@@ -93,16 +130,21 @@ HEURISTIC_THREADS = 2
 DEFAULT_WORKERS = 8
 DEFAULT_JOBS = 1
 SUITES = {
+    # Five seeds: one seed of ten instances cannot tell a stage's effect from
+    # run-to-run noise (#39).  Seed 0 is the first, so a tree run at seed 0
+    # alone is the first fifth of it.
     "smoke": {
         "instances": os.path.join(REPO, "bench", "smoke", "instances.txt"),
         "time_limit": 60.0,
         "output": os.path.join(REPO, "bench", "results", "smoke"),
+        "seeds": [0, 1, 2, 3, 4],
     },
     # The harness's instances_mipfeas.txt, resolved where the harness lies.
     "full": {
         "instances": None,
         "time_limit": 600.0,
         "output": os.path.join(REPO, "bench", "results", "full"),
+        "seeds": [0],
     },
 }
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
@@ -276,7 +318,8 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
 
     compare("time_limit", manifest["time_limit"], tl)
     for arm, binary in arms.items():
-        known = manifest["arms"].get(arm)
+        # An A/A twin joining the tree is held to its arm's record.
+        known = manifest["arms"].get(arm) or manifest["arms"].get(twin_of(arm))
         if known is None:
             continue
         compare(f"{arm} sha256", known["sha256"], sha256(binary))
@@ -296,6 +339,11 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
 def stage_prefix(arm: str) -> str:
     """The stage a race arm belongs to: `stage1` for `stage1-noheur`."""
     return arm.split("-", 1)[0]
+
+
+def twin_of(arm: str) -> str | None:
+    """The arm an A/A twin repeats: `stage4` for `stage4-aa`; None for another arm."""
+    return arm.removesuffix(AA_SUFFIX) if arm.endswith(AA_SUFFIX) else None
 
 
 def check_stage_binary(known: dict, new: dict[str, str]) -> None:
@@ -542,13 +590,17 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     known = manifest["arms"] if manifest else {}
     arms = list(dict.fromkeys(args.arms))
     new = [a for a in arms if a not in known and a != "vanilla"]
+    # An A/A twin of an arm in the tree runs that arm's staged binary, so
+    # the control needs no build and is the same binary by construction.
+    from_tree = {a: known[t] for a in new if (t := twin_of(a)) in known}
     if manifest is not None and "all" in new and manifest["mip_heuristics"] != pin:
         die(
             f"the tree's harness is at mip-heuristics {manifest['mip_heuristics']}, "
             f"CMakeLists.txt pins {pin}; `all` is measured at the harness's pin"
         )
     # A build is needed only for what must be staged.
-    src = build_source(args.build_dir, pin) if manifest is None or new else None
+    built = [a for a in new if a not in from_tree]
+    src = build_source(args.build_dir, pin) if manifest is None or built else None
     bench = staged_bench if manifest is not None else os.path.join(src, "bench")
     # The binary each arm runs, and for a new arm the build's it is staged from.
     binaries = {
@@ -557,6 +609,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             if a == "vanilla"
             else known[a]["binary"]
             if a in known
+            else from_tree[a]["binary"]
+            if a in from_tree
             else built_binary(args.build_dir, a)
         )
         for a in arms
@@ -575,15 +629,17 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
 
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     race_arms = [a for a in RACE_ARMS if a in arms]
-    harness_todo = [
-        n for n in instances if pending(output, n, args.seeds, harness_arms)
-    ]
-    race_todo = [
-        (n, a, s)
+    # Interleaved: per instance, per seed, every arm in turn (the HiGHS arms
+    # as one harness process, `None`, then each race arm), so the arms an
+    # instance compares run minutes apart and slow drift (thermal state,
+    # background load) falls on all of them alike, not on one arm's block.
+    units = [*([None] if harness_arms else []), *race_arms]
+    todo_runs = [
+        (n, s, a)
         for n in instances
-        for a in race_arms
         for s in args.seeds
-        if pending(output, n, [s], [a])
+        for a in units
+        if pending(output, n, [s], harness_arms if a is None else [a])
     ]
     todo = [n for n in instances if pending(output, n, args.seeds, arms)]
     runner_dir = os.path.join(harness, "runner")
@@ -600,16 +656,20 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         output,
         "--configs",
         *harness_arms,
-        "--seeds",
-        *map(str, args.seeds),
         "--threads",
         str(highs_threads(args.workers)),
         "--skip-existing",
         "--interleave",
     ]
 
-    def harness_command(name: str) -> list[str]:
-        return [*common, "--instances", os.path.join(runner_dir, f"{name}.txt")]
+    def harness_command(name: str, seed: int) -> list[str]:
+        return [
+            *common,
+            "--seeds",
+            str(seed),
+            "--instances",
+            os.path.join(runner_dir, f"{name}.seed{seed}.txt"),
+        ]
 
     def model(name: str) -> str:
         return rb.find_instance_file(name, data_dir)
@@ -622,21 +682,28 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             )
         else:
             print(f"staged {harness} (mip-heuristics {manifest['mip_heuristics']})")
-        for path in dict.fromkeys(staged[a] for a in new):
-            users = [a for a in new if staged[a] == path]
+        for path in dict.fromkeys(staged[a] for a in built):
+            users = [a for a in built if staged[a] == path]
             print(f"stage  {binaries[users[0]]} -> {path} ({' '.join(users)})")
+        for a, record in from_tree.items():
+            print(f"twin   {a} runs {twin_of(a)}'s {record['binary']}")
         print(f"arms   {' '.join(arms)}")
-        print(f"jobs   {args.jobs} (one harness process per pending instance)")
+        print(f"seeds  {' '.join(map(str, args.seeds))} (interleaved per instance)")
+        print(
+            f"jobs   {args.jobs} (one harness process per pending instance and seed, "
+            "one race per pending arm)"
+        )
         if race_arms:
-            print(f"races  {args.jobs} at a time, {args.workers} workers")
+            print(f"races  {args.workers} workers")
         print(f"pending {len(todo)}/{len(instances)}")
-        for name in harness_todo if harness_arms else []:
-            print("$ " + shlex.join(harness_command(name)))
-        for name, arm, seed in race_todo:
-            print(
-                "$ "
-                + shlex.join(race_command(staged[arm], model(name), args, arm, seed))
+        # In launch order.
+        for name, seed, arm in todo_runs:
+            cmd = (
+                harness_command(name, seed)
+                if arm is None
+                else race_command(staged[arm], model(name), args, arm, seed)
             )
+            print("$ " + shlex.join(cmd))
         return
 
     if manifest is None:
@@ -652,9 +719,11 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         }
     for a in arms:
         # Race arms staged from one build share one copy, named by its hash.
-        if a in new and (a == "all" or not os.path.exists(staged[a])):
+        if a in built and (a == "all" or not os.path.exists(staged[a])):
             shutil.copy2(binaries[a], staged[a])
-        if a not in manifest["arms"]:
+        if a in from_tree:
+            manifest["arms"][a] = dict(from_tree[a])
+        elif a not in manifest["arms"]:
             manifest["arms"][a] = arm_record(a, staged[a], pin, args.workers)
     instance_list = os.path.abspath(
         args.instances or os.path.join(staged_bench, "instances_mipfeas.txt")
@@ -681,7 +750,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         None if args.wall_time_budget is None else time.time() + args.wall_time_budget
     )
     progress = {"done": 0, "failed": 0}
-    total = (len(harness_todo) if harness_arms else 0) + len(race_todo)
+    total = len(todo_runs)
     lock = threading.Lock()
     stop = threading.Event()
 
@@ -700,13 +769,12 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
                 flush=True,
             )
 
-    def one(name: str) -> None:
-        if not launchable():
-            return
-        cmd = harness_command(name)
+    def harness(name: str, seed: int) -> None:
+        cmd = harness_command(name, seed)
         with open(cmd[-1], "w") as lst:
             lst.write(name + "\n")
-        with open(os.path.join(runner_dir, f"{name}.out"), "w") as out:
+        out_path = os.path.join(runner_dir, f"{name}.seed{seed}.out")
+        with open(out_path, "w") as out:
             rc = subprocess.run(
                 cmd,
                 stdout=out,
@@ -714,24 +782,26 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
                 check=False,
                 pass_fds=() if lock_fd is None else (lock_fd,),
             ).returncode
-        ok = rc == 0 and not pending(output, name, args.seeds, harness_arms)
-        report(name, ok, f"{runner_dir}/{name}.out and any .log.err")
+        ok = rc == 0 and not pending(output, name, [seed], harness_arms)
+        report(f"{name} seed{seed}", ok, f"{out_path} and any .log.err")
+
+    def race(name: str, seed: int, arm: str) -> None:
+        log = log_path(output, arm, seed, name)
+        ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
+        report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
+
+    def one(run: tuple[str, int, str | None]) -> None:
+        if not launchable():
+            return
+        name, seed, arm = run
+        if arm is None:
+            harness(name, seed)
+        else:
+            race(name, seed, arm)
 
     try:
-        if harness_arms:
-            with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-                list(pool.map(one, harness_todo))
-
-        def race(todo: tuple[str, str, int]) -> None:
-            name, arm, seed = todo
-            if not launchable():
-                return
-            log = log_path(output, arm, seed, name)
-            ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
-            report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
-
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            list(pool.map(race, race_todo))
+            list(pool.map(one, todo_runs))
     except KeyboardInterrupt:
         # The running solves got the SIGINT too; launch nothing more.
         stop.set()
@@ -967,6 +1037,108 @@ def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
         )
 
 
+def parse_pair(text: str) -> tuple[str, str]:
+    """`A/B`, two different arms: the numerator and the denominator of a pair."""
+    a, sep, b = text.partition("/")
+    if not sep or a not in ARMS or b not in ARMS or a == b:
+        raise argparse.ArgumentTypeError(f"{text!r} is not A/B, two different arms")
+    return a, b
+
+
+def bootstrap_interval(diffs: list[float]) -> tuple[float, float]:
+    """The percentile bootstrap interval of mean(diffs), as ratios exp(.).
+
+    Resamples the instances with replacement, BOOTSTRAP_RESAMPLES times from
+    BOOTSTRAP_SEED, so the same tree always prints the same interval; the
+    bounds are the ceil(R * 0.025)-th and ceil(R * 0.975)-th smallest of the
+    R resampled means.  Instances, not runs, are what is resampled: the
+    claim is about instances like these, and an instance's seeds are not
+    independent of each other.
+    """
+    rng = random.Random(BOOTSTRAP_SEED)
+    n = len(diffs)
+    means = sorted(sum(rng.choices(diffs, k=n)) / n for _ in range(BOOTSTRAP_RESAMPLES))
+    tail = (1.0 - CONFIDENCE) / 2.0
+    lo = means[math.ceil(BOOTSTRAP_RESAMPLES * tail) - 1]
+    hi = means[math.ceil(BOOTSTRAP_RESAMPLES * (1.0 - tail)) - 1]
+    return math.exp(lo), math.exp(hi)
+
+
+def print_paired(
+    ar: ModuleType,
+    pi: dict[str, dict[int, dict[str, float]]],
+    pairs: list[tuple[str, str]],
+    instances: list[str],
+) -> None:
+    """Each pair's paired per-instance log-ratio of the primal integral.
+
+    Per instance, each arm's integral is the shifted geometric mean (the
+    SGM's own shift) over the seeds both arms ran it at, so the pair's ratio,
+    exp(mean log-ratio), is the ratio of the two arms' SGMs over those runs.
+    The ratio and the better/tied/worse counts are the harness's `paired`;
+    the bootstrap interval and the median ratio are computed here.  A pair is
+    decided when its interval excludes 1 (no change).
+    """
+    shift = ar.MIPFEAS_SHIFT
+    rows, per_instance = [], {}
+    for a, b in pairs:
+        names, xs, ys, seeds = [], [], [], []
+        for i in instances:
+            common = [
+                s for s in sorted(pi[a]) if i in pi[a][s] and i in pi[b].get(s, {})
+            ]
+            if common:
+                names.append(i)
+                seeds.append(len(common))
+                xs.append(ar.shifted_geomean([pi[a][s][i] for s in common], shift))
+                ys.append(ar.shifted_geomean([pi[b][s][i] for s in common], shift))
+        label = f"{a}/{b}" + (" (A/A)" if twin_of(b) == a else "")
+        if len(names) < 2:
+            rows.append(
+                f"| {label} | {len(names)} | - | - | - | - | - | too few instances |"
+            )
+            continue
+        st = ar.paired(xs, ys, shift)
+        diffs = [math.log(x + shift) - math.log(y + shift) for x, y in zip(xs, ys)]
+        per_instance[label] = dict(zip(names, diffs))
+        lo, hi = bootstrap_interval(diffs)
+        verdict = "better" if hi < 1.0 else "worse" if lo > 1.0 else "undecided"
+        span = f"{min(seeds)}" + (f"-{max(seeds)}" if max(seeds) > min(seeds) else "")
+        rows.append(
+            f"| {label} | {st.n} | {span} | {st.ratio:.3f} | [{lo:.3f}, {hi:.3f}] "
+            f"| {math.exp(median(diffs)):.3f} | {st.better}/{st.tied}/{st.worse} "
+            f"| {verdict} |"
+        )
+    if not rows:
+        return
+    print("\n### Paired comparisons\n")
+    print(
+        "Primal integral, numerator over denominator; lower is better.  Ratio:"
+        " exp(mean per-instance log-ratio), each instance's integral the SGM over"
+        " the seeds both arms ran.  CI: 95% percentile bootstrap over instances"
+        f" ({BOOTSTRAP_RESAMPLES} resamples, seed {BOOTSTRAP_SEED}).  Verdict:"
+        " better or worse when the interval excludes 1, else undecided.  An A/A"
+        " pair runs one binary under two labels: its interval is the noise.\n"
+    )
+    print(
+        "| pair | instances | seeds | ratio | 95% CI | median ratio "
+        "| better/tied/worse | verdict |\n|---|---|---|---|---|---|---|---|"
+    )
+    print("\n".join(rows))
+    if not per_instance:
+        return
+    print("\n### Paired log-ratio per instance\n")
+    print(
+        f"log((numerator + {shift:g}) / (denominator + {shift:g})); negative: the"
+        " numerator is better.\n"
+    )
+    print(f"| instance | {' | '.join(per_instance)} |")
+    print(f"|---|{'---|' * len(per_instance)}")
+    for i in instances:
+        cells = (f"{d[i]:+.3f}" if i in d else "-" for d in per_instance.values())
+        print(f"| {i} | {' | '.join(cells)} |")
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     """The harness's own summary of its arms, then every arm side by side and a per-run CSV."""
     output = os.path.abspath(args.output)
@@ -978,6 +1150,9 @@ def cmd_report(args: argparse.Namespace) -> None:
         die(f"no runs of {' '.join(absent)} in {output}")
     if not arms:
         die(f"no arm's runs in {output}")
+    unpaired = {a for p in args.pairs or () for a in p if a not in arms}
+    if unpaired:
+        die(f"--pairs names {' '.join(sorted(unpaired))}, not among the report's arms")
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     selection = ["--instances", args.instances] if args.instances else []
     if harness_arms:
@@ -1065,6 +1240,19 @@ def cmd_report(args: argparse.Namespace) -> None:
         "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
         " worse final objective than the reference arm."
     )
+    pi = {
+        a: {
+            s: {
+                i: metrics(r, z.get(i))["primal_integral"]
+                for i, r in runs.items()
+                if i in instances
+            }
+            for s, runs in results[a].items()
+        }
+        for a in arms
+    }
+    pairs = args.pairs or [p for p in COMPARISONS if p[0] in arms and p[1] in arms]
+    print_paired(ar, pi, pairs, instances)
     # What each arm ran, from the manifest of a tree `run` made.
     records = (read_manifest(output) or {}).get("arms", {})
     if records:
@@ -1158,7 +1346,12 @@ def main() -> None:
         help=f"default: {' '.join(DEFAULT_RUN_ARMS)}; an earlier stage's arms only "
         "from that stage's build (--build-dir)",
     )
-    run.add_argument("--seeds", type=int, nargs="+", default=[0], help="default: 0")
+    run.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        help="interleaved per instance (default: the suite's; smoke 0 1 2 3 4, full 0)",
+    )
     run.add_argument(
         "--workers",
         type=int,
@@ -1211,6 +1404,14 @@ def main() -> None:
         help="the arm wins and losses count against (default: %(default)s)",
     )
     report.add_argument(
+        "--pairs",
+        nargs="+",
+        metavar="A/B",
+        type=parse_pair,
+        help="arm pairs to compare, numerator first (default: those of "
+        "COMPARISONS whose arms the report has)",
+    )
+    report.add_argument(
         "--csv",
         help="per-run CSV (default: <output>/runs.csv for a tree `run` made)",
     )
@@ -1219,6 +1420,7 @@ def main() -> None:
     args.output = args.output or suite["output"]
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
+        args.seeds = list(dict.fromkeys(args.seeds or suite["seeds"]))
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:

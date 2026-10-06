@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,7 @@ RACE_ARMS = (
     "stage2",
     "stage3",
     "stage4",
+    "stage4-aa",
     "stage4-nobounds",
 )
 
@@ -155,6 +157,8 @@ class StagesCase(unittest.TestCase):
             "--vanilla": self.vanilla,
             "--build-dir": BUILD,
             "--lock": "",
+            # One seed unless a test names others (a later --seeds wins).
+            "--seeds": "0",
             **{"--" + k.replace("_", "-"): v for k, v in overrides.items()},
         }
         flat = (x for kv in opts.items() for x in kv)
@@ -207,10 +211,16 @@ class DryRun(StagesCase):
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         staged = os.path.join(out, "_harness")
         self.assertIn(f"stage  {PATCHED} -> {staged}/highs (all)", lines)
-        self.assertIn("jobs   3 (one harness process per pending instance)", lines)
+        self.assertIn(
+            "jobs   3 (one harness process per pending instance and seed, "
+            "one race per pending arm)",
+            lines,
+        )
+        self.assertIn("seeds  3 4 (interleaved per instance)", lines)
         self.assertIn("pending 2/2", lines)
-        self.assertEqual(len(cmds), 2)
-        for name, cmd in zip(("flugpl", "egout"), cmds):
+        runs = [(n, s) for n in ("flugpl", "egout") for s in ("3", "4")]
+        self.assertEqual(len(cmds), len(runs))
+        for (name, seed), cmd in zip(runs, cmds):
             self.assertEqual(cmd[0], sys.executable)
             self.assertEqual(cmd[1], f"{staged}/mip-heuristics/bench/run_benchmark.py")
             f = flags(cmd)
@@ -219,10 +229,12 @@ class DryRun(StagesCase):
             self.assertEqual(f["--configs"], ["all", "vanilla"])
             self.assertEqual(f["--threads"], ["10"])  # the default race: 8 seats + 2
             self.assertEqual(f["--time-limit"], ["7"])
-            self.assertEqual(f["--seeds"], ["3", "4"])
+            self.assertEqual(f["--seeds"], [seed])
             self.assertEqual(f["--output"], [out])
             self.assertEqual(f["--data-dir"], [os.path.abspath(INSTANCES)])
-            self.assertEqual(f["--instances"], [f"{staged}/runner/{name}.txt"])
+            self.assertEqual(
+                f["--instances"], [f"{staged}/runner/{name}.seed{seed}.txt"]
+            )
             self.assertIn("--skip-existing", f)
             self.assertIn("--interleave", f)
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
@@ -234,7 +246,8 @@ class DryRun(StagesCase):
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
-            "arms   vanilla all stage4 stage4-nobounds", proc.stdout.splitlines()
+            "arms   vanilla all stage4 stage4-aa stage4-nobounds",
+            proc.stdout.splitlines(),
         )
 
     def test_race_commands_carry_the_configuration(self) -> None:
@@ -249,9 +262,9 @@ class DryRun(StagesCase):
         self.assertTrue(staged[0].endswith(f" ({' '.join(RACE_ARMS)})"))
         binary = staged[0].split(" -> ")[1].split(" ")[0]
         self.assertRegex(binary, rf"^{out}/_harness/mip-concurrent-[0-9a-f]{{12}}$")
-        self.assertIn("races  1 at a time, 5 workers", lines)
+        self.assertIn("races  5 workers", lines)
         # One solve at a time by default.
-        self.assertIn("jobs   1 (one harness process per pending instance)", lines)
+        self.assertTrue(any(ln.startswith("jobs   1 (") for ln in lines), lines)
         cmds = [shlex.split(ln[2:]) for ln in lines if ln.startswith("$ ")]
         expected = [
             (name, arm_flags)
@@ -260,6 +273,7 @@ class DryRun(StagesCase):
                 [],
                 ["--no-exchange", "--no-heuristics"],
                 ["--no-heuristics"],
+                [],
                 [],
                 [],
                 [],
@@ -285,6 +299,56 @@ class DryRun(StagesCase):
             )
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
 
+    def test_runs_interleave_per_instance_and_seed(self) -> None:
+        # Per instance, per seed, every arm in turn: the HiGHS arms' harness
+        # process, then each race arm, so drift falls on every arm alike.
+        # A run already in the tree is skipped without changing the order.
+        out = os.path.join(self.dir, "out")
+        done = os.path.join(out, "stage4-nobounds", "seed1")
+        os.makedirs(done)
+        with open(os.path.join(done, "flugpl.log"), "w") as f:
+            f.write("done\n")
+        self.arms = ("all", "vanilla", "stage4", "stage4-nobounds")
+        proc = self.dry_run("--seeds", "0", "1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        order = []
+        for ln in proc.stdout.splitlines():
+            if not ln.startswith("$ "):
+                continue
+            cmd = shlex.split(ln[2:])
+            if cmd[0] == sys.executable:
+                f = flags(cmd)
+                name = os.path.basename(f["--instances"][0]).split(".")[0]
+                order.append((name, f["--seeds"][0], "highs"))
+            else:
+                model = os.path.basename(cmd[1]).split(".")[0]
+                arm = "stage4-nobounds" if "--no-bound-sharing" in cmd else "stage4"
+                order.append((model, cmd[cmd.index("--seed") + 1], arm))
+        self.assertEqual(
+            order,
+            [
+                ("flugpl", "0", "highs"),
+                ("flugpl", "0", "stage4"),
+                ("flugpl", "0", "stage4-nobounds"),
+                ("flugpl", "1", "highs"),
+                ("flugpl", "1", "stage4"),
+                ("egout", "0", "highs"),
+                ("egout", "0", "stage4"),
+                ("egout", "0", "stage4-nobounds"),
+                ("egout", "1", "highs"),
+                ("egout", "1", "stage4"),
+                ("egout", "1", "stage4-nobounds"),
+            ],
+        )
+
+    def test_smoke_suite_runs_five_seeds(self) -> None:
+        args = self.run_args("--dry-run")
+        i = args.index("--seeds")
+        proc = stages(*args[:i], *args[i + 2 :])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("seeds  0 1 2 3 4 (interleaved per instance)", proc.stdout)
+        self.assertEqual(proc.stdout.count("$ "), 2 * 5)
+
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")
         for arm in ("all", "vanilla"):
@@ -294,8 +358,8 @@ class DryRun(StagesCase):
         proc = self.dry_run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("pending 1/2", proc.stdout)
-        self.assertNotIn("flugpl.txt", proc.stdout)
-        self.assertIn("egout.txt", proc.stdout)
+        self.assertNotIn("flugpl.seed0.txt", proc.stdout)
+        self.assertIn("egout.seed0.txt", proc.stdout)
 
 
 class Failures(StagesCase):
@@ -412,7 +476,7 @@ class Resume(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
-        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10, 10, 10, 10), strict=True):
+        for arm, threads in zip(RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10), strict=True):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)
             self.assertEqual(record["threads"], threads)
@@ -458,6 +522,27 @@ class Resume(StagesCase):
         self.assertFails(proc, "a stage's arms share one binary")
         self.assertIn("new --output", proc.stderr)
 
+    def test_aa_twin_runs_its_arms_staged_binary(self) -> None:
+        # The A/A control joins a tree its arm is in without a build: it runs
+        # that arm's staged binary, so the two are one binary by construction.
+        self.arms = ("stage4",)
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.arms = ("stage4-aa",)
+        nobuild = os.path.join(self.dir, "nobuild")
+        staged = self.manifest()["arms"]["stage4"]["binary"]
+        proc = self.dry_run(build_dir=nobuild)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"twin   stage4-aa runs stage4's {staged}", proc.stdout)
+        self.assertNotIn("stage  ", proc.stdout)
+        # Held to its arm's record before it has one of its own.
+        proc = self.dry_run("--workers", "4", build_dir=nobuild)
+        self.assertFails(proc, "stage4-aa workers: tree has 8, this run has 4")
+        proc = self.stages_run("--wall-time-budget", "0", build_dir=nobuild)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        arms = self.manifest()["arms"]
+        self.assertEqual(arms["stage4-aa"], arms["stage4"])
+
     def test_manifest_records_every_invocation(self) -> None:
         proc = self.stages_run(
             "--wall-time-budget", "0", "--jobs", "3", "--seeds", "0", "1"
@@ -484,7 +569,7 @@ class RunFailure(StagesCase):
             vanilla=broken, time_limit="5", instances=self.instance_list("flugpl")
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("flugpl: FAILED", proc.stdout)
+        self.assertIn("flugpl seed0: FAILED", proc.stdout)
         err = os.path.join(self.dir, "out", "vanilla", "seed0", "flugpl.log.err")
         self.assertTrue(os.path.exists(err))
 
@@ -978,6 +1063,129 @@ class RaceScoring(unittest.TestCase):
         rows = arm_rows(proc.stdout)
         self.assertEqual(rows["all"][5:], ["1", "1"])
         self.assertEqual(rows["stage1"][5:], ["-", "-"])
+
+
+# ── paired comparisons ───────────────────────────────────────────────────────
+#
+# Race logs over three seeds, each one incumbent at z* at time t: p = 2 on
+# [0, t), 0 after, so a run's primal integral is 2t / T.  `stage4-aa` repeats
+# `stage4` log for log (the A/A control); `stage3` is worse on every instance
+# and has only seeds 0 and 1, so stage4/stage3 pairs on those two.
+PAIRED_TIMES = {
+    # instance: stage4's t per seed 0, 1, 2; stage3's t factor
+    "30n20b8": ((5, 10, 20), 2.0),
+    "air05": ((1, 2, 4), 3.0),
+    "neos-911970": ((10, 10, 10), 1.5),
+    "p200x1188c": ((25, 5, 15), 1.2),
+}
+SHIFT = 0.001
+
+
+def log_ratio(a: list[float], b: list[float]) -> float:
+    """Per instance: log of the shifted ratio of the two arms' seed SGMs."""
+    return math.log(sgm(a, SHIFT) + SHIFT) - math.log(sgm(b, SHIFT) + SHIFT)
+
+
+def paired_rows(stdout: str) -> dict[str, list[str]]:
+    """The paired table's cells after the pair, by pair."""
+    table = stdout.split("### Paired comparisons", 1)[1].split("###", 1)[0]
+    return {
+        m.group(1): m.group(2).split(" | ")
+        for m in re.finditer(r"^\| ([\w/ ()-]+?) \| (.*) \|$", table, re.MULTILINE)
+        if m.group(1) != "pair"
+    }
+
+
+class PairedScoring(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tree = self.tmp.name
+        self.pi: dict[str, dict[str, list[float]]] = {}
+        for inst, (times, factor) in PAIRED_TIMES.items():
+            for arm, seeds in (
+                ("stage4", times),
+                ("stage4-aa", times),
+                ("stage3", [t * factor for t in times[:2]]),
+            ):
+                self.pi.setdefault(arm, {})[inst] = [2 * t / T for t in seeds]
+                for seed, t in enumerate(seeds):
+                    path = os.path.join(self.tree, arm, f"seed{seed}")
+                    os.makedirs(path, exist_ok=True)
+                    with open(os.path.join(path, f"{inst}.log"), "w") as f:
+                        f.write(race_log([(t, Z_STAR[inst])], "time limit", T))
+
+    def report(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        return stages(
+            "report",
+            "--output",
+            self.tree,
+            "--time-limit",
+            f"{T:g}",
+            "--csv",
+            os.path.join(self.tree, "runs.csv"),
+            "--build-dir",
+            BUILD,
+            *extra,
+        )
+
+    def test_paired_intervals_and_the_aa_control(self) -> None:
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = paired_rows(proc.stdout)
+        # The default pairs the tree has, in COMPARISONS order.
+        self.assertEqual(list(rows), ["stage4/stage3", "stage4/stage4-aa (A/A)"])
+
+        # stage4 against stage3 on the two seeds both ran.
+        diffs = [
+            log_ratio(self.pi["stage4"][i][:2], self.pi["stage3"][i])
+            for i in PAIRED_TIMES
+        ]
+        n, seeds, ratio, ci, med, counts, verdict = rows["stage4/stage3"]
+        self.assertEqual((n, seeds), ("4", "2"))
+        # Printed to three decimals.
+        self.assertAlmostEqual(float(ratio), math.exp(sum(diffs) / 4), delta=6e-4)
+        self.assertAlmostEqual(
+            float(med), math.exp(statistics.median(diffs)), delta=6e-4
+        )
+        lo, hi = map(float, ci.strip("[]").split(", "))
+        # A bootstrap mean lies between the smallest and largest log-ratio,
+        # and every one is negative, so the interval excludes 1.
+        self.assertLessEqual(math.exp(min(diffs)) - 5e-4, lo)
+        self.assertLessEqual(lo, float(ratio))
+        self.assertLessEqual(float(ratio), hi)
+        self.assertLessEqual(hi, math.exp(max(diffs)) + 5e-4)
+        self.assertLess(hi, 1.0)
+        self.assertEqual((counts, verdict), ("4/0/0", "better"))
+
+        # The A/A control: identical runs, so no difference at all.
+        self.assertEqual(
+            rows["stage4/stage4-aa (A/A)"],
+            ["4", "3", "1.000", "[1.000, 1.000]", "1.000", "0/4/0", "undecided"],
+        )
+
+        # Per instance, the log-ratio of each pair.
+        table = proc.stdout.split("### Paired log-ratio per instance", 1)[1]
+        for inst, d in zip(PAIRED_TIMES, diffs):
+            self.assertRegex(table, rf"(?m)^\| {inst} \| {d:+.3f} \| \+0\.000 \|$")
+
+        # Deterministic: the bootstrap is seeded.
+        self.assertEqual(self.report().stdout, proc.stdout)
+
+    def test_named_pairs(self) -> None:
+        proc = self.report("--pairs", "stage3/stage4")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = paired_rows(proc.stdout)
+        self.assertEqual(list(rows), ["stage3/stage4"])
+        self.assertEqual(rows["stage3/stage4"][5:], ["0/0/4", "worse"])
+
+    def test_refused_pairs(self) -> None:
+        proc = self.report("--pairs", "stage4/all")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--pairs names all, not among the report's arms", proc.stderr)
+        proc = self.report("--pairs", "stage4")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("is not A/B", proc.stderr)
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
