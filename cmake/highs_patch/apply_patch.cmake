@@ -48,7 +48,8 @@ endif()
 # Version 4: the terminated-restart guard in evaluateRootNode (Stage 3).
 # Version 5: Stage 4, switchable dual presolve reductions (#26) and the
 #            bound exchange (#25, #28, #29).
-set(PATCH_VERSION "5")
+# Version 6: presolve polls the race's stop (#37).
+set(PATCH_VERSION "6")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -343,7 +344,7 @@ if(_found EQUAL -1)
     set(_anchor "  /**\n   * @brief Set the callback method to use for HiGHS\n   */\n")
     mc_replace_once(HIGHS_H_CONTENT
       "${_anchor}"
-      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in sub-MIPs, RINS/RENS, strong\n   * branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  LPs solved\n   * by IPX or HiPO, and the separate Highs instances of mip-heuristics'\n   * heuristics (its FPR LP, PDLP), do not poll it: they end on the time\n   * limit, and the MIP stops at its next limit check.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
+      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in presolve, sub-MIPs, RINS/RENS,\n   * strong branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  LPs solved\n   * by IPX or HiPO, and the separate Highs instances of mip-heuristics'\n   * heuristics (its FPR LP, PDLP), do not poll it: they end on the time\n   * limit, and the MIP stops at its next limit check.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
       "the terminator setters in Highs.h (#17)")
     mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the terminator setters in Highs.h (#17)")
     file(WRITE "${SOURCE_DIR}/highs/Highs.h" "${HIGHS_H_CONTENT}")
@@ -1298,4 +1299,54 @@ if(_found EQUAL -1)
     message(STATUS "Applied the main loop's bound exchange (#28, #29) to HighsMipSolver.cpp")
 else()
     message(STATUS "Main loop's bound exchange (#28, #29) already in HighsMipSolver.cpp, skipping")
+endif()
+
+# ── HPresolve.cpp, HighsMipSolver.cpp: presolve polls the race's stop (#37) ──
+# Presolve checked only the clock, so a worker in its initial or a restart
+# presolve ran it to the end after the race had stopped, and the race waited
+# for it at the join.  The MIP solver's terminator (#17) now ends presolve
+# wherever the time limit does: in `checkTimeLimit` (every 1024 reductions and
+# in strengthenInequalities) and in probing's own clock check, the longest
+# stretch of presolve on large binary models.  A stopped presolve keeps the
+# reductions it made, as a timed-out one does; `terminatorTerminated()` also
+# records the stop as the solver's termination status, which the restart
+# paths test (`terminate()`).  After the initial presolve the solve then ends
+# interrupted at once, beside the time limit's test, instead of running setup
+# first; after a restart presolve `performRestart` runs setup, as it must to
+# leave a consistent domain, and its existing `terminate()` return ends it.
+# Probing stops its own profiling clock before returning; the time limit's
+# return there leaves it running, upstream.
+file(READ "${PRESOLVE_DIR}/HPresolve.cpp" HPRESOLVE_CONTENT)
+set(_key "mip-concurrent #37")
+string(FIND "${HPRESOLVE_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HPresolve::Result HPresolve::checkTimeLimit() {\n  assert(timer);\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the MIP solver's terminator ends presolve as the clock does.\n  if (mipsolver != nullptr && mipsolver->mipdata_->terminatorTerminated())\n    return Result::kStopped;\n"
+        "the stop in HPresolve::checkTimeLimit (#37)")
+    set(_anchor "      // Check for timeout\n      tt = this->timer->read();\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+        "      // ${_key}: the MIP solver's terminator ends probing.\n      if (mipsolver->mipdata_->terminatorTerminated()) {\n        mipsolver->profiling_->stop(kMipClockProbingPresolve);\n        return Result::kStopped;\n      }\n\n${_anchor}"
+        "the stop in runProbing (#37)")
+    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 2 "HPresolve.cpp"
+        "presolve's poll of the stop (#37)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
+    message(STATUS "Applied presolve's poll of the stop (#37) to HPresolve.cpp")
+else()
+    message(STATUS "Presolve's poll of the stop (#37) already in HPresolve.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
+string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      timer_.read() >= options_mip_->time_limit)\n    modelstatus_ = HighsModelStatus::kTimeLimit;\n")
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: so has a stop, polled in presolve or arriving after it.\n  if (modelstatus_ == HighsModelStatus::kNotset &&\n      mipdata_->terminatorTerminated())\n    modelstatus_ = HighsModelStatus::kHighsInterrupt;\n"
+        "the stop after presolve in HighsMipSolver::run (#37)")
+    mc_expect("${MIP_SOLVER_CPP_CONTENT}" "${_key}" 1 "HighsMipSolver.cpp"
+        "the stop after presolve (#37)")
+    file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${MIP_SOLVER_CPP_CONTENT}")
+    message(STATUS "Applied the stop after presolve (#37) to HighsMipSolver.cpp")
+else()
+    message(STATUS "Stop after presolve (#37) already in HighsMipSolver.cpp, skipping")
 endif()

@@ -425,8 +425,7 @@ SubMipRun run_sub_mip(const HighsLp& model, HighsInt max_nodes, int stop_at_line
 
 TEST_CASE("a sub-MIP inherits its parent's terminated terminator and stops at once",
           "[highs][termination]") {
-    // Its first limit check, after presolve and setup and before the root
-    // LP, ends it.
+    // Its presolve's first poll ends it, before setup and the root LP.
     const SubMipRun run = run_sub_mip(market_split(5, 40), kHighsIInf, 0);
     REQUIRE(run.parent_status == HighsModelStatus::kHighsInterrupt);
     CHECK(run.status == HighsModelStatus::kHighsInterrupt);
@@ -548,4 +547,114 @@ TEST_CASE("a stop before the root's restart ends the solve", "[highs][terminatio
     }).join();
     CHECK(restarted_after_stop);
     CHECK(status == HighsModelStatus::kHighsInterrupt);
+}
+
+namespace {
+
+// A top-level HighsMipSolver, built as run_sub_mip builds its parent, with a
+// timeless log on a fresh one-thread scheduler, as a worker's solve runs.
+// With `stop_at` set, the stop is stored, as the race's stop bridge does,
+// from the log callback at the first line containing it, and `reductions`
+// is the postsolve stack's length once the solve has ended.  With `stop_at`
+// empty the solve runs to its end, and `reductions` is that length at the
+// first line containing `measure_at`: a line setup logs once a presolve has
+// ended.  Presolve is deterministic under a timeless log, so the two runs
+// reach the trigger line in the same state.
+struct PresolveRun {
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    int64_t nodes = -1;
+    std::size_t reductions = 0;
+    bool stopped = false;  // the trigger line was logged and the stop stored
+    std::string log;
+};
+
+PresolveRun run_mip(const HighsLp& model, const std::string& stop_at,
+                    const std::string& measure_at) {
+    PresolveRun run;
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", true);
+        highs.setOptionValue("log_to_console", false);
+        highs.setOptionValue("timeless_log", true);
+        highs.setOptionValue("threads", HighsInt{1});
+        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        HighsProfiling profiling;
+        highs.initializeProfiling(&profiling);
+        HighsCallback callback(&highs);
+        HighsSolution none;
+        none.value_valid = false;
+        HighsMipSolver solver(callback, highs.getOptions(), model, none);
+        solver.setProfiling(&profiling);
+        solver.initialiseTerminator(1, 0, &record);
+        bool measured = false;
+        // Called on this thread only, from the solver's logging.
+        highs.setCallback([&](int /*type*/, const std::string& message,
+                              const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
+                              void* /*data*/) {
+            run.log += message;
+            if (!stop_at.empty() && !run.stopped && message.contains(stop_at)) {
+                run.stopped = true;
+                record.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+            }
+            if (stop_at.empty() && !measured && message.contains(measure_at)) {
+                measured = true;
+                run.reductions = solver.mipdata_->postSolveStack.numReductions();
+            }
+        });
+        highs.startCallback(kCallbackLogging);
+        solver.run();
+        run.status = solver.modelstatus_;
+        run.nodes = solver.mipdata_->num_nodes;
+        if (!stop_at.empty()) {
+            run.reductions = solver.mipdata_->postSolveStack.numReductions();
+        } else {
+            REQUIRE(measured);
+        }
+        highs.clearProfiling();
+    }).join();
+    return run;
+}
+
+}  // namespace
+
+TEST_CASE("a stop during the initial presolve ends the solve there", "[highs][termination]") {
+    // The stop lands at presolve's first log line, before any reduction.
+    // Presolve polls it with its clock and ends early, keeping what it has
+    // reduced; the solve then ends interrupted before setup.  Unstopped,
+    // the same presolve goes on to more reductions, so fewer is presolve
+    // cut short, not a stop after it.
+    const HighsLp model = read("egout.mps");
+    const PresolveRun full = run_mip(model, "", "Solving MIP model with");
+    REQUIRE(full.status == HighsModelStatus::kOptimal);
+    const PresolveRun stopped = run_mip(model, "Presolving model", "");
+    INFO(stopped.log);
+    REQUIRE(stopped.stopped);
+    CHECK(stopped.status == HighsModelStatus::kHighsInterrupt);
+    CHECK(stopped.nodes == 0);
+    CHECK(stopped.reductions < full.reductions);
+    // Ended after presolve, as the time limit ends it, not in setup.
+    CHECK(stopped.log.contains("Presolve: " +
+                               Highs{}.modelStatusToString(HighsModelStatus::kHighsInterrupt)));
+}
+
+TEST_CASE("a stop at the root's restart cuts its presolve short", "[highs][termination]") {
+    // rgn restarts its root, logging the restart just before it
+    // re-presolves; that presolve logs nothing, so the stop lands at the
+    // restart's line.  Unstopped, setup logs the restarted model once that
+    // presolve has ended, having reduced it further.  Stopped, the restart
+    // ends before those reductions are all made: without the poll the
+    // presolve finished and the stop ended the solve in setup.
+    const HighsLp model = read("rgn.mps");
+    const PresolveRun at_restart = run_mip(model, "", "restarting");
+    const PresolveRun full = run_mip(model, "", "Model after restart has");
+    REQUIRE(full.status == HighsModelStatus::kOptimal);
+    REQUIRE(full.reductions > at_restart.reductions);
+    const PresolveRun stopped = run_mip(model, "restarting", "");
+    INFO(stopped.log);
+    REQUIRE(stopped.stopped);
+    CHECK(stopped.status == HighsModelStatus::kHighsInterrupt);
+    CHECK(stopped.nodes == 0);
+    CHECK(stopped.reductions < full.reductions);
 }
