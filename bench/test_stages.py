@@ -557,7 +557,16 @@ class Resume(StagesCase):
         proc = self.stages_run("--wall-time-budget", "0", build_dir=nobuild)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         arms = self.manifest()["arms"]
-        self.assertEqual(arms["stage4-aa"], arms["stage4"])
+        self.assertEqual(arms["stage4"]["seed_offset"], 0)
+        self.assertEqual(arms["stage4-aa"], arms["stage4"] | {"seed_offset": 1000})
+
+        # A tree whose twin ran at another seed offset is refused.
+        manifest = self.manifest()
+        manifest["arms"]["stage4-aa"]["seed_offset"] = 7
+        with open(os.path.join(self.out, "_harness", "manifest.json"), "w") as f:
+            json.dump(manifest, f)
+        proc = self.dry_run(build_dir=nobuild)
+        self.assertFails(proc, "stage4-aa seed_offset: tree has 7, this run has 1000")
 
     def test_manifest_records_every_invocation(self) -> None:
         proc = self.stages_run(

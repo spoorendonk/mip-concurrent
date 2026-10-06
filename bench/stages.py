@@ -85,9 +85,8 @@ STAGE_ARMS = {
     "stage4-nobounds": ("--no-bound-sharing",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
-# the same flags and the same binary (a stage's arms share one), so the
-# pair's difference is run-to-run noise alone.  Placed after the arm, so the
-# two run back to back on each (instance, seed).
+# the same flags and the same binary (a stage's arms share one), at an offset
+# seed (AA_SEED_OFFSET), so the pair's difference is the noise two arms see.
 AA_SUFFIX = "-aa"
 RACE_ARMS = {
     name: flags
@@ -320,13 +319,19 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
     compare("time_limit", manifest["time_limit"], tl)
     for arm, binary in arms.items():
         # An A/A twin joining the tree is held to its arm's record.
-        known = manifest["arms"].get(arm) or manifest["arms"].get(twin_of(arm))
+        own = manifest["arms"].get(arm)
+        known = own or manifest["arms"].get(twin_of(arm))
         if known is None:
             continue
         compare(f"{arm} sha256", known["sha256"], sha256(binary))
         if arm in RACE_ARMS:
             compare(f"{arm} args", known["args"], list(RACE_ARMS[arm]))
             compare(f"{arm} workers", known["workers"], workers)
+            if own is not None:
+                # A record from before the A/A control has no offset: 0.
+                compare(
+                    f"{arm} seed_offset", own.get("seed_offset", 0), seed_offset(arm)
+                )
     for arm, known in manifest["arms"].items():
         if arm in HARNESS_ARMS:
             compare(f"{arm} threads", known["threads"], highs_threads(workers))
@@ -345,6 +350,11 @@ def stage_prefix(arm: str) -> str:
 def twin_of(arm: str) -> str | None:
     """The arm an A/A twin repeats: `stage4` for `stage4-aa`; None for another arm."""
     return arm.removesuffix(AA_SUFFIX) if arm.endswith(AA_SUFFIX) else None
+
+
+def seed_offset(arm: str) -> int:
+    """What a race arm adds to the seed it is logged under: AA_SEED_OFFSET for a twin."""
+    return AA_SEED_OFFSET if twin_of(arm) else 0
 
 
 def check_stage_binary(known: dict, new: dict[str, str]) -> None:
@@ -399,6 +409,7 @@ def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, objec
         record |= {
             "args": list(RACE_ARMS[arm]),
             "workers": workers,
+            "seed_offset": seed_offset(arm),
             "threads": race_threads(arm, workers),
             "mip_heuristics": pin,
             "mip_concurrent": checkout_state(),
@@ -573,7 +584,7 @@ def race_command(
         str(args.workers),
         "--seed",
         # Logged under `seed`, so it pairs with its arm's run there.
-        str(seed + (AA_SEED_OFFSET if twin_of(arm) else 0)),
+        str(seed + seed_offset(arm)),
         *RACE_ARMS[arm],
     ]
 
@@ -638,9 +649,9 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     # as one harness process, `None`, then each race arm), so the arms an
     # instance compares run minutes apart and slow drift (thermal state,
     # background load) falls on all of them alike, not on one arm's block.
-    # The race arms' order rotates with the seed, so no arm always runs in
-    # the same place, right after the HiGHS arms or right before the next
-    # instance.
+    # Only the race arms' order rotates with the seed, so no race arm always
+    # runs in the same place, right after the HiGHS arms or right before the
+    # next instance; the HiGHS arms' process always runs first.
     def units(seed: int) -> list[str | None]:
         k = seed % len(race_arms) if race_arms else 0
         return [
@@ -737,7 +748,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         if a in built and (a == "all" or not os.path.exists(staged[a])):
             shutil.copy2(binaries[a], staged[a])
         if a in from_tree:
-            manifest["arms"][a] = dict(from_tree[a])
+            manifest["arms"][a] = from_tree[a] | {"seed_offset": seed_offset(a)}
         elif a not in manifest["arms"]:
             manifest["arms"][a] = arm_record(a, staged[a], pin, args.workers)
     instance_list = os.path.abspath(
