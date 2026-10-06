@@ -10,6 +10,7 @@
 #include "Highs.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
+#include "lp_data/HighsModelUtils.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "original_model.h"
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stop_token>
@@ -321,6 +323,41 @@ TEST_CASE("a terminator set before the run stops the MIP at its first limit chec
 
 namespace {
 
+// A top-level HighsMipSolver as a worker runs one: a timeless log (one line
+// per display call) on a fresh one-thread scheduler, profiled, `record` its
+// terminator, and every log line handed to `on_log`.  The log fixes points
+// in a solve by its own effort, not by the clock.  Build, run and destroy it
+// on the solve's own thread; members go in reverse, the solver first.
+struct WorkerMip {
+    Highs highs;
+    HighsProfiling profiling;
+    HighsCallback callback{&highs};
+    HighsSolution none;
+    std::optional<HighsMipSolver> solver;
+
+    WorkerMip(const HighsLp& model, std::atomic<HighsModelStatus>& record, HighsInt max_nodes,
+              std::function<void(const std::string&)> on_log) {
+        highs.setOptionValue("output_flag", true);
+        highs.setOptionValue("log_to_console", false);
+        highs.setOptionValue("timeless_log", true);
+        highs.setOptionValue("mip_min_logging_interval", 0.0);
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("mip_max_nodes", max_nodes);
+        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        highs.setCallback([on_log = std::move(on_log)](int /*type*/, const std::string& message,
+                                                       const HighsCallbackOutput* /*out*/,
+                                                       HighsCallbackInput* /*in*/,
+                                                       void* /*data*/) { on_log(message); });
+        highs.startCallback(kCallbackLogging);
+        highs.initializeProfiling(&profiling);
+        none.value_valid = false;
+        solver.emplace(callback, highs.getOptions(), model, none);
+        solver->setProfiling(&profiling);
+        solver->initialiseTerminator(1, 0, &record);
+    }
+};
+
 // A sub-MIP as HiGHS's solveSubMip (HighsPrimalHeuristics.cpp) builds one:
 // a HighsMipSolver with `submip` set, one level down, sharing its parent's
 // callback and profiling, its terminator taken from the parent's through
@@ -354,46 +391,22 @@ SubMipRun run_sub_mip(const HighsLp& model, HighsInt max_nodes, int stop_at_line
     std::atomic<HighsModelStatus> record{HighsModelStatus::kHighsInterrupt};
     std::atomic<bool> request{false};
     std::jthread([&] {
-        Highs highs;
-        highs.setOptionValue("output_flag", true);
-        highs.setOptionValue("log_to_console", false);
-        highs.setOptionValue("timeless_log", true);
-        highs.setOptionValue("mip_min_logging_interval", 0.0);
-        highs.setOptionValue("threads", HighsInt{1});
-        highs.setOptionValue("mip_max_nodes", max_nodes);
-        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
-        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
-        // Called on this thread only, from the solvers' logging.
         bool counting = false;
-        highs.setCallback([&](int /*type*/, const std::string& message,
-                              const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
-                              void* /*data*/) {
-            if (!counting) {
-                return;
-            }
-            if (++run.lines == stop_at_line) {
+        WorkerMip mip(model, record, max_nodes, [&](const std::string& message) {
+            if (counting && ++run.lines == stop_at_line) {
                 run.trigger_line = message;
                 request.store(true, std::memory_order_release);
                 request.notify_one();
             }
         });
-        highs.startCallback(kCallbackLogging);
-        HighsProfiling profiling;
-        highs.initializeProfiling(&profiling);
-        HighsCallback callback(&highs);
-        HighsSolution none;
-        none.value_valid = false;
-
-        HighsMipSolver parent(callback, highs.getOptions(), model, none);
-        parent.setProfiling(&profiling);
-        parent.initialiseTerminator(1, 0, &record);
+        HighsMipSolver& parent = *mip.solver;
         parent.run();
         run.parent_status = parent.modelstatus_;
 
-        HighsMipSolver sub(callback, highs.getOptions(), model, none, /*submip=*/true,
+        HighsMipSolver sub(mip.callback, mip.highs.getOptions(), model, mip.none, /*submip=*/true,
                            /*submip_level=*/1);
         sub.initialiseTerminator(parent);
-        sub.setProfiling(&profiling);
+        sub.setProfiling(&mip.profiling);
         std::jthread stopper;
         if (stop_at_line > 0) {
             record.store(HighsModelStatus::kNotset, std::memory_order_release);
@@ -416,7 +429,6 @@ SubMipRun run_sub_mip(const HighsLp& model, HighsInt max_nodes, int stop_at_line
         run.termination_status = sub.terminationStatus();
         run.nodes = sub.mipdata_->num_nodes;
         run.lp_iterations = sub.mipdata_->total_lp_iterations;
-        highs.clearProfiling();
     }).join();
     return run;
 }
@@ -551,15 +563,12 @@ TEST_CASE("a stop before the root's restart ends the solve", "[highs][terminatio
 
 namespace {
 
-// A top-level HighsMipSolver, built as run_sub_mip builds its parent, with a
-// timeless log on a fresh one-thread scheduler, as a worker's solve runs.
-// With `stop_at` set, the stop is stored, as the race's stop bridge does,
-// from the log callback at the first line containing it, and `reductions`
-// is the postsolve stack's length once the solve has ended.  With `stop_at`
-// empty the solve runs to its end, and `reductions` is that length at the
-// first line containing `measure_at`: a line setup logs once a presolve has
-// ended.  Presolve is deterministic under a timeless log, so the two runs
-// reach the trigger line in the same state.
+// A WorkerMip's solve to its end.  With `stop_at` set, the stop is stored, as the race's stop
+// bridge does, from the log callback at the first line containing it, and `reductions` is the
+// postsolve stack's length once the solve has ended.  With `stop_at` empty the solve runs to its
+// end, and `reductions` is that length at the first line containing `measure_at`: a line setup logs
+// once a presolve has ended.  Presolve is deterministic under a timeless log, so the two runs reach
+// the trigger line in the same state.
 struct PresolveRun {
     HighsModelStatus status = HighsModelStatus::kNotset;
     int64_t nodes = -1;
@@ -573,26 +582,9 @@ PresolveRun run_mip(const HighsLp& model, const std::string& stop_at,
     PresolveRun run;
     std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
     std::jthread([&] {
-        Highs highs;
-        highs.setOptionValue("output_flag", true);
-        highs.setOptionValue("log_to_console", false);
-        highs.setOptionValue("timeless_log", true);
-        highs.setOptionValue("threads", HighsInt{1});
-        REQUIRE(highs.passModel(model) == HighsStatus::kOk);
-        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
-        HighsProfiling profiling;
-        highs.initializeProfiling(&profiling);
-        HighsCallback callback(&highs);
-        HighsSolution none;
-        none.value_valid = false;
-        HighsMipSolver solver(callback, highs.getOptions(), model, none);
-        solver.setProfiling(&profiling);
-        solver.initialiseTerminator(1, 0, &record);
+        const HighsMipSolver* solver = nullptr;  // set before it logs
         bool measured = false;
-        // Called on this thread only, from the solver's logging.
-        highs.setCallback([&](int /*type*/, const std::string& message,
-                              const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
-                              void* /*data*/) {
+        WorkerMip mip(model, record, kHighsIInf, [&](const std::string& message) {
             run.log += message;
             if (!stop_at.empty() && !run.stopped && message.contains(stop_at)) {
                 run.stopped = true;
@@ -600,19 +592,18 @@ PresolveRun run_mip(const HighsLp& model, const std::string& stop_at,
             }
             if (stop_at.empty() && !measured && message.contains(measure_at)) {
                 measured = true;
-                run.reductions = solver.mipdata_->postSolveStack.numReductions();
+                run.reductions = solver->mipdata_->postSolveStack.numReductions();
             }
         });
-        highs.startCallback(kCallbackLogging);
-        solver.run();
-        run.status = solver.modelstatus_;
-        run.nodes = solver.mipdata_->num_nodes;
+        solver = &*mip.solver;
+        mip.solver->run();
+        run.status = solver->modelstatus_;
+        run.nodes = solver->mipdata_->num_nodes;
         if (!stop_at.empty()) {
-            run.reductions = solver.mipdata_->postSolveStack.numReductions();
+            run.reductions = solver->mipdata_->postSolveStack.numReductions();
         } else {
             REQUIRE(measured);
         }
-        highs.clearProfiling();
     }).join();
     return run;
 }
@@ -636,7 +627,7 @@ TEST_CASE("a stop during the initial presolve ends the solve there", "[highs][te
     CHECK(stopped.reductions < full.reductions);
     // Ended after presolve, as the time limit ends it, not in setup.
     CHECK(stopped.log.contains("Presolve: " +
-                               Highs{}.modelStatusToString(HighsModelStatus::kHighsInterrupt)));
+                               utilModelStatusToString(HighsModelStatus::kHighsInterrupt)));
 }
 
 TEST_CASE("a stop at the root's restart cuts its presolve short", "[highs][termination]") {
