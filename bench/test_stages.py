@@ -1280,7 +1280,7 @@ class EndToEnd(StagesCase):
         self.assertIn("0/2 instances pending", proc.stdout)
         for arm in HARNESS_ARMS:
             with open(os.path.join(out, arm, "seed0", "flugpl.log")) as f:
-                self.assertIn("Thread count 1 ", f.read())
+                self.assertIn("Thread count 4 ", f.read())  # --workers 2, + 2
 
         proc = stages("report", "--output", out)
         self.assertEqual(proc.returncode, 0, proc.stderr)
