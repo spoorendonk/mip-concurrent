@@ -205,6 +205,7 @@ add_library(mip_concurrent_highs STATIC
     src/highs_heuristic_worker.h
     src/highs_lns_worker.cpp
     src/highs_lns_worker.h
+    src/highs_original_model.h
     src/highs_portfolio.h
     src/highs_run.h
     src/highs_worker.cpp

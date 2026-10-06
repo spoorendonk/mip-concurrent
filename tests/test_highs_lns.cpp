@@ -85,7 +85,8 @@ SubSolveResult solve(const HighsLp& model, std::span<const Fixing> fixings, doub
                      const std::function<void()>& on_new_best = {}) {
     SubSolveResult result;
     std::jthread([&] {
-        result = mip_concurrent::solve_neighbourhood(model, fixings, cutoff, limits, kSeed, pool,
+        result = mip_concurrent::solve_neighbourhood(model, fixings, cutoff, limits, kSeed,
+                                                     pool.model().feasibility_tolerance, pool,
                                                      kWorker, stop, kNoDeadline, on_new_best);
     }).join();
     return result;
@@ -329,7 +330,8 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
     mip_concurrent::WorkerResult result;
     std::jthread([&] {
         result = mip_concurrent::run_lns_worker(model, config, stop.get_token(), guard, pool,
-                                                kWorker, [&stop] { stop.request_stop(); });
+                                                kWorker, pool.model().feasibility_tolerance,
+                                                [&stop] { stop.request_stop(); });
     }).join();
 
     REQUIRE(stop.stop_requested());
@@ -352,7 +354,8 @@ TEST_CASE("the LNS worker stopped before it starts runs no neighbourhood", "[hig
     stop.request_stop();
     const mip_concurrent::WorkerConfig config{.kind = mip_concurrent::WorkerKind::kLns};
     const mip_concurrent::WorkerResult result =
-        mip_concurrent::run_lns_worker(model, config, stop.get_token(), kNoDeadline, pool, kWorker);
+        mip_concurrent::run_lns_worker(model, config, stop.get_token(), kNoDeadline, pool, kWorker,
+                                       pool.model().feasibility_tolerance);
     CHECK(result.status == mip_concurrent::WorkerStatus::kStopped);
     CHECK(result.lns[0].tried == 0);
     CHECK(result.solution.empty());

@@ -1,6 +1,7 @@
 // The race's mechanism with stand-in workers, no engine: results land by
 // index, one stop signal reaches every worker whoever requests it, the time
-// limit requests it, a finished worker does not, and an escaping exception
+// limit requests it and is reported only when it, not an earlier stop, ended
+// the race, a finished worker does not, and an escaping exception
 // stops the rest and reaches the caller.  No wall-clock outcome is asserted.
 
 #include "race.h"
@@ -17,6 +18,7 @@
 #include <vector>
 
 using mip_concurrent::race;
+using mip_concurrent::RaceRun;
 using mip_concurrent::WorkerResult;
 using mip_concurrent::WorkerStatus;
 
@@ -40,7 +42,7 @@ TEST_CASE("race returns each worker's result at its index", "[race]") {
     const std::vector<WorkerResult> results =
         race(kWorkers, kUnlimited, {}, [](std::size_t worker, const std::stop_token&) {
             return WorkerResult{.status = WorkerStatus::kOptimal, .detail = std::to_string(worker)};
-        });
+        }).workers;
     REQUIRE(results.size() == kWorkers);
     for (std::size_t i = 0; i < kWorkers; ++i) {
         CHECK(results[i].status == WorkerStatus::kOptimal);
@@ -61,7 +63,7 @@ TEST_CASE("one stop request ends every worker", "[race]") {
         race(kWorkers, kUnlimited, stop, [&](std::size_t, const std::stop_token& token) {
             started.count_down();
             return wait_for_stop(token);
-        });
+        }).workers;
     for (const WorkerResult& result : results) {
         CHECK(result.status == WorkerStatus::kStopped);
     }
@@ -69,19 +71,34 @@ TEST_CASE("one stop request ends every worker", "[race]") {
 
 TEST_CASE("the time limit requests the stop", "[race]") {
     const std::stop_source stop;
-    const std::vector<WorkerResult> results =
-        race(kWorkers, 0.0, stop,
-             [](std::size_t, const std::stop_token& token) { return wait_for_stop(token); });
+    const RaceRun run = race(kWorkers, 0.0, stop, [](std::size_t, const std::stop_token& token) {
+        return wait_for_stop(token);
+    });
     CHECK(stop.stop_requested());
-    for (const WorkerResult& result : results) {
+    // Nothing else could request it: the race timed out.
+    CHECK(run.timed_out);
+    for (const WorkerResult& result : run.workers) {
         CHECK(result.status == WorkerStatus::kStopped);
     }
+}
+
+TEST_CASE("a stop before the deadline is no time limit, however late the joins", "[race]") {
+    // The stop is requested before the race begins, so before any deadline;
+    // the limit of zero puts every join after it.  The race reports no time
+    // limit, which a check of the clock after the join would.
+    std::stop_source stop;
+    stop.request_stop();
+    const RaceRun run = race(kWorkers, 0.0, stop, [](std::size_t, const std::stop_token& token) {
+        return wait_for_stop(token);
+    });
+    CHECK_FALSE(run.timed_out);
+    CHECK(run.workers.size() == kWorkers);
 }
 
 TEST_CASE("a worker that returns does not stop the others", "[race]") {
     std::latch first_returned(1);
     const std::stop_source stop;
-    const std::vector<WorkerResult> results =
+    const RaceRun run =
         race(kWorkers, kUnlimited, stop, [&](std::size_t worker, const std::stop_token& token) {
             if (worker == 0) {
                 first_returned.count_down();
@@ -91,11 +108,12 @@ TEST_CASE("a worker that returns does not stop the others", "[race]") {
             return WorkerResult{.status = token.stop_requested() ? WorkerStatus::kStopped
                                                                  : WorkerStatus::kOptimal};
         });
-    for (const WorkerResult& result : results) {
+    for (const WorkerResult& result : run.workers) {
         CHECK(result.status == WorkerStatus::kOptimal);
     }
-    // Requested only once every worker had returned.
+    // Requested only once every worker had returned; no limit, no time out.
     CHECK(stop.stop_requested());
+    CHECK_FALSE(run.timed_out);
 }
 
 TEST_CASE("an exception in one worker stops the others and is rethrown", "[race]") {

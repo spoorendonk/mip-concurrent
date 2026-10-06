@@ -62,4 +62,14 @@ std::optional<double> OriginalModel::checked_objective(std::span<const double> x
     return static_cast<double>(objective);
 }
 
+std::optional<double> OriginalModel::checked_objective(std::span<const double> x,
+                                                       double reported) const {
+    const std::optional<double> computed = checked_objective(x);
+    if (!computed || !std::isfinite(reported) ||
+        std::abs(*computed - reported) > kObjectiveAgreement * std::max(1.0, std::abs(reported))) {
+        return std::nullopt;
+    }
+    return computed;
+}
+
 }  // namespace mip_concurrent

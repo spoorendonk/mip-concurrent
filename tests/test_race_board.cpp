@@ -1,7 +1,8 @@
 // When the race stops and what it reports, without an engine: the gap in
 // both senses, which dual bounds count, which worker outcomes are proofs,
 // the first stop reason winning, a race of fake workers in which one never
-// returns on its own, and `summarize`'s status rule, solution and bounds.
+// returns on its own, a worker's exception kept from the race, and
+// `summarize`'s status rule, solution and bounds.
 
 #include "exchange_pool.h"
 #include "original_model.h"
@@ -12,7 +13,9 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <thread>
 #include <utility>
@@ -26,6 +29,7 @@ using mip_concurrent::RaceBoard;
 using mip_concurrent::RaceResult;
 using mip_concurrent::RaceStatus;
 using mip_concurrent::StopReason;
+using mip_concurrent::WorkerKind;
 using mip_concurrent::WorkerResult;
 using mip_concurrent::WorkerStatus;
 
@@ -261,12 +265,119 @@ TEST_CASE("a MIP worker's end stops a worker that never returns on its own", "[b
                                      }
                                      result.status = WorkerStatus::kStopped;
                                      return result;
-                                 });
+                                 })
+                .workers;
         REQUIRE(results.size() == 2);
         CHECK(results[1].status == WorkerStatus::kStopped);
         CHECK(board.reason() == (mip_status == WorkerStatus::kOptimal ? StopReason::kOptimal
                                                                       : StopReason::kWorkersDone));
     }
+}
+
+TEST_CASE("a worker that throws leaves the pool's best and the race's result", "[board][race]") {
+    // Worker 0, the one MIP worker, publishes and then throws; worker 1, a
+    // heuristic, runs until the race's stop and then throws too.  Neither
+    // exception reaches the race: each becomes its worker's error, and the
+    // MIP worker's still counts down the board, whose stop ends worker 1.
+    // Maximising, so the error results' infinities show their sign.
+    const OriginalModel model = line(Sense::kMaximize);
+    ExchangePool pool(model, kCapacity);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMaximize, stop, GapLimits{}, 1);
+    mip_concurrent::RaceRun run = mip_concurrent::race(
+        2, mip_concurrent::kNoTimeLimit, stop, [&](std::size_t i, const std::stop_token& token) {
+            if (i == 0) {
+                return board.run_worker(WorkerKind::kMip, [&]() -> WorkerResult {
+                    static_cast<void>(pool.publish(0, at(4.0)));
+                    throw std::runtime_error("worker 0 ran out of memory");
+                });
+            }
+            return board.run_worker(WorkerKind::kLocalMip, [&]() -> WorkerResult {
+                while (!token.stop_requested()) {
+                    std::this_thread::yield();
+                }
+                throw std::bad_alloc();
+            });
+        });
+    CHECK_FALSE(run.timed_out);
+    REQUIRE(run.workers.size() == 2);
+    for (const WorkerResult& w : run.workers) {
+        CHECK(w.status == WorkerStatus::kError);
+        CHECK(w.primal_bound == -kInf);
+        CHECK(w.dual_bound == kInf);
+    }
+    CHECK(run.workers[0].kind == WorkerKind::kMip);
+    CHECK(run.workers[0].detail.contains("worker 0 ran out of memory"));
+    CHECK(run.workers[1].kind == WorkerKind::kLocalMip);
+    CHECK(board.reason() == StopReason::kWorkersDone);
+
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(run.workers), &pool, model, board, run.timed_out);
+    // Every MIP worker failed, so the race did; what the pool holds stays
+    // its result.
+    CHECK(result.status == RaceStatus::kError);
+    CHECK(result.objective == 4.0);
+    CHECK(result.solution == at(4.0));
+    CHECK(result.winner == std::optional<std::size_t>(0));
+}
+
+TEST_CASE("an optimal proof under a refused incumbent does not end the race", "[board]") {
+    // The pool refused one of the worker's incumbents: what it proved
+    // optimal, under that incumbent as its cutoff, is not what the race
+    // holds.  Neither its optimal nor its infeasible under an import counts;
+    // the other worker still runs.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+    for (const WorkerStatus status : {WorkerStatus::kOptimal, WorkerStatus::kInfeasible}) {
+        INFO(mip_concurrent::to_string(status));
+        std::stop_source stop;
+        RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+        board.worker_done(status, /*imported=*/true, /*at_race_tolerance=*/true,
+                          /*incumbent_refused=*/true);
+        CHECK_FALSE(stop.stop_requested());
+        CHECK(board.reason() == StopReason::kNone);
+    }
+    // Through `run_worker`, the refusal read off the worker's counts.
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    WorkerResult refused = worker(WorkerStatus::kOptimal, 5.0, 5.0, at(5.0));
+    refused.exchange.publish_refused = 1;
+    static_cast<void>(board.run_worker(WorkerKind::kMip, [&] { return refused; }));
+    CHECK_FALSE(stop.stop_requested());
+    // The same proof with every incumbent taken ends it.
+    refused.exchange.publish_refused = 0;
+    static_cast<void>(board.run_worker(WorkerKind::kMip, [&] { return refused; }));
+    CHECK(board.reason() == StopReason::kOptimal);
+}
+
+TEST_CASE("a worker objective that disagrees with its solution is not reported", "[summary]") {
+    // Worker 0 holds x = 5, objective 5, but reports 3: better than the
+    // pool's 7 by its own number, not by its point's.  The pool would refuse
+    // such a publish, and the summary passes it over likewise.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, at(7.0)) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(0, at(5.0), 3.0) == PublishResult::kInvalid);
+    std::stop_source stop;
+    const RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{}, 2);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kStopped, 3.0, 1.0, at(5.0)));
+    workers.push_back(worker(WorkerStatus::kStopped, 7.0, 1.0, at(7.0)));
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    CHECK(result.objective == 7.0);
+    CHECK(result.solution == at(7.0));
+    CHECK(result.winner == std::optional<std::size_t>(1));
+
+    // Without a pool, and with the agreeing worker gone, nothing is left.
+    std::vector<WorkerResult> alone;
+    alone.push_back(worker(WorkerStatus::kStopped, 3.0, 1.0, at(5.0)));
+    const RaceResult none =
+        mip_concurrent::summarize(std::move(alone), nullptr, model, board, false);
+    CHECK(none.objective == kInf);
+    CHECK(none.solution.empty());
+    CHECK_FALSE(none.winner);
 }
 
 TEST_CASE("a worker infeasible under an imported cutoff makes the pool's best optimal",

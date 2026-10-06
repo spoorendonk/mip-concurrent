@@ -200,8 +200,9 @@ int run(std::span<const std::string_view> args) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    // A worker's exception reaches here through the race, after every worker
-    // has stopped.
+    // A worker's `std::exception` becomes that worker's error inside the race
+    // (`RaceBoard::run_worker`); anything else a worker throws reaches here
+    // through the race, after every worker has stopped.
     try {
         const std::vector<std::string_view> args(argv + 1, argv + argc);
         return run(args);

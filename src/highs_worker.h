@@ -196,6 +196,10 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // If mip-heuristics refuses the model (see `HeuristicModel`, built only when
 // a LocalMIP or FJ worker runs), the LocalMIP and FJ workers return at once
 // as `kError`, the refusal their detail, and the others race without them.
+// A `std::exception` escaping any worker ends that worker alone, as
+// `kError` with the exception's message (see `RaceBoard::run_worker`).
+// LNS workers sub-solve at `heuristic_tolerance`, as the LocalMIP and FJ
+// workers search.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, bool bound_sharing = true);

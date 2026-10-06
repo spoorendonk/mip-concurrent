@@ -219,21 +219,24 @@ TEST_CASE("a HiGHS worker imports what a LocalMIP worker published", "[heuristic
     // termination does once its last MIP worker returns.
     Race race(read(kInstancesDir + "/egout.mps"));
     std::stop_source stop;
-    const std::vector<WorkerResult> results = mip_concurrent::race(
-        2, mip_concurrent::kNoTimeLimit, stop, [&](std::size_t worker, std::stop_token token) {
-            if (worker == 0) {
-                return mip_concurrent::run_heuristic_worker(
-                    race.heuristics, heuristic(WorkerKind::kLocalMip), token, race.pool, 0);
-            }
-            while (race.pool.version() == 0) {
-                std::this_thread::yield();
-            }
-            WorkerResult highs = mip_concurrent::run_highs_worker(
-                race.lp, WorkerConfig{}, std::move(token),
-                std::chrono::steady_clock::time_point::max(), &race.pool, 1);
-            stop.request_stop();
-            return highs;
-        });
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race(2, mip_concurrent::kNoTimeLimit, stop,
+                             [&](std::size_t worker, std::stop_token token) {
+                                 if (worker == 0) {
+                                     return mip_concurrent::run_heuristic_worker(
+                                         race.heuristics, heuristic(WorkerKind::kLocalMip), token,
+                                         race.pool, 0);
+                                 }
+                                 while (race.pool.version() == 0) {
+                                     std::this_thread::yield();
+                                 }
+                                 WorkerResult highs = mip_concurrent::run_highs_worker(
+                                     race.lp, WorkerConfig{}, std::move(token),
+                                     std::chrono::steady_clock::time_point::max(), &race.pool, 1);
+                                 stop.request_stop();
+                                 return highs;
+                             })
+            .workers;
     const WorkerResult& local_mip = results[0];
     const WorkerResult& highs = results[1];
     INFO(local_mip.detail << " / " << highs.detail);
@@ -406,11 +409,14 @@ TEST_CASE("a LocalMIP worker does not publish a solution the pool already beats"
     REQUIRE(race.pool.publish(/*worker=*/1, optimum) == mip_concurrent::PublishResult::kNewBest);
     const std::uint64_t version = race.pool.version();
 
-    const std::vector<WorkerResult> results = mip_concurrent::race(
-        1, /*time_limit_s=*/0.2, {}, [&](std::size_t, const std::stop_token& token) {
-            return mip_concurrent::run_heuristic_worker(
-                race.heuristics, heuristic(WorkerKind::kLocalMip), token, race.pool, 0);
-        });
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race(1, /*time_limit_s=*/0.2, {},
+                             [&](std::size_t, const std::stop_token& token) {
+                                 return mip_concurrent::run_heuristic_worker(
+                                     race.heuristics, heuristic(WorkerKind::kLocalMip), token,
+                                     race.pool, 0);
+                             })
+            .workers;
     CHECK(results[0].exchange.published == 0);
     CHECK(results[0].exchange.publish_refused == 0);
     CHECK(race.pool.version() == version);

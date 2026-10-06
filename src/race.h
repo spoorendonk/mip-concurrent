@@ -146,7 +146,8 @@ struct WorkerResult {
     // Objective values in the model's own sense, offset included.  Without a
     // solution the primal bound is +inf when minimizing and -inf when
     // maximizing; without a proven bound the dual bound is the opposite
-    // infinity.
+    // infinity.  The defaults are minimisation's; `error_result` signs them
+    // by the sense.
     double primal_bound = std::numeric_limits<double>::infinity();
     double dual_bound = -std::numeric_limits<double>::infinity();
     // The best solution in the original model's space; empty without one.
@@ -165,6 +166,11 @@ struct WorkerResult {
     bool at_race_tolerance = true;
 };
 
+// A `kError` result of `kind` with `detail`, no solution and no bound: the
+// primal bound +inf and the dual bound -inf when `sense` is 1 (minimising),
+// the opposites when it is -1 (maximising).
+WorkerResult error_result(WorkerKind kind, double sense, std::string detail);
+
 // Whether every MIP worker among `configs` ended in `kError`, `results`
 // holding their outcomes by index.  Heuristic workers never count: they
 // prove nothing, so a race whose MIP workers all failed has failed whatever
@@ -180,14 +186,28 @@ using WorkerBody = std::function<WorkerResult(std::size_t worker, std::stop_toke
 // deadline built from a smaller limit cannot overflow.
 inline constexpr double kNoTimeLimit = 1e9;
 
+// What `race` returns.
+struct RaceRun {
+    // By worker index.
+    std::vector<WorkerResult> workers;
+    // Whether the time limit ended the race: its stop was first requested at
+    // or after the deadline, by the race's own wait timing out or by anyone
+    // else no earlier (a worker's engine reaching its own copy of the
+    // deadline, say, and ending the race through its board).  False for a
+    // stop requested before the deadline, or before the race began, however
+    // late the workers then join; always false without a limit.
+    bool timed_out = false;
+};
+
 // Runs `body(i, stop)` for every i in [0, num_workers), each on a thread of
 // its own, and returns the results by index once every call has returned.
 // `stop` is the race's one stop signal: it is requested once `time_limit_s`
 // has passed, and whoever else holds it may request it earlier.  A limit of
 // `kNoTimeLimit` or more is no limit.  An exception escaping a body requests
 // the stop, and the first such exception by worker index is rethrown here
-// after every thread has joined.
-std::vector<WorkerResult> race(std::size_t num_workers, double time_limit_s, std::stop_source stop,
-                               const WorkerBody& body);
+// after every thread has joined; a body whose failure must not discard the
+// others' results catches its own (see `RaceBoard::run_worker`).
+RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop,
+             const WorkerBody& body);
 
 }  // namespace mip_concurrent

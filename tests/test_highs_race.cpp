@@ -146,12 +146,14 @@ TEST_CASE("a stop requested mid-solve ends every HiGHS worker", "[highs][race]")
         started.wait();
         stop.request_stop();
     });
-    const std::vector<WorkerResult> results = mip_concurrent::race(
-        configs.size(), kUnlimited, stop, [&](std::size_t worker, std::stop_token token) {
-            started.count_down();
-            return mip_concurrent::run_highs_worker(model, configs[worker], std::move(token),
-                                                    kNoDeadline);
-        });
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race(configs.size(), kUnlimited, stop,
+                             [&](std::size_t worker, std::stop_token token) {
+                                 started.count_down();
+                                 return mip_concurrent::run_highs_worker(
+                                     model, configs[worker], std::move(token), kNoDeadline);
+                             })
+            .workers;
     for (const WorkerResult& result : results) {
         INFO(result.detail);
         CHECK((result.status == WorkerStatus::kStopped || result.status == WorkerStatus::kOptimal));

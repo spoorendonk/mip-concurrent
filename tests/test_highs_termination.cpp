@@ -176,6 +176,19 @@ TEST_CASE("a stop from outside ends the race interrupted", "[highs][race][termin
     CHECK_FALSE(race.winner);
 }
 
+TEST_CASE("a stop before the deadline ends the race interrupted, not timed out",
+          "[highs][race][termination]") {
+    // The stop comes before the race begins and the limit is so small that
+    // every worker joins after the deadline: the race was interrupted all
+    // the same.
+    const HighsLp model = read("bell5.mps");
+    std::stop_source stop;
+    stop.request_stop();
+    const RaceResult race = mip_concurrent::race_highs(model, seeded(2), 1e-9, stop);
+    CHECK(race.status == RaceStatus::kInterrupted);
+    CHECK(race.reason == StopReason::kWorkersDone);
+}
+
 TEST_CASE("a proof of infeasibility ends the race infeasible", "[highs][race][termination]") {
     // x + y >= 3 with x, y binary.
     HighsLp model;

@@ -56,6 +56,18 @@ struct OriginalModel {
     // rounding of the tolerance edge; and non-finite entries are rejected
     // outright, where HiGHS's comparisons would let a NaN through.
     [[nodiscard]] std::optional<double> checked_objective(std::span<const double> x) const;
+
+    // `checked_objective(x)`, refusing also an `x` whose `reported` objective
+    // (a caller's, model sense, offset included) is not finite or lies more
+    // than `kObjectiveAgreement` from the computed one, relative to
+    // max(1, |reported|): a number given in the wrong sense, without the
+    // offset or for another point does not stand for `x`.
+    [[nodiscard]] std::optional<double> checked_objective(std::span<const double> x,
+                                                          double reported) const;
+
+    // Loose enough for HiGHS's double-double sum against this `long double`
+    // one; tight enough that a wrong sense or offset cannot pass.
+    static constexpr double kObjectiveAgreement = 1e-6;
 };
 
 }  // namespace mip_concurrent

@@ -8,6 +8,7 @@
 #include "local_mip.h"
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsOptions.h"
+#include "original_model.h"
 #include "rng.h"
 #include "solution_sink.h"
 #include "worker_base.h"
@@ -45,10 +46,8 @@ public:
           worker_(worker),
           on_new_best_(on_new_best) {}
 
-    // The best solution it published that the pool did not refuse as
-    // invalid, and its objective in the view's minimisation form; +inf and
-    // empty for none.
-    [[nodiscard]] double best_objective() const { return best_objective_; }
+    // The best solution, by the view's objective, it published that the pool
+    // did not refuse as invalid; empty for none.
     [[nodiscard]] std::vector<double>& best() { return best_; }
     // Its publishes, counted as a HiGHS worker's are; a heuristic imports
     // nothing, it restarts from the pool instead.
@@ -200,9 +199,14 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
         result.detail = "local-mip";
     }
     const double sense = model.sense();
-    result.primal_bound = sense * sink.best_objective();
-    result.dual_bound = -sense * std::numeric_limits<double>::infinity();
     result.solution = std::move(sink.best());
+    // Its objective as the pool computed it on taking it, not the view's:
+    // the search keeps that one incrementally, and the race reports a
+    // worker's solution only with a bound that agrees with its point's.
+    result.primal_bound = pool.model()
+                              .checked_objective(result.solution)
+                              .value_or(sense * std::numeric_limits<double>::infinity());
+    result.dual_bound = -sense * std::numeric_limits<double>::infinity();
     result.exchange = sink.counts();
     result.run_time_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

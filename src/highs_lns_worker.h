@@ -57,7 +57,10 @@ struct SubSolveResult {
 // when it returns; a publish the pool reports as a new best calls
 // `on_new_best`, on this thread.  A fixing must name a column of
 // `model` and lie within its bounds, up to the pool's feasibility tolerance;
-// one that does not ends the call as `kError` without a run.  The run stops
+// one that does not ends the call as `kError` without a run.  HiGHS runs at
+// `feasibility_tolerance` (`mip_feasibility_tolerance`): the race's heuristic
+// tolerance, the tightest of its MIP workers' (`heuristic_tolerance`), so
+// every MIP worker can import what the sub-solve publishes.  The run stops
 // after three solutions that beat `cutoff`, as SCIP's ALNS sub-solve does.  `limits.nodes` is
 // HiGHS's `mip_max_nodes`, clamped to its range; an infinite `limits.time_s` is no limit of its
 // own.
@@ -74,14 +77,16 @@ struct SubSolveResult {
 // within the neighbourhood's time limit at most.
 SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing> fixings,
                                    double cutoff, const SubSolveLimits& limits, int seed,
-                                   ExchangePool& pool, int worker, const std::stop_token& stop,
+                                   double feasibility_tolerance, ExchangePool& pool, int worker,
+                                   const std::stop_token& stop,
                                    std::chrono::steady_clock::time_point deadline,
                                    const std::function<void()>& on_new_best = {});
 
 // Runs the LNS worker on the calling thread until `stop` is requested or
 // `deadline` passes, and returns what it found: status `kStopped`, its best
 // published solution, and no dual bound, since a neighbourhood's proof is no
-// proof for the model.  `params` are its adaptation's tunables (see
+// proof for the model.  Its sub-solves run at `feasibility_tolerance` (see
+// `solve_neighbourhood`).  `params` are its adaptation's tunables (see
 // `LnsParams`); the race runs it at their defaults.
 //
 // Each neighbourhood: the operator from the controller's bandit (crossover
@@ -93,7 +98,8 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             const std::stop_token& stop,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,
-                            int worker, const std::function<void()>& on_new_best = {},
+                            int worker, double feasibility_tolerance,
+                            const std::function<void()>& on_new_best = {},
                             const LnsParams& params = {});
 
 }  // namespace mip_concurrent

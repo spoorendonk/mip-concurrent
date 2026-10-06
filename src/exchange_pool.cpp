@@ -22,12 +22,6 @@ namespace mip_concurrent {
 
 namespace {
 
-// How far a caller's objective may sit from the one computed from the
-// model, relative to max(1, |objective|), before the publish is refused.
-// Loose enough for HiGHS's double-double sum against this long double
-// one; tight enough that a wrong sense or offset cannot pass.
-constexpr double kObjectiveAgreement = 1e-6;
-
 std::unique_ptr<SolutionPool> make_pool(const OriginalModel& model, int capacity) {
     if (!model.is_consistent()) {
         throw std::invalid_argument("ExchangePool: inconsistent OriginalModel");
@@ -62,10 +56,7 @@ PublishResult ExchangePool::publish(int worker, const std::vector<double>& x) {
 }
 
 PublishResult ExchangePool::publish(int worker, const std::vector<double>& x, double objective) {
-    const std::optional<double> computed = model_.checked_objective(x);
-    if (!computed || !std::isfinite(objective) ||
-        std::abs(*computed - objective) >
-            kObjectiveAgreement * std::max(1.0, std::abs(objective))) {
+    if (!model_.checked_objective(x, objective)) {
         return PublishResult::kInvalid;
     }
     return insert(worker, objective, x);

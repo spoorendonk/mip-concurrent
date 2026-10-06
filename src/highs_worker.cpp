@@ -247,7 +247,10 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
                               bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds) {
-    WorkerResult result;
+    // HiGHS reports both bounds in the model's own sense; the infinities
+    // standing in for missing ones, on an early return too, match it.
+    const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
+    WorkerResult result = error_result(WorkerKind::kMip, sense, {});
     result.at_race_tolerance = at_race_tolerance;
     Highs highs;
     const GapLimits gaps = board != nullptr ? board->gaps() : GapLimits{};
@@ -301,9 +304,6 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                         : highs.modelStatusToString(model_status);
     result.run_time_s = highs.getRunTime();
 
-    // HiGHS reports both bounds in the model's own sense; the infinities
-    // standing in for missing ones are chosen here to match.
-    const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     const HighsInfo& info = highs.getInfo();
     const HighsSolution& solution = highs.getSolution();
     result.primal_bound = solution.value_valid ? info.objective_function_value : sense * kInf;
@@ -382,12 +382,25 @@ std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bo
     return race;
 }
 
-// Whether a MIP worker searched under what the pools knew: an imported
-// solution, the pool's best as a cutoff, or an imported bound (which may
-// rest on an incumbent its exporter published) all bound its search, so its
-// proof is one relative to the pool's best (see `RaceBoard::worker_done`).
-bool searched_under_pool(const ExchangeCounts& counts) {
-    return counts.imported > 0 || counts.cutoffs > 0 || counts.bounds_imported > 0;
+// Throws `std::invalid_argument` for a mix of `workers` workers, `mip` of
+// them MIP workers, that cannot race.  LNS, LocalMIP and FJ workers prove
+// nothing and work through the pool only, so they need `exchange`; and they
+// return only on the race's stop, which the board requests once its last MIP
+// worker returns, so without MIP workers only the time limit (`limited`)
+// would end the race.
+void check_worker_mix(std::size_t workers, std::size_t mip, bool exchange, bool limited) {
+    if (mip == workers) {
+        return;
+    }
+    if (!exchange) {
+        throw std::invalid_argument(
+            "heuristic and LNS workers need the solution pool, which a race "
+            "without exchange does not have");
+    }
+    if (mip == 0 && !limited) {
+        throw std::invalid_argument(
+            "a race of heuristic and LNS workers alone needs a time limit: nothing else ends it");
+    }
 }
 
 // The loosest of `tolerances`; HiGHS's default when there are none.
@@ -440,21 +453,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     configs = confined;
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
     const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));
-    // LNS, LocalMIP and FJ workers: none proves anything, and each works
-    // through the pool only.
-    const bool has_heuristics = mip_workers < configs.size();
-    if (has_heuristics && !exchange) {
-        throw std::invalid_argument(
-            "heuristic and LNS workers need the solution pool, which a race "
-            "without exchange does not have");
-    }
-    // Heuristic workers return only on the race's stop, which the board
-    // requests once its last MIP worker returns; with none, only the time
-    // limit would end the race.
-    if (has_heuristics && mip_workers == 0 && !limited) {
-        throw std::invalid_argument(
-            "a race of heuristic and LNS workers alone needs a time limit: nothing else ends it");
-    }
+    check_worker_mix(configs.size(), mip_workers, exchange, limited);
     // The original model the final solution is re-checked against, and the
     // race's exchange pool checks every published one against.  At the
     // loosest MIP worker tolerance (see `exchange_tolerance`).
@@ -486,10 +485,12 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // A heuristic or LNS worker's new best can close the race's gap as a MIP
     // worker's can; it checks it on its own thread, as they do.
     const std::function<void()> check_gap = [&board] { board.check_gap(); };
+    // The heuristic and LNS workers search at the tightest MIP worker's
+    // tolerance, so each MIP worker can import what they publish.
+    const double heuristic_feastol = heuristic_tolerance(configs);
     // The LocalMIP and FJ workers' view of the model, built once and read by
     // all of them, and only for them: an LNS worker sub-solves the HiGHS
-    // model itself.  At the tightest MIP worker's tolerance, so each MIP
-    // worker can import what they publish.
+    // model itself.
     const auto is_local_search = [](const WorkerConfig& config) {
         return config.kind == WorkerKind::kLocalMip || config.kind == WorkerKind::kFj;
     };
@@ -497,8 +498,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     std::string heuristics_refused;
     if (std::ranges::any_of(configs, is_local_search)) {
         try {
-            heuristics.emplace(model, heuristic_tolerance(configs),
-                               HighsOptions{}.small_matrix_value);
+            heuristics.emplace(model, heuristic_feastol, HighsOptions{}.small_matrix_value);
         } catch (const std::invalid_argument& refused) {
             // The HiGHS workers race alone and decide the model as they
             // would without the heuristic workers, which report the refusal.
@@ -510,32 +510,35 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     const double left_s =
         limited ? std::max(std::chrono::duration<double>(deadline - Clock::now()).count(), 0.0)
                 : time_limit_s;
-    std::vector<WorkerResult> workers = race(
+    const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
+    // Each worker runs through the board, which turns an exception into the
+    // worker's error and reports a MIP worker's end, whatever it was.
+    // The race's deadline is `left_s` from its own start, so after
+    // `deadline` by a function call; a HiGHS worker's own limit expires after
+    // it by the time from computing what is left to HiGHS starting its clock,
+    // which is longer, so a HiGHS time limit that ends the race through the
+    // board counts as the time limit (see `RaceRun::timed_out`).
+    RaceRun run = race(
         configs.size(), left_s, std::move(stop), [&](std::size_t worker, std::stop_token token) {
             const WorkerConfig& config = configs[worker];
-            if (config.kind == WorkerKind::kLns) {
-                return run_lns_worker(model, config, token, deadline, *shared,
-                                      static_cast<int>(worker), check_gap);
-            }
-            if (!is_mip(config)) {
-                if (!heuristics) {
-                    return WorkerResult{.kind = config.kind,
-                                        .status = WorkerStatus::kError,
-                                        .detail = heuristics_refused};
+            return board.run_worker(config.kind, [&] {
+                if (config.kind == WorkerKind::kLns) {
+                    return run_lns_worker(model, config, token, deadline, *shared,
+                                          static_cast<int>(worker), heuristic_feastol, check_gap);
                 }
-                return run_heuristic_worker(*heuristics, config, token, *shared,
-                                            static_cast<int>(worker), check_gap);
-            }
-            const bool at_race_tolerance = tolerances[worker] == loosest;
-            WorkerResult result = run_highs_worker(model, config, std::move(token), deadline,
-                                                   shared, static_cast<int>(worker), &board,
-                                                   at_race_tolerance, &trace, bounds);
-            board.worker_done(result.status, searched_under_pool(result.exchange),
-                              at_race_tolerance);
-            return result;
+                if (!is_mip(config)) {
+                    if (!heuristics) {
+                        return error_result(config.kind, sense, heuristics_refused);
+                    }
+                    return run_heuristic_worker(*heuristics, config, token, *shared,
+                                                static_cast<int>(worker), check_gap);
+                }
+                return run_highs_worker(model, config, std::move(token), deadline, shared,
+                                        static_cast<int>(worker), &board,
+                                        tolerances[worker] == loosest, &trace, bounds);
+            });
         });
-    const bool time_limit_reached = limited && Clock::now() >= deadline;
-    RaceResult result = summarize(std::move(workers), shared, original, board, time_limit_reached);
+    RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
     close_trace(result, trace);
     if (bound_pool) {
         result.bound_pool = bound_pool->stats();

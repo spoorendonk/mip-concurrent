@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <stop_token>
 #include <string_view>
@@ -107,14 +108,17 @@ public:
 
     // A MIP worker's run has returned with `status`; `imported` says whether
     // it took any solution or bound from the pool or searched under the
-    // pool's best objective as a cutoff, and `at_race_tolerance` whether it
-    // ran at the race's (loosest) feasibility tolerance.
+    // pool's best objective as a cutoff, `at_race_tolerance` whether it
+    // ran at the race's (loosest) feasibility tolerance, and
+    // `incumbent_refused` whether the pool refused one of its incumbents.
     // - Optimal, or infeasible after an import while the pool holds a
     //   solution, stops the race as optimal, from a worker at the race's
-    //   tolerance only: a tighter one proves a bound a looser solution can
-    //   beat.  Infeasible while the pool is empty is a proof of
-    //   infeasibility, imports or not: with no incumbent anywhere, every
-    //   shared bound holds for every feasible solution.
+    //   tolerance whose incumbents the pool all took: a tighter one proves a
+    //   bound a looser solution can beat, and one whose incumbent was refused
+    //   proved optimal a solution the race does not hold, under that
+    //   incumbent as its cutoff.  Infeasible while the pool is empty is a
+    //   proof of infeasibility, imports or not: with no incumbent anywhere,
+    //   every shared bound holds for every feasible solution.
     // - Unbounded without an import stops it with that proof.
     // - Infeasible, or unbounded-or-infeasible, without an import stops it
     //   with that proof only from a worker at the race's tolerance, since a
@@ -123,7 +127,17 @@ public:
     // - A stop, a limit or an error is never a proof.
     // The last MIP worker to return stops the race in any case.  Call exactly
     // once per MIP worker.
-    void worker_done(WorkerStatus status, bool imported, bool at_race_tolerance = true);
+    void worker_done(WorkerStatus status, bool imported, bool at_race_tolerance = true,
+                     bool incumbent_refused = false);
+
+    // Runs one worker of `kind` on the calling thread, its own: `run()`, or,
+    // when a `std::exception` escapes it, an `error_result` with the
+    // exception's message, so one worker's failure (a `bad_alloc`, say)
+    // leaves the race's other workers, its pool and its proofs standing.  A
+    // MIP worker's result then goes to `worker_done`, its imports, tolerance
+    // and refusals read off the result, so the board's count of running MIP
+    // workers reaches zero whatever happened.  Thread-safe, as `worker_done`.
+    WorkerResult run_worker(WorkerKind kind, const std::function<WorkerResult()>& run);
 
     // Records `reason` if none is yet, and requests the race's stop.
     void stop(StopReason reason);
@@ -196,7 +210,10 @@ struct RaceResult {
 //
 // Solution: the better of the pool's best entry and the best worker
 // solution, each only if it passes `model`'s check (the pool's on a tie);
-// `winner` is its publisher.
+// `winner` is its publisher.  A worker's solution is ranked and reported by
+// its own primal bound only if that agrees with the objective the check
+// computes, as the pool requires of a publish
+// (`OriginalModel::kObjectiveAgreement`); one that does not is passed over.
 //
 // Dual bound: the best of the board's and the MIP workers' final ones that
 // are finite and consistent with the objective, capped at it, taking only
@@ -204,8 +221,9 @@ struct RaceResult {
 // tree emptied under an imported cutoff reports +inf (when minimising),
 // which is not.  When the board stopped on a proof of optimality it is
 // raised to the proved objective, as SCIP sets the dual bound to the primal:
-// the proving worker's own when it ended optimal, the objective reported
-// when it ended infeasible under an imported cutoff.
+// the proving worker's own when it ended optimal (one the board counts, so
+// none whose incumbent the pool refused), the objective reported when it
+// ended infeasible under an imported cutoff.
 //
 // Status, read off the board's stop reason, which holds the race's proofs:
 // - optimal on kOptimal or kGapLimit when there is a solution within the

@@ -8,9 +8,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <exception>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stop_token>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -141,10 +144,11 @@ void RaceBoard::check_gap() {
     }
 }
 
-void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tolerance) {
+void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tolerance,
+                            bool incumbent_refused) {
     switch (status) {
         case WorkerStatus::kOptimal:
-            if (at_race_tolerance) {
+            if (at_race_tolerance && !incumbent_refused) {
                 stop(StopReason::kOptimal);
             }
             break;
@@ -159,13 +163,15 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tol
             // at every export.  This rests on HiGHS publishing an incumbent
             // before it tightens anything under it, which holds at threads=1
             // only: its parallel workers lower their limits before the sync
-            // that publishes.
+            // that publishes.  Infeasible under a cutoff proves the pool's
+            // best optimal only if no refused incumbent of the worker's own
+            // lowered that cutoff.
             if (!at_race_tolerance) {
                 break;
             }
             if (!std::isfinite(pool_key())) {
                 stop(StopReason::kInfeasible);
-            } else if (imported) {
+            } else if (imported && !incumbent_refused) {
                 stop(StopReason::kOptimal);
             }
             break;
@@ -198,15 +204,50 @@ void RaceBoard::stop(StopReason reason) {
 
 namespace {
 
+// Whether a MIP worker searched under what the pools knew: an imported
+// solution, the pool's best as a cutoff, or an imported bound (which may
+// rest on an incumbent its exporter published) all bound its search, so its
+// proof is one relative to the pool's best (see `RaceBoard::worker_done`).
+bool searched_under_pool(const ExchangeCounts& counts) {
+    return counts.imported > 0 || counts.cutoffs > 0 || counts.bounds_imported > 0;
+}
+
+}  // namespace
+
+WorkerResult RaceBoard::run_worker(WorkerKind kind, const std::function<WorkerResult()>& run) {
+    WorkerResult result;
+    try {
+        result = run();
+    } catch (const std::exception& error) {
+        result = error_result(kind, sense_, std::string("exception: ") + error.what());
+    }
+    if (kind == WorkerKind::kMip) {
+        worker_done(result.status, searched_under_pool(result.exchange), result.at_race_tolerance,
+                    result.exchange.publish_refused > 0);
+    }
+    return result;
+}
+
+namespace {
+
 // The solution to report and its publisher: the better of the pool's best
 // and the best worker solution, each only if it passes the check.  A worker's
 // own incumbent can be better than the pool's best: the pool may have
 // refused it, or it may be the one solution never published.
+//
+// A worker's solution counts only with a primal bound that agrees with the
+// check's objective, the pool's rule for a publish; it is then ranked and
+// reported by that bound, as a pooled one is by its publisher's.  Of the two
+// readings the issue (#36) offers, this one rather than ranking on the
+// recomputed objective: the same solution, pooled and kept by a worker, then
+// ties on the same number, and a worker that reported its point's objective
+// wrongly says nothing the race should repeat.
 void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel& model) {
     const auto sense = static_cast<double>(model.sense);
     for (std::size_t i = 0; i < result.workers.size(); ++i) {
         const WorkerResult& worker = result.workers[i];
-        if (worker.solution.empty() || !model.checked_objective(worker.solution)) {
+        if (worker.solution.empty() ||
+            !model.checked_objective(worker.solution, worker.primal_bound)) {
             continue;
         }
         if (!result.winner || sense * worker.primal_bound < sense * result.objective) {
@@ -299,7 +340,9 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
         // optimal.
         double proved_key = kInf;
         for (const WorkerResult& worker : result.workers) {
-            if (takes_bounds_from(worker) && worker.status == WorkerStatus::kOptimal) {
+            // The optimal workers the board counts as proofs.
+            if (takes_bounds_from(worker) && worker.status == WorkerStatus::kOptimal &&
+                worker.exchange.publish_refused == 0) {
                 proved_key = std::min(proved_key, sense * worker.primal_bound);
             }
         }

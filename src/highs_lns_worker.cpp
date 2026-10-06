@@ -84,8 +84,9 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // not exist; the stall-node limit, a share of the main tree's nodes (lines
 // 2020-2024), and there is no main tree; and the cutoff's minimum improvement
 // (`minimprove` 0.01, lines 2254-2268): issue #20 specifies the pool's best
-// itself as the cutoff.  The feasibility tolerance is the pool's, so what the
-// sub-solve finds the pool admits.
+// itself as the cutoff.  The feasibility tolerance is the heuristic workers'
+// (the tightest MIP worker's), so what the sub-solve finds every MIP worker
+// can import, and the pool, at the loosest, admits.
 constexpr int kImprovingSolutions = 3;
 // sparsify (rule 14), probing (15) and enumeration (16) off, as the
 // light-separation seat.
@@ -193,7 +194,8 @@ std::expected<HighsLp, std::string> fixed_copy(const HighsLp& model,
 
 SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing> fixings,
                                    double cutoff, const SubSolveLimits& limits, int seed,
-                                   ExchangePool& pool, int worker, const std::stop_token& stop,
+                                   double feasibility_tolerance, ExchangePool& pool, int worker,
+                                   const std::stop_token& stop,
                                    std::chrono::steady_clock::time_point deadline,
                                    const std::function<void()>& on_new_best) {
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -208,8 +210,9 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
         return result;
     }
 
-    const double tolerance = pool.model().feasibility_tolerance;
-    auto fixed = fixed_copy(model, fixings, tolerance);
+    // The fixings come from pooled solutions, which lie within the bounds up
+    // to the pool's tolerance.
+    auto fixed = fixed_copy(model, fixings, pool.model().feasibility_tolerance);
     if (!fixed) {
         result.detail = std::move(fixed.error());
         return result;
@@ -218,7 +221,7 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
     const bool deadline_limited = left <= limits.time_s;
     if (auto configured =
             configure_sub_solve(highs, std::isfinite(cutoff) ? sense * cutoff : kInf, limits, seed,
-                                std::min(limits.time_s, left), tolerance);
+                                std::min(limits.time_s, left), feasibility_tolerance);
         !configured) {
         result.detail = std::move(configured.error());
         return result;
@@ -315,8 +318,8 @@ double relative_gain(double sense, double before, double after) {
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             const std::stop_token& stop,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,
-                            int worker, const std::function<void()>& on_new_best,
-                            const LnsParams& params) {
+                            int worker, double feasibility_tolerance,
+                            const std::function<void()>& on_new_best, const LnsParams& params) {
     using Clock = std::chrono::steady_clock;
     const Clock::time_point start = Clock::now();
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -370,8 +373,9 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         const double cutoff = pool.best_objective();
         // A fresh HiGHS seed per neighbourhood, in [0, 2^31).
         const int seed = static_cast<int>(rng() >> 33);
-        SubSolveResult sub = solve_neighbourhood(model, fixings, cutoff, limits, seed, pool, worker,
-                                                 stop, deadline, on_new_best);
+        SubSolveResult sub =
+            solve_neighbourhood(model, fixings, cutoff, limits, seed, feasibility_tolerance, pool,
+                                worker, stop, deadline, on_new_best);
         const double gain = sub.outcome == LnsOutcome::kImproved
                                 ? relative_gain(sense, cutoff, sub.objective)
                                 : 0.0;
