@@ -280,7 +280,7 @@ TEST_CASE("crossover parents come from two different workers", "[pool]") {
     REQUIRE(seen_a == std::vector<bool>{false, false, true, true, true, true, false});
 }
 
-TEST_CASE("lower_to keeps a contended atomic monotone", "[pool][concurrency]") {
+TEST_CASE("lower_to keeps a contended atomic monotone", "[pool][race]") {
     // The fast lane's update on its own, without the pool lock in front of
     // it that spaces publishers out.  Writer w's n-th value is
     // kStart - (n * kWriters + w): every writer's sequence strictly
@@ -336,7 +336,7 @@ TEST_CASE("lower_to keeps a contended atomic monotone", "[pool][concurrency]") {
     }
 }
 
-TEST_CASE("concurrent publishers give a monotone best objective", "[pool][concurrency]") {
+TEST_CASE("concurrent publishers give a monotone best objective", "[pool][race]") {
     // The whole publish path under contention: publisher w's n-th solution
     // has objective kStart - (n * kPublishers + w), so every publisher's
     // sequence strictly improves and the publishers leapfrog one another all
@@ -417,7 +417,7 @@ TEST_CASE("concurrent publishers give a monotone best objective", "[pool][concur
     REQUIRE(out == at(lowest));
 }
 
-TEST_CASE("a version seen makes the publishes it counts visible", "[pool][concurrency]") {
+TEST_CASE("a version seen makes the publishes it counts visible", "[pool][race]") {
     // One publisher, strictly improving: publish n has objective kStart - n
     // and is the n-th admitted, so version n promises the fast lane and the
     // pool's best at kStart - n or better.  A consumer pulling at each new
