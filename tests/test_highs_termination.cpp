@@ -437,7 +437,7 @@ SubMipRun run_sub_mip(const HighsLp& model, HighsInt max_nodes, int stop_at_line
 
 TEST_CASE("a sub-MIP inherits its parent's terminated terminator and stops at once",
           "[highs][termination]") {
-    // Its presolve's first poll ends it, before setup and the root LP.
+    // It ends after presolve, before setup and the root LP.
     const SubMipRun run = run_sub_mip(market_split(5, 40), kHighsIInf, 0);
     REQUIRE(run.parent_status == HighsModelStatus::kHighsInterrupt);
     CHECK(run.status == HighsModelStatus::kHighsInterrupt);
