@@ -423,6 +423,8 @@ void check_exports(const std::string& name) {
     const HighsLp model = read(name);
     std::vector<Run> idle;  // indexed by the presolve setting
     std::vector<Found> optima;
+    idle.reserve(2);
+    optima.reserve(2);  // `later` points into it
     for (const bool presolve : {false, true}) {
         INFO(name << (presolve ? " with presolve" : " without presolve"));
         idle.push_back(idle_run(model, presolve));

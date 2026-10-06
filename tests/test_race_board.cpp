@@ -1,8 +1,8 @@
 // When the race stops and what it reports, without an engine: the gap in
 // both senses, which dual bounds count, which worker outcomes are proofs,
 // the first stop reason winning, a race of fake workers in which one never
-// returns on its own, many MIP workers ending at once, a worker's exception kept from the race, and
-// `summarize`'s status rule, solution and bounds.
+// returns on its own, many MIP workers ending at once, a worker's exception
+// kept from the race, and `summarize`'s status rule, solution and bounds.
 
 #include "exchange_pool.h"
 #include "original_model.h"
@@ -343,7 +343,8 @@ TEST_CASE("workers ending at once give one workers-done, keep a proof and raise 
     //   is not stopped, and the held-back worker's end stops it with
     //   kWorkersDone.  A lost decrement leaves it running; a doubled one
     //   stops it early.  A load-then-store decrement in place of the
-    //   `fetch_sub` failed this test in 3 of 5 runs on a 12-thread machine.
+    //   `fetch_sub` failed this test in 20 of 20 runs on a 12-thread
+    //   machine.
     // - With one worker's proof among them, the reason is that proof: the
     //   prover records it before its own decrement, so the last decrement,
     //   which records kWorkersDone only when no reason is, comes after it.
@@ -377,6 +378,8 @@ TEST_CASE("workers ending at once give one workers-done, keep a proof and raise 
         int falls = 0;
         std::atomic<int> running{kWorkers};
         std::latch start(kWorkers + 1);
+        // Every worker ends at once, so the decrements collide every round.
+        std::latch end(kWorkers);
         {
             std::vector<std::jthread> threads;
             threads.reserve(kWorkers + 1);
@@ -392,6 +395,7 @@ TEST_CASE("workers ending at once give one workers-done, keep a proof and raise 
                         board.check_gap();
                     }
                     const bool proves = with_proof && w == prover;
+                    end.arrive_and_wait();
                     board.worker_done(proves ? WorkerStatus::kOptimal : WorkerStatus::kStopped,
                                       /*imported=*/proves);
                     running.fetch_sub(1, std::memory_order_release);
