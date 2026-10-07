@@ -154,6 +154,12 @@ struct WorkerResult {
     // The best solution in the original model's space; empty without one.
     std::vector<double> solution;
     double run_time_s = 0.0;
+    // Set by `race` around the body, the worker's setup included: the CPU
+    // seconds its thread used in it and the wall-clock seconds it took.  A
+    // thread that waited, or shared a CPU with another runnable thread, shows
+    // CPU below wall; two SMT siblings each show a full CPU.
+    double cpu_time_s = 0.0;
+    double thread_time_s = 0.0;
     ExchangeCounts exchange;
     // An LNS worker's neighbourhoods, indexed by `LnsOperator`; zero for any
     // other worker.
@@ -179,6 +185,10 @@ WorkerResult error_result(WorkerKind kind, double sense, std::string detail);
 bool all_mip_workers_failed(std::span<const WorkerConfig> configs,
                             std::span<const WorkerResult> results);
 
+// CPU seconds the calling thread has used since it started; 0 where the
+// thread CPU clock is unavailable.
+double thread_cpu_seconds();
+
 // Runs on worker `worker`'s own thread.  It must return soon after `stop` is
 // requested.
 using WorkerBody = std::function<WorkerResult(std::size_t worker, std::stop_token stop)>;
@@ -201,7 +211,8 @@ struct RaceRun {
 };
 
 // Runs `body(i, stop)` for every i in [0, num_workers), each on a thread of
-// its own, and returns the results by index once every call has returned.
+// its own, and returns the results by index once every call has returned,
+// each with its thread's CPU and wall time (`WorkerResult::cpu_time_s`).
 // `stop` is the race's one stop signal: it is requested once `deadline` has
 // passed, and whoever else holds it may request it earlier.  A deadline of
 // `time_point::max()` is none.  An exception escaping a body requests the

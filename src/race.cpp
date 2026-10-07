@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <ctime>
 #include <exception>
 #include <limits>
 #include <mutex>
@@ -55,6 +56,14 @@ WorkerResult error_result(WorkerKind kind, double sense, std::string detail) {
             .detail = std::move(detail),
             .primal_bound = sense * kInf,
             .dual_bound = -sense * kInf};
+}
+
+double thread_cpu_seconds() {
+    timespec now{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) {
+        return 0.0;
+    }
+    return static_cast<double>(now.tv_sec) + (1e-9 * static_cast<double>(now.tv_nsec));
 }
 
 namespace {
@@ -122,12 +131,17 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
     try {
         for (std::size_t i = 0; i < num_workers; ++i) {
             threads.emplace_back([&, i, token = stop.get_token()] {
+                const double cpu_started = thread_cpu_seconds();
+                const Clock::time_point started = Clock::now();
                 try {
                     results[i] = body(i, token);
                 } catch (...) {
                     errors[i] = std::current_exception();
                     stop.request_stop();
                 }
+                results[i].cpu_time_s = thread_cpu_seconds() - cpu_started;
+                results[i].thread_time_s =
+                    std::chrono::duration<double>(Clock::now() - started).count();
                 {
                     const std::scoped_lock lock(mutex);
                     --running;

@@ -52,30 +52,39 @@ std::expected<mip_concurrent::Portfolio, std::string> load_portfolio(const CliAr
     return portfolio;
 }
 
-// One line per worker, with its exchange counts, then the race's result and
-// whether its workers shared solutions and bounds, then each HiGHS worker's
-// exchange overhead, then with bound sharing each HiGHS worker's bounds and
-// the bound pool's statistics, then each LNS worker's neighbourhoods, then its incumbent trace (the
-// formats are in `kUsage`). A worker's seat is named from `configs`; a worker beyond them prints
-// without one.
-void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
-                  bool exchange, bool bound_sharing) {
-    const auto seat = [&](std::size_t i) -> std::string_view {
-        return i < configs.size() ? std::string_view(configs[i].name) : std::string_view("-");
-    };
+// A worker's seat, named from `configs`; "-" for a worker beyond them.
+std::string_view seat_name(std::span<const WorkerConfig> configs, std::size_t i) {
+    return i < configs.size() ? std::string_view(configs[i].name) : std::string_view("-");
+}
+
+// The human-readable table: one line per worker with its outcome and
+// exchange counts, and each failed worker's error on stderr.
+void print_workers(std::span<const mip_concurrent::WorkerResult> workers,
+                   std::span<const WorkerConfig> configs) {
     std::println("{:>6}  {:<18}  {:<24}  {:>16}  {:>16}  {:>9}  {:>9}  {:>8}  {:>8}", "worker",
                  "seat", "status", "primal bound", "dual bound", "time (s)", "published",
                  "imported", "rejected");
-    for (std::size_t i = 0; i < race.workers.size(); ++i) {
-        const mip_concurrent::WorkerResult& r = race.workers[i];
+    for (std::size_t i = 0; i < workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = workers[i];
         std::println("{:>6}  {:<18}  {:<24}  {:>16.10g}  {:>16.10g}  {:>9.2f}  {:>9}  {:>8}  {:>8}",
-                     i, seat(i), mip_concurrent::to_string(r.status), r.primal_bound, r.dual_bound,
-                     r.run_time_s, r.exchange.published, r.exchange.imported,
+                     i, seat_name(configs, i), mip_concurrent::to_string(r.status), r.primal_bound,
+                     r.dual_bound, r.run_time_s, r.exchange.published, r.exchange.imported,
                      r.exchange.import_rejected);
         if (r.status == mip_concurrent::WorkerStatus::kError) {
             std::println(stderr, "worker {}: {}", i, r.detail);
         }
     }
+}
+
+// The worker table (`print_workers`), then the race's result and whether its
+// workers shared solutions and bounds, then each HiGHS worker's exchange
+// overhead, then with bound sharing each HiGHS worker's bounds and the bound
+// pool's statistics, then each LNS worker's neighbourhoods, then every
+// worker's CPU and wall time, then its incumbent trace (the formats are in
+// `kUsage`).
+void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
+                  bool exchange, bool bound_sharing) {
+    print_workers(race.workers, configs);
     std::println("");
     std::println("status      {} ({})", mip_concurrent::to_string(race.status),
                  mip_concurrent::to_string(race.reason));
@@ -91,7 +100,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("exchange    {}", exchange ? "on" : "off");
     std::println("bound sharing {}", bound_sharing ? "on" : "off");
     if (race.winner) {
-        std::println("winner      worker {} ({})", *race.winner, seat(*race.winner));
+        std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
     } else {
         std::println("winner      none");
     }
@@ -132,6 +141,12 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
                          mip_concurrent::to_string(static_cast<mip_concurrent::LnsOperator>(op)),
                          c.tried, c.improved, c.no_better, c.limit);
         }
+    }
+    // Every worker's thread CPU and wall time, so a report sees how many
+    // threads were busy and whether any waited for a CPU.
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        std::println("cpu         {} {:.17g} {:.17g}", i, r.cpu_time_s, r.thread_time_s);
     }
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
         std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,

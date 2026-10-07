@@ -30,8 +30,14 @@ and a resume refuses an arm whose binary changed.
 Every arm gets the same threads per solve: a race is `--workers` HiGHS
 seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
 `threads` set to that sum, so a single HiGHS and the race are compared at
-equal threads.  Runs are interleaved: per instance and seed, the harness's
-arms (one harness process) and then each race arm, rotated by the seed, so
+equal threads.  Equal threads are not equal busy threads: a race keeps
+every thread busy, a HiGHS arm one search worker, and an ablation without
+the heuristic workers two fewer; the manifest records each arm's busy
+threads and `report` labels the pairs that differ.  `--pin` pins every
+solve to one CPU per physical core.
+
+Runs are interleaved: per instance and seed, the harness's arms (one
+harness process) and then each race arm, rotated by the seed, so
 slow drift falls on every arm alike; `--jobs` solves at a time, 1 by default, so each solve has
 the machine to itself.  `report` adds each compared pair's paired
 log-ratio of the primal integral with the harness's interval.  See
@@ -123,6 +129,14 @@ DEFAULT_RUN_ARMS = (
     *(a for a in RACE_ARMS if a.split("-", 1)[0] == NEWEST_STAGE),
 )
 HEURISTIC_THREADS = 2
+# The threads a HiGHS arm keeps busy: one search worker.  HiGHS 1.15.1's MIP
+# solver searches in parallel only with its `parallel` option on
+# (`HighsMipSolver::getMaxNumWorkers`), which neither HiGHS arm sets; its
+# `threads` only sizes the task pool that LP and some heuristics use in
+# bursts.  Its logs say so ("Using 1 max workers"), and `report` reads that.
+HIGHS_BUSY_THREADS = 1
+# Where Linux describes its CPUs: topology, and the frequency policy.
+CPU_SYSFS = "/sys/devices/system/cpu"
 DEFAULT_WORKERS = 8
 DEFAULT_JOBS = 1
 SUITES = {
@@ -174,6 +188,11 @@ BOUNDS_RE = re.compile(
 BOUNDPOOL_RE = re.compile(
     r"^boundpool\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\S+)$", re.MULTILINE
 )
+# Every worker's thread time (a build from #40 on): `cpu <worker> <cpu s> <wall s>`.
+CPU_RE = re.compile(r"^cpu\s+\d+\s+(\S+)\s+(\S+)$", re.MULTILINE)
+RACE_TIME_RE = re.compile(r"^time\s+(\S+)$", re.MULTILINE)
+# HiGHS's search workers, from its "Solving MIP model with" block.
+HIGHS_WORKERS_RE = re.compile(r"Using (\d+) max workers")
 # The worker of an incumbent line: the publisher that improved the race's best.
 INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
@@ -256,13 +275,94 @@ def import_harness(bench: str, module: str) -> ModuleType:
     return importlib.import_module(module)
 
 
+def read_sysfs(path: str) -> str | None:
+    with contextlib.suppress(OSError), open(path) as f:
+        return f.read().strip()
+    return None
+
+
+def parse_cpu_list(text: str) -> list[int]:
+    """Linux's CPU list format, `0-3,8,10-11`."""
+    cpus = []
+    for part in filter(None, text.split(",")):
+        lo, _, hi = part.partition("-")
+        cpus += range(int(lo), int(hi or lo) + 1)
+    return cpus
+
+
+def cpu_topology(root: str = CPU_SYSFS) -> dict[int, tuple[int, int]]:
+    """{cpu: (package, core)} of the online CPUs; empty where sysfs lacks them."""
+    online = read_sysfs(os.path.join(root, "online"))
+    topology = {}
+    for cpu in parse_cpu_list(online or ""):
+        where = os.path.join(root, f"cpu{cpu}", "topology")
+        package = read_sysfs(os.path.join(where, "physical_package_id"))
+        core = read_sysfs(os.path.join(where, "core_id"))
+        if package is None or core is None:
+            return {}
+        topology[cpu] = (int(package), int(core))
+    return topology
+
+
+def pin_cpus(
+    topology: dict[int, tuple[int, int]], allowed: set[int], n: int
+) -> list[int] | None:
+    """`n` CPUs, one per physical core, so no two busy threads share a core
+    (an SMT sibling's other half stays idle): the lowest allowed CPU of each
+    of the last `n` cores in (package, core) order, away from core 0, where
+    housekeeping and interrupts tend to run.  None with fewer such cores."""
+    cores: dict[tuple[int, int], int] = {}
+    for cpu, core in sorted(topology.items()):
+        if cpu in allowed:
+            cores.setdefault(core, cpu)
+    picked = [cores[c] for c in sorted(cores)][len(cores) - n :]
+    return sorted(picked) if n > 0 and len(picked) == n else None
+
+
+def frequency_policy(root: str = CPU_SYSFS) -> dict[str, object]:
+    """The online CPUs' frequency scaling: the distinct values of each per-CPU
+    setting (a list, empty where sysfs lacks it), and whether turbo (boost)
+    is on, None where neither the generic nor intel_pstate's switch exists."""
+    cpus = parse_cpu_list(read_sysfs(os.path.join(root, "online")) or "")
+
+    def values(name: str) -> list[str]:
+        found = (
+            read_sysfs(os.path.join(root, f"cpu{c}", "cpufreq", name)) for c in cpus
+        )
+        return sorted({v for v in found if v is not None})
+
+    boost = read_sysfs(os.path.join(root, "cpufreq", "boost"))
+    no_turbo = read_sysfs(os.path.join(root, "intel_pstate", "no_turbo"))
+    return {
+        "driver": values("scaling_driver"),
+        "governor": values("scaling_governor"),
+        "energy_performance_preference": values("energy_performance_preference"),
+        "max_khz": sorted(map(int, values("scaling_max_freq"))),
+        "turbo": boost == "1"
+        if boost is not None
+        else no_turbo == "0"
+        if no_turbo is not None
+        else None,
+    }
+
+
 def machine() -> dict[str, object]:
     model = ""
     with contextlib.suppress(OSError), open("/proc/cpuinfo") as f:
         model = next(
             (ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), ""
         )
-    return {"host": platform.node(), "cpu": model, "hw_threads": os.cpu_count()}
+    topology = cpu_topology()
+    cores = set(topology.values())
+    return {
+        "host": platform.node(),
+        "cpu": model,
+        "hw_threads": os.cpu_count(),
+        # None where sysfs has no topology.
+        "physical_cores": len(cores) or None,
+        "packages": len({p for p, _ in cores}) or None,
+        "threads_per_core": len(topology) // len(cores) if cores else None,
+    }
 
 
 def manifest_path(output: str) -> str:
@@ -298,14 +398,26 @@ def highs_threads(workers: int) -> int:
     return workers + HEURISTIC_THREADS
 
 
-def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) -> None:
+def busy_threads(arm: str, workers: int) -> int:
+    """The threads an arm keeps busy: every race thread, or HiGHS's one search worker."""
+    return race_threads(arm, workers) if arm in RACE_ARMS else HIGHS_BUSY_THREADS
+
+
+def check_resume(
+    manifest: dict,
+    arms: dict[str, str],
+    workers: int,
+    tl: float,
+    pinning: list[int] | None,
+) -> None:
     """Refuse a resume that would mix measurements in one tree.
 
     What decides a run's numbers must match, per arm already in the tree: its
     binary byte for byte (the staged copy, or the vanilla binary), and for a
     race arm its flags and worker count; and tree-wide the time limit and the
     HiGHS arms' threads, which --workers sets, so no race joins a tree whose
-    HiGHS arms ran at another thread count.  What
+    HiGHS arms ran at another thread count, and the CPUs every solve is
+    pinned to (none for a tree from before --pin).  What
     only selects or schedules work is recorded per invocation and may change:
     the arms (adding a stage's arms is how the tree grows), seeds, the
     instance list, the MIPLIB directory, --jobs and the checkout state.
@@ -317,6 +429,7 @@ def check_resume(manifest: dict, arms: dict[str, str], workers: int, tl: float) 
             mismatches.append(f"{key}: tree has {tree!r}, this run has {this!r}")
 
     compare("time_limit", manifest["time_limit"], tl)
+    compare("pinning", manifest.get("pinning"), pinning)
     for arm, binary in arms.items():
         # An A/A twin joining the tree is held to its arm's record.
         own = manifest["arms"].get(arm)
@@ -411,11 +524,13 @@ def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, objec
             "workers": workers,
             "seed_offset": seed_offset(arm),
             "threads": race_threads(arm, workers),
+            "busy_threads": busy_threads(arm, workers),
             "mip_heuristics": pin,
             "mip_concurrent": checkout_state(),
         }
     else:
         record["threads"] = highs_threads(workers)
+        record["busy_threads"] = busy_threads(arm, workers)
         if arm == "all":
             record["mip_heuristics"] = pin
     return record
@@ -589,6 +704,44 @@ def race_command(
     ]
 
 
+def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
+    """With --pin, one CPU per physical core for each of the threads a solve
+    may run (the HiGHS arms' `threads`, the most any arm has); else None."""
+    if not args.pin:
+        return None
+    n = highs_threads(args.workers)
+    topology = cpu_topology()
+    if not topology:
+        die(f"--pin needs the CPU topology in {CPU_SYSFS}")
+    cpus = pin_cpus(topology, os.sched_getaffinity(0), n)
+    if cpus is None:
+        allowed = os.sched_getaffinity(0)
+        cores = len({c for cpu, c in topology.items() if cpu in allowed})
+        die(
+            f"--pin needs {n} physical cores (--workers {args.workers} + "
+            f"{HEURISTIC_THREADS}), this process may use {cores}"
+        )
+    return cpus
+
+
+def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
+    """Warn where the hardware protocol (bench/README.md) is not met: the
+    busiest arm's threads on fewer physical cores, unpinned, or turbo on."""
+    busy = max(busy_threads(a, workers) for a in arms)
+    cores = manifest["machine"].get("physical_cores")
+    if manifest.get("pinning") is None and cores is not None and cores < busy:
+        print(
+            f"stages: warning: {busy} busy threads on {cores} physical cores: "
+            "threads share cores",
+            file=sys.stderr,
+        )
+    if manifest["invocations"][-1]["frequency"]["turbo"]:
+        print(
+            "stages: warning: turbo boost is on: the clock rate depends on load",
+            file=sys.stderr,
+        )
+
+
 def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     output = os.path.abspath(args.output)
     resolve_defaults(args, output)
@@ -630,8 +783,9 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         die(
             f"no vanilla binary at {binaries['vanilla']}; set VANILLA_HIGHS or --vanilla"
         )
+    pinning = pinned_cpus(args)
     if manifest is not None:
-        check_resume(manifest, binaries, args.workers, args.time_limit)
+        check_resume(manifest, binaries, args.workers, args.time_limit, pinning)
         check_stage_binary(known, {a: binaries[a] for a in new if a in RACE_ARMS})
     instances = load_instances(
         args.instances or os.path.join(bench, "instances_mipfeas.txt")
@@ -721,6 +875,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         )
         if race_arms:
             print(f"races  {args.workers} workers")
+        print(f"pin    {'cpus ' + ','.join(map(str, pinning)) if pinning else 'none'}")
         print(f"pending {len(todo)}/{len(instances)}")
         # In launch order.
         for name, seed, arm in todo_runs:
@@ -740,6 +895,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             "mip_heuristics": pin,
             "time_limit": args.time_limit,
             "machine": machine(),
+            # The CPUs every solve ran on, one per physical core; None unpinned.
+            "pinning": pinning,
             "arms": {},
             "invocations": [],
         }
@@ -763,15 +920,22 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             "instances": {"path": instance_list, "sha256": sha256(instance_list)},
             "data_dir": data_dir,
             "mip_concurrent": checkout_state(),
+            # Recorded per invocation: it can change between sessions.
+            "frequency": frequency_policy(),
         }
     )
     write_manifest(output, manifest)
+    warn_hardware(manifest, arms, args.workers)
     print(
         f"stages: {len(todo)}/{len(instances)} instances pending, arms {' '.join(arms)}, "
         f"seeds {args.seeds}, {args.time_limit:g} s, {args.jobs} jobs -> {output}",
         flush=True,
     )
     os.makedirs(runner_dir, exist_ok=True)
+    if pinning:
+        # Inherited by the pool's threads, created below, and by every
+        # process they start: the harness, its HiGHS, the races.
+        os.sched_setaffinity(0, pinning)
     deadline = (
         None if args.wall_time_budget is None else time.time() + args.wall_time_budget
     )
@@ -934,6 +1098,37 @@ def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None
     return counts, bool(last) and int(last[-1]) in workers
 
 
+def race_cpu(path: str) -> tuple[float, float] | None:
+    """A race's busy threads, its workers' CPU seconds over its run time, and
+    the lowest CPU share of a worker's own wall time; None for a log without
+    `cpu` lines (a build from before #40, a killed race)."""
+    with open(path) as f:
+        text = f.read()
+    rows = [tuple(map(float, m)) for m in CPU_RE.findall(text)]
+    run = RACE_TIME_RE.search(text)
+    if not rows or run is None or float(run.group(1)) <= 0:
+        return None
+    shares = [cpu / wall for cpu, wall in rows if wall > 0]
+    return sum(cpu for cpu, _ in rows) / float(run.group(1)), min(shares, default=0.0)
+
+
+def highs_search_workers(path: str) -> int | None:
+    """A HiGHS log's search workers ("Using N max workers"); None for a model
+    presolve solved, or a log cut short before the search."""
+    with open(path) as f:
+        m = HIGHS_WORKERS_RE.search(f.read())
+    return int(m.group(1)) if m else None
+
+
+def declared_busy(records: dict, arm: str) -> int:
+    """An arm's busy threads as its manifest record has them, else by the
+    rule at the default --workers (a tree from before #40, or none `run` made)."""
+    rec = records.get(arm, {})
+    return rec.get("busy_threads") or busy_threads(
+        arm, rec.get("workers", DEFAULT_WORKERS)
+    )
+
+
 def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
     """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays them out."""
     out: dict[int, dict] = {}
@@ -1021,6 +1216,83 @@ def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
         )
 
 
+def print_busy(
+    output: str, arms: list[str], instances: list[str], busy: dict[str, int]
+) -> None:
+    """Busy threads per arm, seed by seed, declared and measured: a race's
+    workers' CPU time over its run time, and the lowest worker's CPU share of
+    its wall time; a HiGHS run's search workers from its log."""
+    rows = []
+    for a in arms:
+        measure = race_cpu if a in RACE_ARMS else highs_search_workers
+        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            logs = os.path.join(output, a, seed_dir)
+            found = [
+                m
+                for i in instances
+                if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
+                and (m := measure(log)) is not None
+            ]
+            if seed_dir.startswith("seed") and found:
+                rows.append((a, seed_dir, found))
+    if not rows:
+        return
+    print("\n### Busy threads\n")
+    print(
+        "Declared: the threads the arm keeps busy (the manifest's `busy_threads`)."
+        "  Measured, median and minimum over the instances: for a race, its"
+        " workers' CPU seconds over its run time; for a HiGHS arm, its search"
+        " workers as its log reports them.  Lowest CPU share: per race, the"
+        " lowest share of a worker's own wall time it had the CPU for (below 1:"
+        " the worker waited, or shared a CPU), its median and minimum over the"
+        " instances.\n"
+    )
+    print(
+        "| arm | seed | declared | instances | median | min | lowest CPU share |\n"
+        "|---|---|---|---|---|---|---|"
+    )
+    for a, seed, found in rows:
+        if a in RACE_ARMS:
+            threads = [b for b, _ in found]
+            shares = [s for _, s in found]
+            cells = f"{median(threads):.2f} | {min(threads):.2f}"
+            share = f"{median(shares):.1%} median, {min(shares):.1%} min"
+        else:
+            cells = f"{median(found):g} | {min(found)}"
+            share = "-"
+        print(
+            f"| {a} | {seed.removeprefix('seed')} | {busy[a]} | {len(found)} "
+            f"| {cells} | {share} |"
+        )
+
+
+def print_hardware(manifest: dict) -> None:
+    """The tree's hardware protocol: cores, pinning and each invocation's
+    frequency policy (bench/README.md)."""
+    m = manifest.get("machine", {})
+    print("\n### Hardware\n")
+    print(
+        f"- {m.get('cpu') or 'unknown CPU'}: {m.get('physical_cores') or '?'}"
+        f" physical cores, {m.get('threads_per_core') or '?'} threads per core,"
+        f" {m.get('hw_threads')} CPUs"
+    )
+    pinning = manifest.get("pinning")
+    print(
+        "- pinning: "
+        + (f"CPUs {','.join(map(str, pinning))}, one per core" if pinning else "none")
+    )
+    for inv in manifest.get("invocations", []):
+        f = inv.get("frequency")
+        if f is None:
+            continue
+        turbo = {True: "on", False: "off", None: "unknown"}[f["turbo"]]
+        print(
+            f"- {inv['started']}: {'/'.join(f['driver']) or '?'},"
+            f" governor {'/'.join(f['governor']) or '?'}, turbo {turbo}"
+            + (f", max {max(f['max_khz']) / 1e6:.2f} GHz" if f["max_khz"] else "")
+        )
+
+
 def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
     """LNS per race arm that reports it, seed by seed, over the instances
     whose log has `lns` lines: each operator's neighbourhoods tried and
@@ -1076,6 +1348,7 @@ def print_paired(
     pi: dict[str, dict[int, dict[str, float]]],
     pairs: list[tuple[str, str]],
     instances: list[str],
+    busy: dict[str, int],
 ) -> None:
     """Each pair's paired per-instance log-ratio of the primal integral.
 
@@ -1088,6 +1361,8 @@ def print_paired(
     the median ratio.  A pair whose arms ran different seed sets on some
     instance (a failed or missing run) is flagged: it is compared only on
     the common seeds, so an arm cannot gain by losing its bad runs unseen.
+    A pair whose arms keep different numbers of threads busy is labelled
+    with both: its difference includes the CPU each arm had.
     """
     shift = ar.MIPFEAS_SHIFT
     rows, per_instance = [], {}
@@ -1118,6 +1393,8 @@ def print_paired(
         )
         if unequal:
             verdict += ", unequal seeds"
+        if busy[a] != busy[b]:
+            verdict += f", busy threads {busy[a]}/{busy[b]}"
         span = f"{min(seeds)}" + (f"-{max(seeds)}" if max(seeds) > min(seeds) else "")
         # The median ratio: mip-heuristics #179.
         rows.append(
@@ -1136,7 +1413,8 @@ def print_paired(
         " harness's paired log-ratio, exp(mean +- 1.96 se).  Sign p: its sign test."
         "  Verdict: better or worse when the interval excludes 1, else undecided;"
         " `unequal seeds`: the arms ran different seeds on some instance (a failed"
-        " or missing run), compared on the common ones.  An A/A pair runs one"
+        " or missing run), compared on the common ones; `busy threads A/B`: the"
+        " arms keep A and B threads busy (see Busy threads).  An A/A pair runs one"
         " binary under two labels at different seeds: its interval is the noise.\n"
     )
     print(
@@ -1273,12 +1551,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         for a in arms
     }
     pairs = args.pairs or [p for p in COMPARISONS if p[0] in arms and p[1] in arms]
-    print_paired(ar, pi, pairs, instances)
+    manifest = read_manifest(output) or {}
     # What each arm ran, from the manifest of a tree `run` made.
-    records = (read_manifest(output) or {}).get("arms", {})
+    records = manifest.get("arms", {})
+    busy = {a: declared_busy(records, a) for a in arms}
+    print_paired(ar, pi, pairs, instances, busy)
     if records:
         print("\n### Binaries\n")
-        print("| arm | binary sha256 | built from |\n|---|---|---|")
+        print("| arm | binary sha256 | built from | busy threads |\n|---|---|---|---|")
         for a in arms:
             rec = records.get(a)
             if rec is None:
@@ -1292,7 +1572,10 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = f"mip-heuristics {rec['mip_heuristics'][:12]}"
             else:
                 origin = rec["binary"]
-            print(f"| {a} | {rec['sha256'][:12]} | {origin} |")
+            print(f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} |")
+    if manifest:
+        print_hardware(manifest)
+    print_busy(output, arms, instances, busy)
     print_overhead(output, arms, instances)
     print_bounds(output, arms, instances)
     print_lns(output, arms, instances)
@@ -1406,6 +1689,12 @@ def main() -> None:
     run.add_argument(
         "--data-dir",
         help="MIPLIB directory (default: the harness's search: $MIPLIB_DIR, ~/data/miplib, /tmp/miplib)",
+    )
+    run.add_argument(
+        "--pin",
+        action="store_true",
+        help="pin every solve to --workers + 2 CPUs, one per physical core; a tree "
+        "keeps the pinning it was started with",
     )
     run.add_argument(
         "--dry-run",

@@ -32,6 +32,12 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGES = os.path.join(HERE, "stages.py")
+# The driver's own functions, for the hardware probes on a fake sysfs; no
+# `__pycache__` beside it.
+sys.dont_write_bytecode = True
+sys.path.insert(0, HERE)
+import stages as stages_py  # noqa: E402
+
 BUILD = os.environ.get("STAGES_BUILD_DIR", os.path.join(os.path.dirname(HERE), "build"))
 INSTANCES = os.environ.get(
     "STAGES_INSTANCES_DIR",
@@ -238,6 +244,24 @@ class DryRun(StagesCase):
             self.assertIn("--skip-existing", f)
             self.assertIn("--interleave", f)
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
+
+    def test_pinning(self) -> None:
+        proc = self.dry_run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("pin    none", proc.stdout.splitlines())
+        # --workers 2: four CPUs, one per physical core of this machine.
+        cpus = stages_py.pin_cpus(stages_py.cpu_topology(), os.sched_getaffinity(0), 4)
+        if cpus is None:
+            self.skipTest("fewer than 4 physical cores")
+        proc = self.dry_run("--pin", "--workers", "2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"pin    cpus {','.join(map(str, cpus))}", proc.stdout)
+        cores = {stages_py.cpu_topology()[c] for c in cpus}
+        self.assertEqual(len(cores), 4)
+
+    def test_pinning_needs_a_core_per_thread(self) -> None:
+        proc = self.dry_run("--pin", "--workers", "4000")
+        self.assertFails(proc, "--pin needs 4002 physical cores (--workers 4000 + 2)")
 
     def test_default_arms_are_stage0_and_the_newest_stage(self) -> None:
         # An earlier stage's arms run only when named: today's build is the
@@ -496,12 +520,18 @@ class Resume(StagesCase):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)
             self.assertEqual(record["threads"], threads)
+            # Every race thread is busy: the ablations without the
+            # heuristic workers keep two fewer.
+            self.assertEqual(record["busy_threads"], threads)
             self.assertTrue(os.path.exists(record["binary"]))
             self.assertEqual(record["sha256"], arms["stage1"]["sha256"])
         self.assertEqual(
             arms["stage1-noexchange"]["args"], ["--no-exchange", "--no-heuristics"]
         )
         self.assertEqual(arms["all"]["threads"], 10)  # the default race: 8 seats + 2
+        # A HiGHS arm searches with one worker, whatever its threads.
+        self.assertEqual(arms["all"]["busy_threads"], 1)
+        self.assertEqual(arms["vanilla"]["busy_threads"], 1)
 
     def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
         self.arms = ("stage1",)
@@ -568,6 +598,28 @@ class Resume(StagesCase):
         proc = self.dry_run(build_dir=nobuild)
         self.assertFails(proc, "stage4-aa seed_offset: tree has 7, this run has 1000")
 
+    def test_manifest_records_the_hardware(self) -> None:
+        manifest = self.manifest()
+        self.assertIsNone(manifest["pinning"])
+        topology = stages_py.cpu_topology()
+        self.assertEqual(
+            manifest["machine"]["physical_cores"], len(set(topology.values())) or None
+        )
+        frequency = manifest["invocations"][-1]["frequency"]
+        self.assertEqual(
+            set(frequency),
+            {"driver", "governor", "energy_performance_preference", "max_khz", "turbo"},
+        )
+        self.assertIn(frequency["turbo"], (True, False, None))
+
+    def test_refuses_another_pinning(self) -> None:
+        manifest = self.manifest()
+        manifest["pinning"] = [0]
+        with open(os.path.join(self.out, "_harness", "manifest.json"), "w") as f:
+            json.dump(manifest, f)
+        proc = self.dry_run()
+        self.assertFails(proc, "pinning: tree has [0], this run has None")
+
     def test_manifest_records_every_invocation(self) -> None:
         proc = self.stages_run(
             "--wall-time-budget", "0", "--jobs", "3", "--seeds", "0", "1"
@@ -597,6 +649,87 @@ class RunFailure(StagesCase):
         self.assertIn("flugpl seed0: FAILED", proc.stdout)
         err = os.path.join(self.dir, "out", "vanilla", "seed0", "flugpl.log.err")
         self.assertTrue(os.path.exists(err))
+
+
+def fake_sysfs(root: str, siblings: dict[int, int], **files: str) -> str:
+    """A sysfs CPU tree: package 0, CPU c on core siblings[c], plus `files`
+    (a path relative to the root, `/` written as `__`, and its content)."""
+
+    def write(rel: str, text: str) -> None:
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text + "\n")
+
+    write("online", f"0-{max(siblings)}")
+    for cpu, core in siblings.items():
+        write(f"cpu{cpu}/topology/physical_package_id", "0")
+        write(f"cpu{cpu}/topology/core_id", str(core))
+    for rel, text in files.items():
+        write(rel.replace("__", "/"), text)
+    return root
+
+
+class Hardware(unittest.TestCase):
+    """The hardware probes on a fake sysfs: topology, pinning, frequency policy."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        # Four cores, SMT-2 numbered as Linux numbers it on x86: CPU c and
+        # c + 4 are siblings.
+        self.smt = {c: c % 4 for c in range(8)}
+
+    def test_cpu_lists(self) -> None:
+        self.assertEqual(
+            stages_py.parse_cpu_list("0-3,8,10-11"), [0, 1, 2, 3, 8, 10, 11]
+        )
+        self.assertEqual(stages_py.parse_cpu_list(""), [])
+
+    def test_topology(self) -> None:
+        root = fake_sysfs(self.tmp.name, self.smt)
+        topology = stages_py.cpu_topology(root)
+        self.assertEqual(topology, {c: (0, c % 4) for c in range(8)})
+        self.assertEqual(stages_py.cpu_topology(os.path.join(root, "none")), {})
+
+    def test_one_cpu_per_core_away_from_core_0(self) -> None:
+        topology = stages_py.cpu_topology(fake_sysfs(self.tmp.name, self.smt))
+        every = set(range(8))
+        self.assertEqual(stages_py.pin_cpus(topology, every, 2), [2, 3])
+        self.assertEqual(stages_py.pin_cpus(topology, every, 4), [0, 1, 2, 3])
+        # More threads than cores: refused, never doubled up on siblings.
+        self.assertIsNone(stages_py.pin_cpus(topology, every, 5))
+        self.assertIsNone(stages_py.pin_cpus(topology, every, 0))
+        # Only CPUs this process may use: core 3 by its sibling 7, core 2 not.
+        self.assertEqual(stages_py.pin_cpus(topology, {0, 1, 5, 7}, 3), [0, 1, 7])
+
+    def test_frequency_policy(self) -> None:
+        per_cpu = {
+            f"cpu{c}__cpufreq__{name}": value
+            for c in range(8)
+            for name, value in (
+                ("scaling_driver", "amd-pstate-epp"),
+                ("scaling_governor", "performance" if c else "powersave"),
+                ("scaling_max_freq", "3000000"),
+            )
+        }
+        root = fake_sysfs(self.tmp.name, self.smt, cpufreq__boost="0", **per_cpu)
+        self.assertEqual(
+            stages_py.frequency_policy(root),
+            {
+                "driver": ["amd-pstate-epp"],
+                "governor": ["performance", "powersave"],
+                "energy_performance_preference": [],
+                "max_khz": [3000000],
+                "turbo": False,
+            },
+        )
+
+    def test_intel_turbo_and_none(self) -> None:
+        root = fake_sysfs(self.tmp.name, self.smt, intel_pstate__no_turbo="0")
+        self.assertIs(stages_py.frequency_policy(root)["turbo"], True)
+        os.remove(os.path.join(root, "intel_pstate", "no_turbo"))
+        self.assertIsNone(stages_py.frequency_policy(root)["turbo"])
 
 
 class Lock(StagesCase):
@@ -1044,9 +1177,43 @@ class RaceScoring(unittest.TestCase):
             table, r"(?m)^\| stage1 \| 0 \| 2 \| 1\.2500% \| 2\.0000% \| 9 \| 6 \|$"
         )
 
+    def test_busy_threads(self) -> None:
+        # Races: 95 CPU s over 50 s on 30n20b8 (worker 0 had 45 of its 50 s),
+        # 180 over 100 on cbs-cta (worker 1 had 80 of 100): 1.9 and 1.8 busy
+        # threads, lowest shares 90% and 80%.  The killed race has no lines.
+        for inst, rows in (
+            ("30n20b8", [(45, 50), (50, 50)]),
+            ("cbs-cta", [(100, 100), (80, 100)]),
+        ):
+            with open(
+                os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
+            ) as f:
+                f.writelines(
+                    f"cpu         {w} {c:.17g} {wall:.17g}\n"
+                    for w, (c, wall) in enumerate(rows)
+                )
+        # HiGHS: one search worker, on two of its logs.
+        for inst in ("30n20b8", "air05"):
+            with open(os.path.join(self.tree, "all", "seed0", f"{inst}.log"), "a") as f:
+                f.write(
+                    "   Thread count 10 (of 12 threads). Using 1 max workers. "
+                    "Parallel search off\n"
+                )
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        table = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
+        # Declared without a manifest: the rule at the default 8 workers.
+        self.assertRegex(table, r"(?m)^\| all \| 0 \| 1 \| 2 \| 1 \| 1 \| - \|$")
+        self.assertRegex(
+            table,
+            r"(?m)^\| stage1 \| 0 \| 10 \| 2 \| 1\.85 \| 1\.80 "
+            r"\| 85\.0% median, 80\.0% min \|$",
+        )
+
     def test_no_overhead_lines_no_overhead_table(self) -> None:
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("### Busy threads", proc.stdout)
         self.assertNotIn("### Exchange overhead", proc.stdout)
         self.assertNotIn("### Bound sharing", proc.stdout)
 
@@ -1181,6 +1348,7 @@ class PairedScoring(unittest.TestCase):
         ]
         ratio, lo, hi = normal_interval(diffs)
         self.assertLess(hi, 1.0)
+        # Both keep 10 threads busy: no label.
         n, seeds, r, ci, _p, med, counts, _sign_p, verdict = rows["stage4/stage3"]
         self.assertEqual((n, seeds, counts), ("4", "2", "4/0/0"))
         self.assertEqual(r, f"{ratio:.3f}")
@@ -1233,7 +1401,8 @@ class PairedScoring(unittest.TestCase):
         ratio, lo, hi = normal_interval(diffs)
         row = rows["stage4/all"]
         self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
-        self.assertEqual((row[6], row[8]), ("4/0/0", "better"))
+        # Labelled: the race keeps 10 threads busy, HiGHS one search worker.
+        self.assertEqual((row[6], row[8]), ("4/0/0", "better, busy threads 10/1"))
 
     def test_too_few_instances(self) -> None:
         only = os.path.join(self.tree, "one.txt")
@@ -1292,6 +1461,7 @@ class RaceEndToEnd(StagesCase):
                 text = f.read()
             self.assertRegex(text, r"(?m)^status      optimal ", log)
             self.assertRegex(text, r"(?m)^incumbent   [\d.]+ \S+ \d+$", log)
+            self.assertRegex(text, r"(?m)^cpu         \d+ \S+ \S+$", log)
         mtimes = [os.path.getmtime(p) for p in logs]
 
         # A rerun launches nothing.
@@ -1330,6 +1500,14 @@ class RaceEndToEnd(StagesCase):
             binaries,
         )
 
+        # Busy threads: --workers 2 plus LocalMIP and FJ, the ablations
+        # without them two fewer; measured on both instances.
+        busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
+        self.assertRegex(busy, r"(?m)^\| stage1 \| 0 \| 4 \| 2 \| ")
+        self.assertRegex(busy, r"(?m)^\| stage1-noheur \| 0 \| 2 \| 2 \| ")
+        self.assertIn("### Hardware", proc.stdout)
+        self.assertIn("- pinning: none", proc.stdout)
+
         # An arm the tree does not have is refused, not a traceback.
         proc = stages("report", "--output", out, "--arms", "stage1", "all")
         self.assertNotEqual(proc.returncode, 0)
@@ -1360,6 +1538,10 @@ class EndToEnd(StagesCase):
         self.assertEqual(list(rows), ["vanilla", "all", *RACE_ARMS])
         for arm, cells in rows.items():
             self.assertEqual(cells[1], "2", arm)
+        # Threads 4, one search worker, as HiGHS's own logs say.
+        busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
+        for arm in HARNESS_ARMS:
+            self.assertRegex(busy, rf"(?m)^\| {arm} \| 0 \| 1 \| 2 \| 1 \| 1 \| - \|$")
         with open(os.path.join(out, "runs.csv")) as f:
             self.assertEqual(
                 len(list(csv.DictReader(f))), 2 * (len(HARNESS_ARMS) + len(RACE_ARMS))

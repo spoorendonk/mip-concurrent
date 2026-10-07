@@ -173,6 +173,32 @@ TEST_CASE("a worker that returns does not stop the others", "[race]") {
     CHECK_FALSE(run.timed_out);
 }
 
+TEST_CASE("each worker's result carries its own thread's CPU and wall time", "[race]") {
+    // Worker 0 burns a fixed amount of its own CPU, then stops the race;
+    // worker 1 sleeps until then.  Bounded by CPU, not by the clock, so the
+    // outcome is the same under any load.
+    constexpr double kBurn = 0.02;
+    std::stop_source stop;
+    const RaceRun run =
+        race(2, kUnlimited, stop, [&](std::size_t worker, const std::stop_token& token) {
+            if (worker == 1) {
+                return wait_for_stop(token);
+            }
+            const double started = mip_concurrent::thread_cpu_seconds();
+            while (mip_concurrent::thread_cpu_seconds() - started < kBurn) {
+            }
+            stop.request_stop();
+            return WorkerResult{.status = WorkerStatus::kOptimal};
+        });
+    const WorkerResult& burner = run.workers[0];
+    const WorkerResult& sleeper = run.workers[1];
+    CHECK(burner.cpu_time_s >= kBurn);
+    // A thread's CPU time never exceeds its wall time.
+    CHECK(burner.thread_time_s >= burner.cpu_time_s);
+    // The sleeper's own clock, not the process's: it used almost none.
+    CHECK(sleeper.cpu_time_s < burner.cpu_time_s);
+}
+
 TEST_CASE("an exception in one worker stops the others and is rethrown", "[race]") {
     const auto body = [](std::size_t worker, const std::stop_token& token) {
         if (worker == 1) {
