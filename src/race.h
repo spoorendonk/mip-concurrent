@@ -155,9 +155,11 @@ struct WorkerResult {
     std::vector<double> solution;
     double run_time_s = 0.0;
     // Set by `race` around the body, the worker's setup included: the CPU
-    // seconds its thread used in it and the wall-clock seconds it took.  A
-    // thread that waited, or shared a CPU with another runnable thread, shows
-    // CPU below wall; two SMT siblings each show a full CPU.
+    // seconds its thread used in it and the wall-clock seconds it took.  The
+    // two come from different clocks: a thread with a CPU to itself shows
+    // them about equal, one that waited, or shared a CPU with another
+    // runnable thread, shows CPU well below wall; two SMT siblings each show
+    // a full CPU.
     double cpu_time_s = 0.0;
     double thread_time_s = 0.0;
     ExchangeCounts exchange;

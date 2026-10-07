@@ -218,28 +218,34 @@ class DryRun(StagesCase):
         staged = os.path.join(out, "_harness")
         self.assertIn(f"stage  {PATCHED} -> {staged}/highs (all)", lines)
         self.assertIn(
-            "jobs   3 (one harness process per pending instance and seed, "
-            "one race per pending arm)",
+            "jobs   3 (one harness process per pending HiGHS arm, "
+            "one race per pending race arm)",
             lines,
         )
         self.assertIn("seeds  3 4 (interleaved per instance)", lines)
         self.assertIn("pending 2/2", lines)
-        runs = [(n, s) for n in ("flugpl", "egout") for s in ("3", "4")]
+        # A harness process per HiGHS arm, in the harness's order.
+        runs = [
+            (n, s, a)
+            for n in ("flugpl", "egout")
+            for s in ("3", "4")
+            for a in ("all", "vanilla")
+        ]
         self.assertEqual(len(cmds), len(runs))
-        for (name, seed), cmd in zip(runs, cmds):
+        for (name, seed, arm), cmd in zip(runs, cmds):
             self.assertEqual(cmd[0], sys.executable)
             self.assertEqual(cmd[1], f"{staged}/mip-heuristics/bench/run_benchmark.py")
             f = flags(cmd)
             self.assertEqual(f["--binary"], [f"{staged}/highs"])
             self.assertEqual(f["--vanilla-binary"], [self.vanilla])
-            self.assertEqual(f["--configs"], ["all", "vanilla"])
+            self.assertEqual(f["--configs"], [arm])
             self.assertEqual(f["--threads"], ["10"])  # the default race: 8 seats + 2
             self.assertEqual(f["--time-limit"], ["7"])
             self.assertEqual(f["--seeds"], [seed])
             self.assertEqual(f["--output"], [out])
             self.assertEqual(f["--data-dir"], [os.path.abspath(INSTANCES)])
             self.assertEqual(
-                f["--instances"], [f"{staged}/runner/{name}.seed{seed}.txt"]
+                f["--instances"], [f"{staged}/runner/{name}.seed{seed}.{arm}.txt"]
             )
             self.assertIn("--skip-existing", f)
             self.assertIn("--interleave", f)
@@ -258,6 +264,11 @@ class DryRun(StagesCase):
         self.assertIn(f"pin    cpus {','.join(map(str, cpus))}", proc.stdout)
         cores = {stages_py.cpu_topology()[c] for c in cpus}
         self.assertEqual(len(cores), 4)
+
+    def test_pinning_runs_one_solve_at_a_time(self) -> None:
+        # Concurrent solves would all share the pinned CPUs.
+        proc = self.dry_run("--pin", "--jobs", "2")
+        self.assertFails(proc, "--pin runs one solve at a time")
 
     def test_pinning_needs_a_core_per_thread(self) -> None:
         proc = self.dry_run("--pin", "--workers", "4000")
@@ -326,7 +337,7 @@ class DryRun(StagesCase):
         self.assertFalse(os.path.exists(out), "a dry run must not create the tree")
 
     def test_runs_interleave_per_instance_and_seed(self) -> None:
-        # Per instance, per seed, every arm in turn: the HiGHS arms' harness
+        # Per instance, per seed, every arm in turn: each HiGHS arm's harness
         # process, then each race arm, so drift falls on every arm alike;
         # the race arms' order rotates with the seed.  A run already in the
         # tree is skipped without changing the order.
@@ -346,7 +357,7 @@ class DryRun(StagesCase):
             if cmd[0] == sys.executable:
                 f = flags(cmd)
                 name = os.path.basename(f["--instances"][0]).split(".")[0]
-                order.append((name, f["--seeds"][0], "highs"))
+                order.append((name, f["--seeds"][0], f["--configs"][0]))
             else:
                 model = os.path.basename(cmd[1]).split(".")[0]
                 arm = "stage4-nobounds" if "--no-bound-sharing" in cmd else "stage4"
@@ -354,15 +365,19 @@ class DryRun(StagesCase):
         self.assertEqual(
             order,
             [
-                ("flugpl", "0", "highs"),
+                ("flugpl", "0", "all"),
+                ("flugpl", "0", "vanilla"),
                 ("flugpl", "0", "stage4"),
                 ("flugpl", "0", "stage4-nobounds"),
-                ("flugpl", "1", "highs"),
+                ("flugpl", "1", "all"),
+                ("flugpl", "1", "vanilla"),
                 ("flugpl", "1", "stage4"),  # stage4-nobounds seed 1 is done
-                ("egout", "0", "highs"),
+                ("egout", "0", "all"),
+                ("egout", "0", "vanilla"),
                 ("egout", "0", "stage4"),
                 ("egout", "0", "stage4-nobounds"),
-                ("egout", "1", "highs"),
+                ("egout", "1", "all"),
+                ("egout", "1", "vanilla"),
                 ("egout", "1", "stage4-nobounds"),
                 ("egout", "1", "stage4"),
             ],
@@ -380,7 +395,7 @@ class DryRun(StagesCase):
         proc = stages(*args[:i], *args[i + 2 :])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("seeds  0 1 2 3 4 (interleaved per instance)", proc.stdout)
-        self.assertEqual(proc.stdout.count("$ "), 2 * 5)
+        self.assertEqual(proc.stdout.count("$ "), 2 * 5 * 2)
 
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")
@@ -388,11 +403,16 @@ class DryRun(StagesCase):
             os.makedirs(os.path.join(out, arm, "seed0"))
             with open(os.path.join(out, arm, "seed0", "flugpl.log"), "w") as f:
                 f.write("done\n")
+        # egout has only its vanilla run: just the `all` run is pending.
+        os.makedirs(os.path.join(out, "vanilla", "seed0"), exist_ok=True)
+        with open(os.path.join(out, "vanilla", "seed0", "egout.log"), "w") as f:
+            f.write("done\n")
         proc = self.dry_run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("pending 1/2", proc.stdout)
-        self.assertNotIn("flugpl.seed0.txt", proc.stdout)
-        self.assertIn("egout.seed0.txt", proc.stdout)
+        self.assertNotIn("flugpl.seed0", proc.stdout)
+        self.assertIn("egout.seed0.all.txt", proc.stdout)
+        self.assertNotIn("egout.seed0.vanilla.txt", proc.stdout)
 
 
 class Failures(StagesCase):
@@ -532,6 +552,9 @@ class Resume(StagesCase):
         # A HiGHS arm searches with one worker, whatever its threads.
         self.assertEqual(arms["all"]["busy_threads"], 1)
         self.assertEqual(arms["vanilla"]["busy_threads"], 1)
+        # `all`'s heuristics run on every one of its threads, in bursts.
+        self.assertEqual(arms["all"]["heuristic_threads"], 10)
+        self.assertEqual(arms["vanilla"]["heuristic_threads"], 0)
 
     def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
         self.arms = ("stage1",)
@@ -605,6 +628,8 @@ class Resume(StagesCase):
         self.assertEqual(
             manifest["machine"]["physical_cores"], len(set(topology.values())) or None
         )
+        smt = manifest["machine"]["threads_per_core"]
+        self.assertTrue(smt is None or all(n >= 1 for n in smt), smt)
         frequency = manifest["invocations"][-1]["frequency"]
         self.assertEqual(
             set(frequency),
@@ -646,7 +671,7 @@ class RunFailure(StagesCase):
             vanilla=broken, time_limit="5", instances=self.instance_list("flugpl")
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("flugpl seed0: FAILED", proc.stdout)
+        self.assertIn("flugpl vanilla seed0: FAILED", proc.stdout)
         err = os.path.join(self.dir, "out", "vanilla", "seed0", "flugpl.log.err")
         self.assertTrue(os.path.exists(err))
 
@@ -764,18 +789,20 @@ class Lock(StagesCase):
             wait_for(lambda: lock_is_free(self.lock), timeout=30)
 
         self.addCleanup(release_orphan)
+        # It marks its start: the HiGHS arms run in a process each, so the
+        # driver is killed only once vanilla's harness holds the solve.
+        started = os.path.join(self.dir, "started")
         blocked = fake_highs(
             os.path.join(self.dir, "blocked-highs"),
-            on_solve=f"while [ ! -e {release} ]; do sleep 0.05; done",
+            on_solve=f"touch {started}; while [ ! -e {release} ]; do sleep 0.05; done",
         )
         args = {
             "vanilla": blocked,
             "lock": self.lock,
             "instances": self.instance_list("flugpl"),
         }
-        patched_log = os.path.join(self.dir, "out", "all", "seed0", "flugpl.log")
         driver = self.popen(os.path.join(self.dir, "1.out"), time_limit="5", **args)
-        self.assertTrue(wait_for(lambda: os.path.exists(patched_log)))
+        self.assertTrue(wait_for(lambda: os.path.exists(started)))
         driver.send_signal(signal.SIGKILL)
         driver.wait()
         self.assertFalse(lock_is_free(self.lock), "SIGKILL freed the lock")
@@ -1192,18 +1219,20 @@ class RaceScoring(unittest.TestCase):
                     f"cpu         {w} {c:.17g} {wall:.17g}\n"
                     for w, (c, wall) in enumerate(rows)
                 )
-        # HiGHS: one search worker, on two of its logs.
-        for inst in ("30n20b8", "air05"):
-            with open(os.path.join(self.tree, "all", "seed0", f"{inst}.log"), "a") as f:
-                f.write(
-                    "   Thread count 10 (of 12 threads). Using 1 max workers. "
-                    "Parallel search off\n"
-                )
+        # HiGHS: CPU over wall as `run` records it, 30 of 20 s and 12 of
+        # 10 s on two instances: 1.5 and 1.2 busy threads.
+        for inst, cpu, wall in (("30n20b8", 30, 20), ("air05", 12, 10)):
+            path = os.path.join(self.tree, "_harness", "cpu", "all", "seed0")
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(path, f"{inst}.txt"), "w") as f:
+                f.write(f"cpu {cpu} {wall}\n")
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         table = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
         # Declared without a manifest: the rule at the default 8 workers.
-        self.assertRegex(table, r"(?m)^\| all \| 0 \| 1 \| 2 \| 1 \| 1 \| - \|$")
+        self.assertRegex(
+            table, r"(?m)^\| all \| 0 \| 1\+10 \| 2 \| 1\.35 \| 1\.20 \| - \|$"
+        )
         self.assertRegex(
             table,
             r"(?m)^\| stage1 \| 0 \| 10 \| 2 \| 1\.85 \| 1\.80 "
@@ -1401,8 +1430,9 @@ class PairedScoring(unittest.TestCase):
         ratio, lo, hi = normal_interval(diffs)
         row = rows["stage4/all"]
         self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
-        # Labelled: the race keeps 10 threads busy, HiGHS one search worker.
-        self.assertEqual((row[6], row[8]), ("4/0/0", "better, busy threads 10/1"))
+        # Labelled: the race keeps 10 threads busy, `all` one search worker
+        # and its heuristics on 10 threads in bursts.
+        self.assertEqual((row[6], row[8]), ("4/0/0", "better, busy threads 10/1+10"))
 
     def test_too_few_instances(self) -> None:
         only = os.path.join(self.tree, "one.txt")
@@ -1538,10 +1568,14 @@ class EndToEnd(StagesCase):
         self.assertEqual(list(rows), ["vanilla", "all", *RACE_ARMS])
         for arm, cells in rows.items():
             self.assertEqual(cells[1], "2", arm)
-        # Threads 4, one search worker, as HiGHS's own logs say.
+        # One search worker each, `all` with its heuristics on its 4 threads
+        # in bursts; measured on both instances from their process CPU.
         busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
-        for arm in HARNESS_ARMS:
-            self.assertRegex(busy, rf"(?m)^\| {arm} \| 0 \| 1 \| 2 \| 1 \| 1 \| - \|$")
+        for arm, declared in (("all", r"1\+4"), ("vanilla", "1")):
+            self.assertRegex(
+                busy,
+                rf"(?m)^\| {arm} \| 0 \| {declared} \| 2 \| [\d.]+ \| [\d.]+ \| - \|$",
+            )
         with open(os.path.join(out, "runs.csv")) as f:
             self.assertEqual(
                 len(list(csv.DictReader(f))), 2 * (len(HARNESS_ARMS) + len(RACE_ARMS))

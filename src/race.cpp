@@ -131,8 +131,9 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
     try {
         for (std::size_t i = 0; i < num_workers; ++i) {
             threads.emplace_back([&, i, token = stop.get_token()] {
-                const double cpu_started = thread_cpu_seconds();
+                // Wall first, so the CPU interval lies inside the wall one.
                 const Clock::time_point started = Clock::now();
+                const double cpu_started = thread_cpu_seconds();
                 try {
                     results[i] = body(i, token);
                 } catch (...) {

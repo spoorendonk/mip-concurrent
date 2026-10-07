@@ -31,13 +31,14 @@ Every arm gets the same threads per solve: a race is `--workers` HiGHS
 seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
 `threads` set to that sum, so a single HiGHS and the race are compared at
 equal threads.  Equal threads are not equal busy threads: a race keeps
-every thread busy, a HiGHS arm one search worker, and an ablation without
-the heuristic workers two fewer; the manifest records each arm's busy
-threads and `report` labels the pairs that differ.  `--pin` pins every
+every thread busy, a HiGHS arm one search worker (and `all` its heuristics
+on all its threads in bursts), and an ablation without the heuristic
+workers two fewer; the manifest records each arm's busy threads, `run`
+measures every solve's CPU time, and `report` labels the pairs that differ.  `--pin` pins every
 solve to one CPU per physical core.
 
-Runs are interleaved: per instance and seed, the harness's arms (one
-harness process) and then each race arm, rotated by the seed, so
+Runs are interleaved: per instance and seed, the harness's arms (a
+harness process each) and then each race arm, rotated by the seed, so
 slow drift falls on every arm alike; `--jobs` solves at a time, 1 by default, so each solve has
 the machine to itself.  `report` adds each compared pair's paired
 log-ratio of the primal integral with the harness's interval.  See
@@ -66,6 +67,7 @@ import sys
 import tarfile
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from statistics import median
 from types import ModuleType
@@ -129,11 +131,12 @@ DEFAULT_RUN_ARMS = (
     *(a for a in RACE_ARMS if a.split("-", 1)[0] == NEWEST_STAGE),
 )
 HEURISTIC_THREADS = 2
-# The threads a HiGHS arm keeps busy: one search worker.  HiGHS 1.15.1's MIP
-# solver searches in parallel only with its `parallel` option on
-# (`HighsMipSolver::getMaxNumWorkers`), which neither HiGHS arm sets; its
-# `threads` only sizes the task pool that LP and some heuristics use in
-# bursts.  Its logs say so ("Using 1 max workers"), and `report` reads that.
+# The search workers of a HiGHS arm: one.  HiGHS 1.15.1's MIP solver searches
+# in parallel only with its `parallel` option on
+# (`HighsMipSolver::getMaxNumWorkers`), which neither HiGHS arm sets.  Its
+# `threads` still sizes the task pool, and `all`'s heuristics run on all of
+# it in bursts (`heuristic_threads`), so a HiGHS arm's busy threads are
+# declared as its search worker plus those bursts and measured by `run`.
 HIGHS_BUSY_THREADS = 1
 # Where Linux describes its CPUs: topology, and the frequency policy.
 CPU_SYSFS = "/sys/devices/system/cpu"
@@ -188,11 +191,10 @@ BOUNDS_RE = re.compile(
 BOUNDPOOL_RE = re.compile(
     r"^boundpool\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\S+)$", re.MULTILINE
 )
-# Every worker's thread time (a build from #40 on): `cpu <worker> <cpu s> <wall s>`.
+# Every worker's thread time (a build with per-worker CPU times):
+# `cpu <worker> <cpu s> <wall s>`.
 CPU_RE = re.compile(r"^cpu\s+\d+\s+(\S+)\s+(\S+)$", re.MULTILINE)
 RACE_TIME_RE = re.compile(r"^time\s+(\S+)$", re.MULTILINE)
-# HiGHS's search workers, from its "Solving MIP model with" block.
-HIGHS_WORKERS_RE = re.compile(r"Using (\d+) max workers")
 # The worker of an incumbent line: the publisher that improved the race's best.
 INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
@@ -361,7 +363,8 @@ def machine() -> dict[str, object]:
         # None where sysfs has no topology.
         "physical_cores": len(cores) or None,
         "packages": len({p for p, _ in cores}) or None,
-        "threads_per_core": len(topology) // len(cores) if cores else None,
+        # Distinct SMT widths: [1, 2] on a part with SMT on only some cores.
+        "threads_per_core": sorted(set(Counter(topology.values()).values())) or None,
     }
 
 
@@ -399,8 +402,16 @@ def highs_threads(workers: int) -> int:
 
 
 def busy_threads(arm: str, workers: int) -> int:
-    """The threads an arm keeps busy: every race thread, or HiGHS's one search worker."""
+    """The threads an arm keeps busy throughout: every race thread, or
+    HiGHS's one search worker."""
     return race_threads(arm, workers) if arm in RACE_ARMS else HIGHS_BUSY_THREADS
+
+
+def heuristic_threads(arm: str, workers: int) -> int:
+    """The threads `all`'s heuristics run on in bursts: mip-heuristics sizes
+    its pool from HiGHS's thread count (`make_exec`, src/highs_context.h at
+    the pin), here the arm's `threads`; 0 for every other arm."""
+    return highs_threads(workers) if arm == "all" else 0
 
 
 def check_resume(
@@ -531,6 +542,7 @@ def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, objec
     else:
         record["threads"] = highs_threads(workers)
         record["busy_threads"] = busy_threads(arm, workers)
+        record["heuristic_threads"] = heuristic_threads(arm, workers)
         if arm == "all":
             record["mip_heuristics"] = pin
     return record
@@ -709,6 +721,9 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
     may run (the HiGHS arms' `threads`, the most any arm has); else None."""
     if not args.pin:
         return None
+    if args.jobs != 1:
+        # Every solve would share the same CPUs.
+        die("--pin runs one solve at a time: drop --jobs")
     n = highs_threads(args.workers)
     topology = cpu_topology()
     if not topology:
@@ -799,27 +814,23 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     race_arms = [a for a in RACE_ARMS if a in arms]
 
-    # Interleaved: per instance, per seed, every arm in turn (the HiGHS arms
-    # as one harness process, `None`, then each race arm), so the arms an
+    # Interleaved: per instance, per seed, every arm in turn (each HiGHS arm
+    # as a harness process of its own, then each race arm), so the arms an
     # instance compares run minutes apart and slow drift (thermal state,
     # background load) falls on all of them alike, not on one arm's block.
     # Only the race arms' order rotates with the seed, so no race arm always
     # runs in the same place, right after the HiGHS arms or right before the
-    # next instance; the HiGHS arms' process always runs first.
-    def units(seed: int) -> list[str | None]:
+    # next instance; the HiGHS arms always run first, in the harness's order.
+    def units(seed: int) -> list[str]:
         k = seed % len(race_arms) if race_arms else 0
-        return [
-            *([None] if harness_arms else []),
-            *race_arms[k:],
-            *race_arms[:k],
-        ]
+        return [*harness_arms, *race_arms[k:], *race_arms[:k]]
 
     todo_runs = [
         (n, s, a)
         for n in instances
         for s in args.seeds
         for a in units(s)
-        if pending(output, n, [s], harness_arms if a is None else [a])
+        if pending(output, n, [s], [a])
     ]
     todo = [n for n in instances if pending(output, n, args.seeds, arms)]
     runner_dir = os.path.join(harness, "runner")
@@ -834,21 +845,21 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         f"{args.time_limit:g}",
         "--output",
         output,
-        "--configs",
-        *harness_arms,
         "--threads",
         str(highs_threads(args.workers)),
         "--skip-existing",
         "--interleave",
     ]
 
-    def harness_command(name: str, seed: int) -> list[str]:
+    def harness_command(name: str, seed: int, arm: str) -> list[str]:
         return [
             *common,
+            "--configs",
+            arm,
             "--seeds",
             str(seed),
             "--instances",
-            os.path.join(runner_dir, f"{name}.seed{seed}.txt"),
+            os.path.join(runner_dir, f"{name}.seed{seed}.{arm}.txt"),
         ]
 
     def model(name: str) -> str:
@@ -870,8 +881,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         print(f"arms   {' '.join(arms)}")
         print(f"seeds  {' '.join(map(str, args.seeds))} (interleaved per instance)")
         print(
-            f"jobs   {args.jobs} (one harness process per pending instance and seed, "
-            "one race per pending arm)"
+            f"jobs   {args.jobs} (one harness process per pending HiGHS arm, "
+            "one race per pending race arm)"
         )
         if race_arms:
             print(f"races  {args.workers} workers")
@@ -880,8 +891,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         # In launch order.
         for name, seed, arm in todo_runs:
             cmd = (
-                harness_command(name, seed)
-                if arm is None
+                harness_command(name, seed, arm)
+                if arm in HARNESS_ARMS
                 else race_command(staged[arm], model(name), args, arm, seed)
             )
             print("$ " + shlex.join(cmd))
@@ -959,33 +970,32 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
                 flush=True,
             )
 
-    def harness(name: str, seed: int) -> None:
-        cmd = harness_command(name, seed)
+    def harness(name: str, seed: int, arm: str) -> None:
+        cmd = harness_command(name, seed, arm)
         with open(cmd[-1], "w") as lst:
             lst.write(name + "\n")
-        out_path = os.path.join(runner_dir, f"{name}.seed{seed}.out")
+        out_path = os.path.join(runner_dir, f"{name}.seed{seed}.{arm}.out")
         with open(out_path, "w") as out:
-            rc = subprocess.run(
-                cmd,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                check=False,
-                pass_fds=() if lock_fd is None else (lock_fd,),
-            ).returncode
-        ok = rc == 0 and not pending(output, name, [seed], harness_arms)
-        report(f"{name} seed{seed}", ok, f"{out_path} and any .log.err")
+            rc, cpu, wall = run_measured(cmd, out, lock_fd)
+        ok = rc == 0 and not pending(output, name, [seed], [arm])
+        if ok:
+            path = cpu_path(output, arm, seed, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(f"cpu {cpu:.17g} {wall:.17g}\n")
+        report(f"{name} {arm} seed{seed}", ok, f"{out_path} and any .log.err")
 
     def race(name: str, seed: int, arm: str) -> None:
         log = log_path(output, arm, seed, name)
         ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
         report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
 
-    def one(run: tuple[str, int, str | None]) -> None:
+    def one(run: tuple[str, int, str]) -> None:
         if not launchable():
             return
         name, seed, arm = run
-        if arm is None:
-            harness(name, seed)
+        if arm in HARNESS_ARMS:
+            harness(name, seed, arm)
         else:
             race(name, seed, arm)
 
@@ -1101,7 +1111,7 @@ def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None
 def race_cpu(path: str) -> tuple[float, float] | None:
     """A race's busy threads, its workers' CPU seconds over its run time, and
     the lowest CPU share of a worker's own wall time; None for a log without
-    `cpu` lines (a build from before #40, a killed race)."""
+    `cpu` lines (a build without per-worker CPU times, a killed race)."""
     with open(path) as f:
         text = f.read()
     rows = [tuple(map(float, m)) for m in CPU_RE.findall(text)]
@@ -1112,21 +1122,58 @@ def race_cpu(path: str) -> tuple[float, float] | None:
     return sum(cpu for cpu, _ in rows) / float(run.group(1)), min(shares, default=0.0)
 
 
-def highs_search_workers(path: str) -> int | None:
-    """A HiGHS log's search workers ("Using N max workers"); None for a model
-    presolve solved, or a log cut short before the search."""
+def cpu_path(output: str, arm: str, seed: int | str, name: str) -> str:
+    """Where `run` records a HiGHS run's CPU and wall time: beside the
+    harness, not in its log, which the harness owns."""
+    seed_dir = seed if isinstance(seed, str) else f"seed{seed}"
+    return os.path.join(output, "_harness", "cpu", arm, seed_dir, f"{name}.txt")
+
+
+def highs_cpu(path: str) -> tuple[float, None] | None:
+    """A HiGHS run's busy threads, its process tree's CPU seconds over its
+    wall time; None where `run` recorded none (a tree from before it did, or
+    none `run` made)."""
+    if not os.path.isfile(path):
+        return None
     with open(path) as f:
-        m = HIGHS_WORKERS_RE.search(f.read())
-    return int(m.group(1)) if m else None
+        cpu, wall = map(float, f.read().split()[1:3])
+    return (cpu / wall, None) if wall > 0 else None
 
 
-def declared_busy(records: dict, arm: str) -> int:
-    """An arm's busy threads as its manifest record has them, else by the
-    rule at the default --workers (a tree from before #40, or none `run` made)."""
+def declared_busy(records: dict, arm: str) -> str:
+    """An arm's declared busy threads: a race's thread count, or a HiGHS
+    arm's search worker, `+N` for heuristics on N threads in bursts.  From
+    its manifest record, else by the rule at the default --workers (a tree
+    whose records lack it, or none `run` made)."""
     rec = records.get(arm, {})
-    return rec.get("busy_threads") or busy_threads(
-        arm, rec.get("workers", DEFAULT_WORKERS)
+    if arm in RACE_ARMS:
+        return str(
+            rec.get("busy_threads")
+            or race_threads(arm, rec.get("workers", DEFAULT_WORKERS))
+        )
+    burst = rec.get(
+        "heuristic_threads",
+        rec.get("threads", highs_threads(DEFAULT_WORKERS)) if arm == "all" else 0,
     )
+    return f"{HIGHS_BUSY_THREADS}+{burst}" if burst else str(HIGHS_BUSY_THREADS)
+
+
+def run_measured(cmd: list[str], out, lock_fd: int | None) -> tuple[int, float, float]:
+    """Run `cmd` to its end: its exit code, the CPU seconds (user + system)
+    it and every descendant it waited for used, from wait4, and its wall
+    seconds.  Per process, so it holds under --jobs too."""
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        cmd,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        pass_fds=() if lock_fd is None else (lock_fd,),
+    )
+    _, status, usage = os.wait4(proc.pid, 0)
+    wall = time.monotonic() - started
+    # Reaped here; tell Popen, so it never waits on the pid again.
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return proc.returncode, usage.ru_utime + usage.ru_stime, wall
 
 
 def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
@@ -1217,34 +1264,36 @@ def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
 
 
 def print_busy(
-    output: str, arms: list[str], instances: list[str], busy: dict[str, int]
+    output: str, arms: list[str], instances: list[str], busy: dict[str, str]
 ) -> None:
     """Busy threads per arm, seed by seed, declared and measured: a race's
     workers' CPU time over its run time, and the lowest worker's CPU share of
-    its wall time; a HiGHS run's search workers from its log."""
+    its wall time; a HiGHS run's process CPU time over its wall time."""
+
+    def measure(a: str, seed_dir: str, i: str):
+        if a not in RACE_ARMS:
+            return highs_cpu(cpu_path(output, a, seed_dir, i))
+        log = os.path.join(output, a, seed_dir, f"{i}.log")
+        return race_cpu(log) if os.path.isfile(log) else None
+
     rows = []
     for a in arms:
-        measure = race_cpu if a in RACE_ARMS else highs_search_workers
         for seed_dir in sorted(os.listdir(os.path.join(output, a))):
-            logs = os.path.join(output, a, seed_dir)
-            found = [
-                m
-                for i in instances
-                if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
-                and (m := measure(log)) is not None
-            ]
+            found = [m for i in instances if (m := measure(a, seed_dir, i)) is not None]
             if seed_dir.startswith("seed") and found:
                 rows.append((a, seed_dir, found))
     if not rows:
         return
     print("\n### Busy threads\n")
     print(
-        "Declared: the threads the arm keeps busy (the manifest's `busy_threads`)."
+        "Declared: the threads the arm keeps busy (the manifest's `busy_threads`);"
+        " `1+N`: one HiGHS search worker, and heuristics on N threads in bursts."
         "  Measured, median and minimum over the instances: for a race, its"
-        " workers' CPU seconds over its run time; for a HiGHS arm, its search"
-        " workers as its log reports them.  Lowest CPU share: per race, the"
-        " lowest share of a worker's own wall time it had the CPU for (below 1:"
-        " the worker waited, or shared a CPU), its median and minimum over the"
+        " workers' CPU seconds over its run time; for a HiGHS arm, the CPU"
+        " seconds of its harness process and the HiGHS run under it over that"
+        " process's wall time.  Lowest CPU share: per race, the lowest share of"
+        " a worker's own wall time it had the CPU for (well below 1: the worker"
+        " waited, or shared a CPU), its median and minimum over the"
         " instances.\n"
     )
     print(
@@ -1252,14 +1301,10 @@ def print_busy(
         "|---|---|---|---|---|---|---|"
     )
     for a, seed, found in rows:
-        if a in RACE_ARMS:
-            threads = [b for b, _ in found]
-            shares = [s for _, s in found]
-            cells = f"{median(threads):.2f} | {min(threads):.2f}"
-            share = f"{median(shares):.1%} median, {min(shares):.1%} min"
-        else:
-            cells = f"{median(found):g} | {min(found)}"
-            share = "-"
+        threads = [b for b, _ in found]
+        shares = [s for _, s in found if s is not None]
+        cells = f"{median(threads):.2f} | {min(threads):.2f}"
+        share = f"{median(shares):.1%} median, {min(shares):.1%} min" if shares else "-"
         print(
             f"| {a} | {seed.removeprefix('seed')} | {busy[a]} | {len(found)} "
             f"| {cells} | {share} |"
@@ -1270,11 +1315,13 @@ def print_hardware(manifest: dict) -> None:
     """The tree's hardware protocol: cores, pinning and each invocation's
     frequency policy (bench/README.md)."""
     m = manifest.get("machine", {})
+    # A list of the distinct widths; an int in a tree's older record.
+    smt = m.get("threads_per_core") or "?"
+    smt = "/".join(map(str, smt)) if isinstance(smt, list) else smt
     print("\n### Hardware\n")
     print(
         f"- {m.get('cpu') or 'unknown CPU'}: {m.get('physical_cores') or '?'}"
-        f" physical cores, {m.get('threads_per_core') or '?'} threads per core,"
-        f" {m.get('hw_threads')} CPUs"
+        f" physical cores, {smt} threads per core, {m.get('hw_threads')} CPUs"
     )
     pinning = manifest.get("pinning")
     print(
@@ -1348,7 +1395,7 @@ def print_paired(
     pi: dict[str, dict[int, dict[str, float]]],
     pairs: list[tuple[str, str]],
     instances: list[str],
-    busy: dict[str, int],
+    busy: dict[str, str],
 ) -> None:
     """Each pair's paired per-instance log-ratio of the primal integral.
 
