@@ -637,6 +637,15 @@ class Resume(StagesCase):
         )
         self.assertIn(frequency["turbo"], (True, False, None))
 
+    def test_warns_of_more_threads_than_cores(self) -> None:
+        # `all`'s heuristics run on its 10 threads: the warning counts them.
+        cores = len(set(stages_py.cpu_topology().values()))
+        if not 0 < cores < 10:
+            self.skipTest("10 or more physical cores, or no topology")
+        proc = self.stages_run("--wall-time-budget", "0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"10 busy threads on {cores} physical cores", proc.stderr)
+
     def test_refuses_another_pinning(self) -> None:
         manifest = self.manifest()
         manifest["pinning"] = [0]
@@ -750,6 +759,13 @@ class Hardware(unittest.TestCase):
             },
         )
 
+    def test_per_cpu_boost_over_the_pinned_cpus(self) -> None:
+        # amd-pstate: a boost switch per CPU, the global one beside it.
+        per_cpu = {f"cpu{c}__cpufreq__boost": "1" if c == 7 else "0" for c in range(8)}
+        root = fake_sysfs(self.tmp.name, self.smt, cpufreq__boost="0", **per_cpu)
+        self.assertIs(stages_py.frequency_policy(root)["turbo"], True)
+        self.assertIs(stages_py.frequency_policy(root, cpus=[2, 3])["turbo"], False)
+
     def test_intel_turbo_and_none(self) -> None:
         root = fake_sysfs(self.tmp.name, self.smt, intel_pstate__no_turbo="0")
         self.assertIs(stages_py.frequency_policy(root)["turbo"], True)
@@ -818,6 +834,9 @@ class Lock(StagesCase):
         with open(rerun_log) as f:
             self.assertIn("0/1 instances pending", f.read())  # the orphan finished it
         self.assertTrue(lock_is_free(self.lock))
+        # The orphan's measuring wrapper recorded the run it finished.
+        cpu = os.path.join(self.dir, "out", "_harness", "cpu", "vanilla", "seed0")
+        self.assertTrue(os.path.isfile(os.path.join(cpu, "flugpl.txt")))
 
 
 # ── scoring ──────────────────────────────────────────────────────────────────
@@ -1237,6 +1256,28 @@ class RaceScoring(unittest.TestCase):
             table,
             r"(?m)^\| stage1 \| 0 \| 10 \| 2 \| 1\.85 \| 1\.80 "
             r"\| 85\.0% median, 80\.0% min \|$",
+        )
+
+    def test_unmeasured_highs_runs_are_flagged(self) -> None:
+        # In a tree `run` made, a HiGHS log without its CPU record is named,
+        # not silently dropped.
+        os.makedirs(os.path.join(self.tree, "_harness"))
+        with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
+            json.dump({"arms": {}}, f)
+        path = os.path.join(self.tree, "_harness", "cpu", "all", "seed0")
+        os.makedirs(path)
+        with open(os.path.join(path, "air05.txt"), "w") as f:
+            f.write("cpu 12 10\n")
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
+        self.assertRegex(
+            busy, r"(?m)^\| all \| 0 \| 1\+10 \| 1 \| 1\.20 \| 1\.20 \| - \|$"
+        )
+        self.assertIn(
+            "HiGHS runs with a log but no CPU record, left out above: all seed 0: "
+            f"{len(RACE_RUNS) - 1}",
+            busy,
         )
 
     def test_no_overhead_lines_no_overhead_table(self) -> None:

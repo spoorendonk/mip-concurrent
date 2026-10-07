@@ -321,11 +321,16 @@ def pin_cpus(
     return sorted(picked) if n > 0 and len(picked) == n else None
 
 
-def frequency_policy(root: str = CPU_SYSFS) -> dict[str, object]:
-    """The online CPUs' frequency scaling: the distinct values of each per-CPU
-    setting (a list, empty where sysfs lacks it), and whether turbo (boost)
-    is on, None where neither the generic nor intel_pstate's switch exists."""
-    cpus = parse_cpu_list(read_sysfs(os.path.join(root, "online")) or "")
+def frequency_policy(
+    root: str = CPU_SYSFS, cpus: list[int] | None = None
+) -> dict[str, object]:
+    """The frequency scaling of `cpus` (default: every online CPU): the
+    distinct values of each per-CPU setting (a list, empty where sysfs lacks
+    it), and whether turbo (boost) is on: on where any of them boosts, from
+    each CPU's own `cpufreq/boost` (amd-pstate) where it has one, else the
+    generic switch, else intel_pstate's; None where none exists."""
+    if cpus is None:
+        cpus = parse_cpu_list(read_sysfs(os.path.join(root, "online")) or "")
 
     def values(name: str) -> list[str]:
         found = (
@@ -333,15 +338,17 @@ def frequency_policy(root: str = CPU_SYSFS) -> dict[str, object]:
         )
         return sorted({v for v in found if v is not None})
 
-    boost = read_sysfs(os.path.join(root, "cpufreq", "boost"))
+    boost = values("boost") or [
+        b for b in [read_sysfs(os.path.join(root, "cpufreq", "boost"))] if b is not None
+    ]
     no_turbo = read_sysfs(os.path.join(root, "intel_pstate", "no_turbo"))
     return {
         "driver": values("scaling_driver"),
         "governor": values("scaling_governor"),
         "energy_performance_preference": values("energy_performance_preference"),
         "max_khz": sorted(map(int, values("scaling_max_freq"))),
-        "turbo": boost == "1"
-        if boost is not None
+        "turbo": "1" in boost
+        if boost
         else no_turbo == "0"
         if no_turbo is not None
         else None,
@@ -741,8 +748,11 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
 
 def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     """Warn where the hardware protocol (bench/README.md) is not met: the
-    busiest arm's threads on fewer physical cores, unpinned, or turbo on."""
-    busy = max(busy_threads(a, workers) for a in arms)
+    busiest arm's threads, its heuristics' bursts included, on fewer
+    physical cores, unpinned, or turbo on."""
+    busy = max(
+        max(busy_threads(a, workers), heuristic_threads(a, workers)) for a in arms
+    )
     cores = manifest["machine"].get("physical_cores")
     if manifest.get("pinning") is None and cores is not None and cores < busy:
         print(
@@ -884,6 +894,11 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             f"jobs   {args.jobs} (one harness process per pending HiGHS arm, "
             "one race per pending race arm)"
         )
+        if harness_arms:
+            print(
+                f"cpu    each harness process under `stages.py measure`, into "
+                f"{harness}/cpu"
+            )
         if race_arms:
             print(f"races  {args.workers} workers")
         print(f"pin    {'cpus ' + ','.join(map(str, pinning)) if pinning else 'none'}")
@@ -932,7 +947,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             "data_dir": data_dir,
             "mip_concurrent": checkout_state(),
             # Recorded per invocation: it can change between sessions.
-            "frequency": frequency_policy(),
+            # Over the pinned CPUs when pinned: the ones that ran the solves.
+            "frequency": frequency_policy(cpus=pinning),
         }
     )
     write_manifest(output, manifest)
@@ -975,14 +991,25 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         with open(cmd[-1], "w") as lst:
             lst.write(name + "\n")
         out_path = os.path.join(runner_dir, f"{name}.seed{seed}.{arm}.out")
+        wrapper = [
+            sys.executable,
+            os.path.abspath(__file__),
+            "measure",
+            "--cpu-file",
+            cpu_path(output, arm, seed, name),
+            *([] if lock_fd is None else ["--lock-fd", str(lock_fd)]),
+            "--",
+            *cmd,
+        ]
         with open(out_path, "w") as out:
-            rc, cpu, wall = run_measured(cmd, out, lock_fd)
+            rc = subprocess.run(
+                wrapper,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=False,
+                pass_fds=() if lock_fd is None else (lock_fd,),
+            ).returncode
         ok = rc == 0 and not pending(output, name, [seed], [arm])
-        if ok:
-            path = cpu_path(output, arm, seed, name)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as f:
-                f.write(f"cpu {cpu:.17g} {wall:.17g}\n")
         report(f"{name} {arm} seed{seed}", ok, f"{out_path} and any .log.err")
 
     def race(name: str, seed: int, arm: str) -> None:
@@ -1158,22 +1185,30 @@ def declared_busy(records: dict, arm: str) -> str:
     return f"{HIGHS_BUSY_THREADS}+{burst}" if burst else str(HIGHS_BUSY_THREADS)
 
 
-def run_measured(cmd: list[str], out, lock_fd: int | None) -> tuple[int, float, float]:
-    """Run `cmd` to its end: its exit code, the CPU seconds (user + system)
-    it and every descendant it waited for used, from wait4, and its wall
-    seconds.  Per process, so it holds under --jobs too."""
+def cmd_measure(args: argparse.Namespace) -> None:
+    """`stages.py measure`, the wrapper `run` puts round each harness process:
+    run the command to its end, record the CPU seconds (user + system) it and
+    every descendant it waited for used, from wait4, and its wall seconds in
+    `--cpu-file`, and exit with its status.  The wrapper, not the driver,
+    writes the record, so a harness orphaned by a killed driver still
+    records the run it finishes.  Per process, so it holds under --jobs."""
     started = time.monotonic()
+    # stdout and stderr are the driver's runner file, inherited; so is the
+    # lock, which the harness must hold too.
     proc = subprocess.Popen(
-        cmd,
-        stdout=out,
-        stderr=subprocess.STDOUT,
-        pass_fds=() if lock_fd is None else (lock_fd,),
+        args.command,
+        pass_fds=() if args.lock_fd is None else (args.lock_fd,),
     )
     _, status, usage = os.wait4(proc.pid, 0)
     wall = time.monotonic() - started
     # Reaped here; tell Popen, so it never waits on the pid again.
     proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_utime + usage.ru_stime, wall
+    os.makedirs(os.path.dirname(args.cpu_file), exist_ok=True)
+    tmp = args.cpu_file + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f"cpu {usage.ru_utime + usage.ru_stime:.17g} {wall:.17g}\n")
+    os.replace(tmp, args.cpu_file)
+    sys.exit(proc.returncode)
 
 
 def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
@@ -1264,25 +1299,45 @@ def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
 
 
 def print_busy(
-    output: str, arms: list[str], instances: list[str], busy: dict[str, str]
+    output: str,
+    arms: list[str],
+    instances: list[str],
+    busy: dict[str, str],
+    measured: bool,
 ) -> None:
     """Busy threads per arm, seed by seed, declared and measured: a race's
     workers' CPU time over its run time, and the lowest worker's CPU share of
     its wall time; a HiGHS run's process CPU time over its wall time."""
 
     def measure(a: str, seed_dir: str, i: str):
-        if a not in RACE_ARMS:
-            return highs_cpu(cpu_path(output, a, seed_dir, i))
         log = os.path.join(output, a, seed_dir, f"{i}.log")
-        return race_cpu(log) if os.path.isfile(log) else None
+        if not os.path.isfile(log):
+            return None
+        if a in RACE_ARMS:
+            return race_cpu(log)
+        return highs_cpu(cpu_path(output, a, seed_dir, i))
 
-    rows = []
+    rows, unmeasured = [], []
     for a in arms:
         for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            if not seed_dir.startswith("seed"):
+                continue
             found = [m for i in instances if (m := measure(a, seed_dir, i)) is not None]
-            if seed_dir.startswith("seed") and found:
+            if found:
                 rows.append((a, seed_dir, found))
-    if not rows:
+            # In a tree `run` made, a HiGHS run with a log and no CPU record:
+            # one run before it measured them.
+            missing = measured and sum(
+                os.path.isfile(os.path.join(output, a, seed_dir, f"{i}.log"))
+                and highs_cpu(cpu_path(output, a, seed_dir, i)) is None
+                for i in instances
+                if a not in RACE_ARMS
+            )
+            if missing:
+                unmeasured.append(
+                    f"{a} seed {seed_dir.removeprefix('seed')}: {missing}"
+                )
+    if not rows and not unmeasured:
         return
     print("\n### Busy threads\n")
     print(
@@ -1308,6 +1363,11 @@ def print_busy(
         print(
             f"| {a} | {seed.removeprefix('seed')} | {busy[a]} | {len(found)} "
             f"| {cells} | {share} |"
+        )
+    if unmeasured:
+        print(
+            "\nHiGHS runs with a log but no CPU record, left out above: "
+            + "; ".join(unmeasured)
         )
 
 
@@ -1622,7 +1682,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             print(f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} |")
     if manifest:
         print_hardware(manifest)
-    print_busy(output, arms, instances, busy)
+    print_busy(output, arms, instances, busy, bool(manifest))
     print_overhead(output, arms, instances)
     print_bounds(output, arms, instances)
     print_lns(output, arms, instances)
@@ -1667,6 +1727,12 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = p.add_subparsers(dest="cmd", required=True)
+    measure = sub.add_parser(
+        "measure", help="internal: the CPU-measuring wrapper round a harness process"
+    )
+    measure.add_argument("--cpu-file", required=True)
+    measure.add_argument("--lock-fd", type=int)
+    measure.add_argument("command", nargs=argparse.REMAINDER)
     for name in ("run", "report"):
         s = sub.add_parser(name)
         s.add_argument(
@@ -1773,6 +1839,9 @@ def main() -> None:
         help="per-run CSV (default: <output>/runs.csv for a tree `run` made)",
     )
     args = p.parse_args()
+    if args.cmd == "measure":
+        args.command = args.command[args.command[:1] == ["--"] :]
+        cmd_measure(args)
     suite = SUITES[args.suite]
     args.output = args.output or suite["output"]
     if args.cmd == "run":
