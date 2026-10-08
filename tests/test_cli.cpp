@@ -1,13 +1,17 @@
 // The command line: what it accepts and refuses.
 
 #include "cli.h"
+#include "race.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <expected>
+#include <format>
 #include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using mip_concurrent::parse_args;
@@ -95,6 +99,61 @@ TEST_CASE("parse_args takes the heuristic worker counts", "[cli]") {
     CHECK_FALSE(parse({"m.mps", "--local-mip", "-1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--fj", "x"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--fj"}).has_value());
+}
+
+TEST_CASE("parse_args takes the LNS time limit and the heuristic budgets", "[cli]") {
+    const mip_concurrent::HeuristicSettings shipped;
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->heuristics.lns_time_limit_s == shipped.lns_time_limit_s);
+    CHECK(defaults->heuristics.fj_effort == shipped.fj_effort);
+    CHECK(defaults->heuristics.fj_patience == shipped.fj_patience);
+    CHECK(defaults->heuristics.local_mip_effort == shipped.local_mip_effort);
+    CHECK(defaults->heuristics.local_mip_patience == shipped.local_mip_patience);
+    // The usage documents each default as the race runs it, in that
+    // option's own entry: from its name to the next option's.
+    const std::string_view usage = mip_concurrent::kUsage;
+    for (const auto& [option, value] :
+         {std::pair{"--lns-time-limit s\n", shipped.lns_time_limit_s},
+          std::pair{"--fj-effort e ", shipped.fj_effort},
+          std::pair{"--fj-patience p ", shipped.fj_patience},
+          std::pair{"--local-mip-effort e\n", shipped.local_mip_effort},
+          std::pair{"--local-mip-patience p\n", shipped.local_mip_patience}}) {
+        INFO(option);
+        const std::size_t begin = usage.find(std::string_view(option));
+        REQUIRE(begin != std::string_view::npos);
+        const std::string_view entry = usage.substr(begin, usage.find("\n  --", begin) - begin);
+        CHECK(entry.contains(std::format("(default: {})", value)));
+    }
+
+    const auto set = parse({"m.mps", "--lns-time-limit", "2.5", "--fj-effort", "1", "--fj-patience",
+                            "0.5", "--local-mip-effort", "6", "--local-mip-patience", "0"});
+    REQUIRE(set.has_value());
+    CHECK(set->heuristics.lns_time_limit_s == 2.5);
+    CHECK(set->heuristics.fj_effort == 1.0);
+    CHECK(set->heuristics.fj_patience == 0.5);
+    CHECK(set->heuristics.local_mip_effort == 6.0);
+    CHECK(set->heuristics.local_mip_patience == 0.0);
+
+    // No neighbourhood time limit: the node limit alone.
+    const auto unlimited = parse({"m.mps", "--lns-time-limit", "inf"});
+    REQUIRE(unlimited.has_value());
+    CHECK(unlimited->heuristics.lns_time_limit_s == std::numeric_limits<double>::infinity());
+
+    // A zero effort is no budget at all; a zero patience is no restart.
+    // Both stay within HiGHS's own options' range.
+    for (const auto* bad : {"0", "-1", "nan", "inf", "1e7", "x"}) {
+        CHECK_FALSE(parse({"m.mps", "--fj-effort", bad}).has_value());
+        CHECK_FALSE(parse({"m.mps", "--local-mip-effort", bad}).has_value());
+    }
+    for (const auto* bad : {"-1", "nan", "inf", "1e7", "x"}) {
+        CHECK_FALSE(parse({"m.mps", "--fj-patience", bad}).has_value());
+        CHECK_FALSE(parse({"m.mps", "--local-mip-patience", bad}).has_value());
+    }
+    for (const auto* bad : {"0", "-1", "nan", "x"}) {
+        CHECK_FALSE(parse({"m.mps", "--lns-time-limit", bad}).has_value());
+    }
+    CHECK_FALSE(parse({"m.mps", "--fj-effort"}).has_value());
 }
 
 TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli]") {

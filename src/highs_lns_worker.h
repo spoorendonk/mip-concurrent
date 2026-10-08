@@ -87,14 +87,16 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 // published solution, and no dual bound, since a neighbourhood's proof is no
 // proof for the model.  Its sub-solves run at `feasibility_tolerance` (see
 // `solve_neighbourhood`).  `params` are its adaptation's tunables (see
-// `LnsParams`); the race runs it at their defaults.
+// `LnsParams`); the race runs it at their defaults but for the
+// time limit, `HeuristicSettings::lns_time_limit_s`.
 //
 // Each neighbourhood: the operator from the controller's bandit (crossover
 // only while the pool holds solutions from two workers), its fixings around
 // the pool's best or a crossover pair, then `solve_neighbourhood` with the
 // pool's best as cutoff, whose outcome the controller adapts to.  While the
-// pool is empty it waits.  With `config.log_file` it writes one line per
-// neighbourhood there: the parameters it ran with and what it did.
+// pool is empty it waits.  With `config.log_file` it writes there first its
+// per-neighbourhood time limit (`# time_limit_s <s>`), then one line per
+// neighbourhood: the parameters it ran with and what it did.
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             const std::stop_token& stop,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,

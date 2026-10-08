@@ -22,12 +22,16 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -201,6 +205,90 @@ TEST_CASE("a heuristic worker reports a maximization in its own sense", "[heuris
     CHECK(run.result.primal_bound == Catch::Approx(race.pool.best_objective()));
     CHECK(run.result.primal_bound >= 0.0);
     CHECK(run.result.dual_bound == kInf);
+}
+
+// Until held-out tuning gives the race defaults of its own, its budgets are
+// mip-heuristics' presolve defaults at the pin: a pin bump that changes
+// them changes the race, and must change these defaults (and the usage) on
+// purpose.
+TEST_CASE("the heuristic workers' default budgets are mip-heuristics' at the pin", "[heuristics]") {
+    const mip_concurrent::HeuristicSettings race;
+    const HighsOptions engine;
+    CHECK(race.fj_effort == engine.mip_heuristic_fj_effort);
+    CHECK(race.fj_patience == engine.mip_heuristic_fj_patience);
+    CHECK(race.local_mip_effort == engine.mip_heuristic_local_mip_effort);
+    CHECK(race.local_mip_patience == engine.mip_heuristic_local_mip_patience);
+}
+
+TEST_CASE("an effort that comes to no work on the model is refused before the search",
+          "[heuristics]") {
+    // egout's nonzeros << 10 times 1e-12 truncates to a budget of 0; without
+    // the refusal the worker would end at once as if it could not search.
+    Race race(read(kInstancesDir + "/egout.mps"));
+    for (const WorkerKind kind : {WorkerKind::kLocalMip, WorkerKind::kFj}) {
+        for (const bool fj_tiny : {false, true}) {
+            if (kind == WorkerKind::kLocalMip && fj_tiny) {
+                continue;  // a LocalMIP worker reads no FJ budget
+            }
+            mip_concurrent::HeuristicSettings settings;
+            (fj_tiny ? settings.fj_effort : settings.local_mip_effort) = 1e-12;
+            const WorkerResult result = mip_concurrent::run_heuristic_worker(
+                race.heuristics, heuristic(kind), {}, race.pool, /*worker=*/0, {}, settings);
+            INFO(result.detail);
+            CHECK(result.status == WorkerStatus::kError);
+            CHECK(result.detail.contains(fj_tiny ? "FJ effort 1e-12" : "LocalMIP effort 1e-12"));
+            CHECK(race.pool.version() == 0);
+        }
+    }
+}
+
+TEST_CASE("a model without nonzeros ends a heuristic worker blaming no effort", "[heuristics]") {
+    // Two integer columns and no row: every effort's budget is no work.
+    HighsLp lp = two_integer_mip(ObjSense::kMinimize, 0.0, kInf, 1.0);
+    lp.num_row_ = 0;
+    lp.row_lower_.clear();
+    lp.row_upper_.clear();
+    lp.a_matrix_.num_row_ = 0;
+    lp.a_matrix_.start_ = {0, 0, 0};
+    lp.a_matrix_.index_.clear();
+    lp.a_matrix_.value_.clear();
+    Race race(lp);
+    for (const WorkerKind kind : {WorkerKind::kLocalMip, WorkerKind::kFj}) {
+        const WorkerResult result = mip_concurrent::run_heuristic_worker(
+            race.heuristics, heuristic(kind), {}, race.pool, /*worker=*/0);
+        INFO(result.detail);
+        CHECK(result.status == WorkerStatus::kOtherLimit);
+        CHECK_FALSE(result.detail.contains("effort"));
+    }
+}
+
+TEST_CASE("race_highs hands its heuristic settings to the LNS and heuristic workers",
+          "[heuristics][race]") {
+    // Both effects are timeless: the LNS worker writes its neighbourhood
+    // limit before it looks at the pool, and the LocalMIP worker refuses
+    // its effort before it searches.  The race ends when its HiGHS worker
+    // has solved flugpl.
+    const HighsLp lp = read(kInstancesDir + "/flugpl.mps");
+    const std::filesystem::path log = std::filesystem::temp_directory_path() /
+                                      std::format("mip_concurrent_lns_{}.log", ::getpid());
+    std::vector<WorkerConfig> configs(3);
+    configs[1].kind = WorkerKind::kLns;
+    configs[1].log_file = log.string();
+    configs[2].kind = WorkerKind::kLocalMip;
+    mip_concurrent::HeuristicSettings settings;
+    settings.lns_time_limit_s = 7.25;
+    settings.local_mip_effort = 1e-12;
+    const std::vector<WorkerResult> results =
+        mip_concurrent::race_highs(lp, configs, kInf, {}, true, {}, true, settings).workers;
+    REQUIRE(results.size() == 3);
+    std::ifstream in(log);
+    std::string first;
+    std::getline(in, first);
+    std::filesystem::remove(log);
+    CHECK(first == "# time_limit_s 7.25");
+    INFO(results[2].detail);
+    CHECK(results[2].status == WorkerStatus::kError);
+    CHECK(results[2].detail.contains("LocalMIP effort 1e-12"));
 }
 
 TEST_CASE("the heuristic model refuses what mip-heuristics cannot search", "[heuristics]") {

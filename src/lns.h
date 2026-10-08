@@ -92,12 +92,9 @@ struct LnsParams {
     std::int64_t min_nodes = 50;
     std::int64_t max_nodes = 5000;
     double node_factor = 1.05;
-    // The sub-solve's time limit.  Not SCIP's: a sub-SCIP gets whatever is
-    // left of the main solve's time, so SCIP has no per-neighbourhood time
-    // limit.  A separate HiGHS can spend long in presolve or the root LP
-    // before its node limit means anything, so one neighbourhood is held to
-    // a twelfth of the 60 s smoke race.  Fixed, not adapted.
-    double time_limit_s = 5.0;
+    // The sub-solve's time limit (`HeuristicSettings::lns_time_limit_s`).
+    // Fixed, not adapted.
+    double time_limit_s = HeuristicSettings{}.lns_time_limit_s;
     // The bandit's reward (`getReward`, lines 2074-2145): an improving
     // neighbourhood earns `reward_control` for finding a new best plus the
     // rest for the gap it closed, divided by its effort when

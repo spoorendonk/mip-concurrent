@@ -207,7 +207,7 @@ int run(std::span<const std::string_view> args) {
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
     const mip_concurrent::RaceResult race =
         mip_concurrent::race_highs(*model, configs, cli->time_limit_s, std::stop_source{},
-                                   cli->exchange, cli->gaps, cli->bound_sharing);
+                                   cli->exchange, cli->gaps, cli->bound_sharing, cli->heuristics);
     print_result(race, configs, cli->exchange, cli->bound_sharing);
     return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }

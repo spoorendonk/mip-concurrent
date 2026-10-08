@@ -18,11 +18,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <expected>
 #include <format>
 #include <functional>
 #include <limits>
 #include <stdexcept>
 #include <stop_token>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -97,10 +100,18 @@ private:
 // options, sized as the presolve dispatch sizes one worker's: both in
 // multiples of `nnz << 10`, patience clamped by the effort, and an attempt a
 // tenth of the effort.  Only the stop ends the run; the effort is the
-// attempt granularity, the patience when a stalled worker restarts.
-HeuristicBudget until_stopped_budget(const ProblemView& view, double effort, double patience) {
+// attempt granularity, the patience when a stalled worker restarts.  An
+// effort whose budget truncates to no work on this model is refused: the
+// heuristic would end at once, as if it could not search the model.
+std::expected<HeuristicBudget, std::string> until_stopped_budget(const ProblemView& view,
+                                                                 std::string_view name,
+                                                                 double effort, double patience) {
     const auto nnz = static_cast<size_t>(view.model->a_matrix_.numNz());
     const size_t total = heuristic_effort_budget(nnz, effort);
+    if (total == 0) {
+        return std::unexpected(std::format(
+            "{} effort {:g} gives no work on this model of {} nonzeros", name, effort, nnz));
+    }
     const size_t stale = patience_threshold(nnz, patience, total);
     return make_until_stopped_budget(make_budget(total, 1, stale).attempt_cap, stale);
 }
@@ -134,7 +145,8 @@ HeuristicModel::HeuristicModel(const HighsLp& model, double feastol, double epsi
 
 WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfig& config,
                                   const std::stop_token& stop, ExchangePool& pool, int worker,
-                                  const std::function<void()>& on_new_best) {
+                                  const std::function<void()>& on_new_best,
+                                  const HeuristicSettings& settings) {
     const auto start = std::chrono::steady_clock::now();
     // The race's stop as the flag mip-heuristics polls.  The callback runs
     // inside `request_stop`, on the requesting thread, or here if the stop
@@ -144,17 +156,38 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     const std::stop_callback bridge(stop,
                                     [&stopped] { stopped.store(true, std::memory_order_relaxed); });
 
-    // The options object gives the heuristics' own effort defaults and a log
-    // sink with output off.
+    // The options object gives a log sink with output off.
     HighsOptions options;
     options.output_flag = false;
     const ProblemView& view = model.view();
     PoolSink sink(model, pool, worker, on_new_best);
     const RestartSource from_pool = pool_restart_source(pool);
     const uint32_t base_seed = heuristic_base_seed(config.seed);
+    // A model without nonzeros gives every effort a budget of no work: no
+    // effort is at fault, so the worker ends as one that cannot search the
+    // model, not with an effort's refusal.
+    if (view.model->a_matrix_.numNz() == 0) {
+        WorkerResult result = error_result(config.kind, model.sense(), "no nonzeros to search");
+        result.status = WorkerStatus::kOtherLimit;
+        return result;
+    }
+    // Both budgets before either search runs, so a refused one ends the
+    // worker before it searches at all.  The FJ worker's LocalMIP follows
+    // its FJ, so every worker needs LocalMIP's.
+    const bool fj_first = config.kind == WorkerKind::kFj;
+    const auto fj_budget =
+        fj_first ? until_stopped_budget(view, "FJ", settings.fj_effort, settings.fj_patience)
+                 : std::expected<HeuristicBudget, std::string>{};
+    const auto local_mip_budget = until_stopped_budget(view, "LocalMIP", settings.local_mip_effort,
+                                                       settings.local_mip_patience);
+    for (const auto* budget : {&fj_budget, &local_mip_budget}) {
+        if (!budget->has_value()) {
+            return error_result(config.kind, model.sense(), budget->error());
+        }
+    }
 
     bool ran_fj = false;
-    if (config.kind == WorkerKind::kFj) {
+    if (fj_first) {
         // FJ until the pool holds a solution, from any worker: the
         // terminator is polled between attempts.
         const ExecutionContext fj_exec{.num_workers = 1,
@@ -164,10 +197,7 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
                                        .terminator = [&pool] { return pool.version() > 0; },
                                        .stop = &stopped};
         static_cast<void>(
-            fj::run_until_stopped(view,
-                                  until_stopped_budget(view, options.mip_heuristic_fj_effort,
-                                                       options.mip_heuristic_fj_patience),
-                                  fj_exec, /*worker=*/0, from_pool, sink));
+            fj::run_until_stopped(view, *fj_budget, fj_exec, /*worker=*/0, from_pool, sink));
         ran_fj = true;
     }
     bool ran_local_mip = false;
@@ -180,11 +210,8 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
                                     .stop = &stopped};
         // After FJ, slot 1, whose first start is perturbed: the pool's best
         // is then likely FJ's own point, and slot 0 would start on it as is.
-        static_cast<void>(local_mip::run_until_stopped(
-            view,
-            until_stopped_budget(view, options.mip_heuristic_local_mip_effort,
-                                 options.mip_heuristic_local_mip_patience),
-            exec, /*worker=*/ran_fj ? 1 : 0, from_pool, sink));
+        static_cast<void>(local_mip::run_until_stopped(view, *local_mip_budget, exec,
+                                                       /*worker=*/ran_fj ? 1 : 0, from_pool, sink));
         ran_local_mip = true;
     }
 

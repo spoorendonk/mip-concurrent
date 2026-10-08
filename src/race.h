@@ -33,6 +33,34 @@ struct GapLimits {
     double absolute = 1e-6;
 };
 
+// The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
+// sets them.  The defaults were not tuned on held-out instances: the LNS
+// limit was chosen on the smoke list, and the four budgets are
+// mip-heuristics' presolve defaults at the pinned commit (its
+// `mip_heuristic_<name>_effort` and `_patience` options), which the adapter's
+// tests pin.  bench/README.md says how they are to be tuned.
+struct HeuristicSettings {
+    // One LNS neighbourhood's sub-solve time limit, in seconds; infinity is
+    // none, leaving its node limit alone.  Not SCIP's: a sub-SCIP gets
+    // whatever is left of the main solve's time, so SCIP has no
+    // per-neighbourhood limit.  A separate HiGHS can spend long in presolve
+    // or the root LP before its node limit means anything, so one
+    // neighbourhood is held to a twelfth of the 60 s smoke race.
+    double lns_time_limit_s = 5.0;
+    // In mip-heuristics' unit, multiples of nnz << 10 of counted work.  Only
+    // the race's stop ends a search, so the effort is no budget: a tenth of
+    // it is one attempt, between which the stop is polled, and a quarter of
+    // it caps the patience.  The patience is the improvement-free work
+    // after which a stalled search restarts from the pool (0: never).
+    // FJ's apply while the FJ worker searches for a first solution,
+    // LocalMIP's to every LocalMIP search, the FJ worker's after FJ
+    // included.
+    double fj_effort = 0.3317;
+    double fj_patience = 0.0;
+    double local_mip_effort = 3.2865;
+    double local_mip_patience = 3.1943;
+};
+
 // What a worker runs.  A MIP solver can prove a bound; a heuristic only
 // ever finds solutions, and runs until the race's stop.
 enum class WorkerKind {

@@ -69,6 +69,13 @@ RestartSource pool_restart_source(ExchangePool& pool);
 //   heuristic, and once the race has a solution the thread is worth more as
 //   a second local search than as an idle core.
 // `config.seed` seeds the worker; `config.options` are not read.
+// `settings` gives each heuristic's effort and patience (see
+// `HeuristicSettings`); the other fields are not read.  An effort whose
+// budget comes to no work on this model (one below 1 / (nnz << 10)) ends
+// the worker at once, before it searches, as `kError` with the reason as its
+// detail: it would otherwise end as if it could not search the model.  A
+// model without nonzeros, which no effort gives any work, ends it at once
+// as `kOtherLimit`, a model it cannot search, blaming no effort.
 //
 // Every solution the heuristic's own pool accepts that beats `pool`'s best
 // is published to it as worker `worker`, which checks it against the
@@ -84,6 +91,7 @@ RestartSource pool_restart_source(ExchangePool& pool);
 // polls nothing.
 WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfig& config,
                                   const std::stop_token& stop, ExchangePool& pool, int worker,
-                                  const std::function<void()>& on_new_best = {});
+                                  const std::function<void()>& on_new_best = {},
+                                  const HeuristicSettings& settings = {});
 
 }  // namespace mip_concurrent

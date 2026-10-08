@@ -9,6 +9,7 @@
 #include "highs_original_model.h"
 #include "highs_run.h"
 #include "incumbent_trace.h"
+#include "lns.h"
 #include "original_model.h"
 #include "race_board.h"
 
@@ -438,7 +439,7 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
-                      bool bound_sharing) {
+                      bool bound_sharing, const HeuristicSettings& settings) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -506,6 +507,10 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         }
     }
 
+    // The LNS adaptation at its defaults, with the race's neighbourhood limit.
+    LnsParams lns_params;
+    lns_params.time_limit_s = settings.lns_time_limit_s;
+
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     // Each worker runs through the board, which turns an exception into the
     // worker's error and reports a MIP worker's end, whatever it was.  The
@@ -519,14 +524,15 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
             return board.run_worker(config.kind, [&] {
                 if (config.kind == WorkerKind::kLns) {
                     return run_lns_worker(model, config, token, deadline, *shared,
-                                          static_cast<int>(worker), heuristic_feastol, check_gap);
+                                          static_cast<int>(worker), heuristic_feastol, check_gap,
+                                          lns_params);
                 }
                 if (!is_mip(config)) {
                     if (!heuristics) {
                         return error_result(config.kind, sense, heuristics_refused);
                     }
                     return run_heuristic_worker(*heuristics, config, token, *shared,
-                                                static_cast<int>(worker), check_gap);
+                                                static_cast<int>(worker), check_gap, settings);
                 }
                 return run_highs_worker(model, config, std::move(token), deadline, shared,
                                         static_cast<int>(worker), &board,

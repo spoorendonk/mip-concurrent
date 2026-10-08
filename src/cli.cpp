@@ -43,19 +43,74 @@ std::expected<void, std::string> set_count(std::size_t& field, std::string_view 
     return {};
 }
 
+// `value` as a positive number of seconds, infinity included, into `field`.
+std::expected<void, std::string> set_seconds(double& field, std::string_view arg,
+                                             std::string_view value) {
+    const auto seconds = parse_number<double>(value);
+    if (!seconds || std::isnan(*seconds) || *seconds <= 0.0) {
+        return std::unexpected(std::format("{} must be a positive number, got '{}'", arg, value));
+    }
+    field = *seconds;
+    return {};
+}
+
+// The largest effort or patience HiGHS's own options take.
+constexpr double kMaxBudget = 1e6;
+
+// `value` as a heuristic's effort (`positive`: a zero effort is no budget,
+// which mip-heuristics reads as the heuristic switched off) or patience (0
+// included: no restart) into `field`, at most `kMaxBudget`.  A positive
+// effort can still come to no work on a small model; the worker refuses
+// that once it knows the model (`run_heuristic_worker`).
+std::expected<void, std::string> set_budget(double& field, std::string_view arg,
+                                            std::string_view value, bool positive) {
+    const auto budget = parse_number<double>(value);
+    if (!budget || !std::isfinite(*budget) || *budget < 0.0 || (positive && *budget == 0.0) ||
+        *budget > kMaxBudget) {
+        return std::unexpected(std::format("{} must be a number {} 0 and at most {:g}, got '{}'",
+                                           arg, positive ? "above" : "of at least", kMaxBudget,
+                                           value));
+    }
+    field = *budget;
+    return {};
+}
+
+// Sets the tunable of `heuristics` that option `arg` names from its `value`,
+// or nothing when `arg` names none.
+std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& heuristics,
+                                                            std::string_view arg,
+                                                            std::string_view value) {
+    if (arg == "--lns-time-limit") {
+        return set_seconds(heuristics.lns_time_limit_s, arg, value);
+    }
+    if (arg == "--fj-effort") {
+        return set_budget(heuristics.fj_effort, arg, value, true);
+    }
+    if (arg == "--fj-patience") {
+        return set_budget(heuristics.fj_patience, arg, value, false);
+    }
+    if (arg == "--local-mip-effort") {
+        return set_budget(heuristics.local_mip_effort, arg, value, true);
+    }
+    if (arg == "--local-mip-patience") {
+        return set_budget(heuristics.local_mip_patience, arg, value, false);
+    }
+    return std::nullopt;
+}
+
 // Sets the field of `cli` that option `arg` names from its `value`.
 std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
                                             std::string_view value) {
+    if (auto tunable = set_tunable(cli.heuristics, arg, value)) {
+        return *tunable;
+    }
     if (arg == "--time-limit") {
-        const auto limit = parse_number<double>(value);
-        if (!limit || std::isnan(*limit) || *limit <= 0.0) {
-            return std::unexpected(
-                std::format("--time-limit must be a positive number, got '{}'", value));
-        }
-        cli.time_limit_s = *limit;
-    } else if (arg == "--workers") {
+        return set_seconds(cli.time_limit_s, arg, value);
+    }
+    if (arg == "--workers") {
         return set_count(cli.workers, arg, value, 1);
-    } else if (arg == "--seed") {
+    }
+    if (arg == "--seed") {
         const auto seed = parse_number<int>(value);
         if (!seed || *seed < 0) {
             return std::unexpected(

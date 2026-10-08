@@ -339,6 +339,7 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             result.detail = std::format("cannot write log file '{}'", config.log_file);
             return result;
         }
+        log << std::format("# time_limit_s {}\n", params.time_limit_s);
         log << "# time_s operator p_mutation fixing_rate node_limit fixings outcome objective "
                "nodes run_s\n";
     }

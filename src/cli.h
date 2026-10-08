@@ -18,6 +18,8 @@ inline constexpr std::string_view kUsage =
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
     "                      [--no-exchange] [--no-bound-sharing]\n"
+    "                      [--lns-time-limit s] [--fj-effort e] [--fj-patience p]\n"
+    "                      [--local-mip-effort e] [--local-mip-patience p]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --workers k     solver threads: the portfolio's first k seats, cycling when k\n"
@@ -48,6 +50,25 @@ inline constexpr std::string_view kUsage =
     "                  the ablation of Stage 4: the HiGHS workers share no variable\n"
     "                  bounds, and every one keeps its dual presolve reductions and\n"
     "                  symmetry handling; implied by --no-exchange\n"
+    "\n"
+    "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
+    "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
+    "defaults; none is tuned on held-out instances yet (bench/README.md).  Efforts\n"
+    "are above 0, patiences at least 0, both at most 1e6; a LocalMIP or FJ worker\n"
+    "whose effort comes to no work on the model (below 1 / (nnz << 10)) ends at once\n"
+    "with an error:\n"
+    "  --lns-time-limit s\n"
+    "                  one LNS neighbourhood's sub-solve time limit in seconds, 'inf'\n"
+    "                  for its node limit alone (default: 5)\n"
+    "  --fj-effort e   FJ's effort, in multiples of nnz << 10 of counted work: a tenth\n"
+    "                  of it is one attempt, a quarter caps the patience\n"
+    "                  (default: 0.3317)\n"
+    "  --fj-patience p work without improvement after which FJ restarts from the\n"
+    "                  pool, in the effort's unit; 0 never restarts (default: 0)\n"
+    "  --local-mip-effort e\n"
+    "                  LocalMIP's effort, as --fj-effort (default: 3.2865)\n"
+    "  --local-mip-patience p\n"
+    "                  LocalMIP's patience, as --fj-patience (default: 3.1943)\n"
     "\n"
     "LNS, LocalMIP and FJ workers run until the race ends, which it does when its\n"
     "last HiGHS worker returns if nothing ends it before.\n"
@@ -92,6 +113,7 @@ struct CliArgs {
     std::string config_path;
     std::string log_dir;
     GapLimits gaps;
+    HeuristicSettings heuristics;
     // Heuristic worker threads beside the HiGHS workers.
     std::size_t local_mip = 1;
     std::size_t fj = 1;

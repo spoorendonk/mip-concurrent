@@ -199,9 +199,11 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // A `std::exception` escaping any worker ends that worker alone, as
 // `kError` with the exception's message (see `RaceBoard::run_worker`).
 // LNS workers sub-solve at `heuristic_tolerance`, as the LocalMIP and FJ
-// workers search.
+// workers search.  `settings` holds the LNS, LocalMIP and FJ workers'
+// tunables.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
-                      GapLimits gaps = {}, bool bound_sharing = true);
+                      GapLimits gaps = {}, bool bound_sharing = true,
+                      const HeuristicSettings& settings = {});
 
 }  // namespace mip_concurrent
