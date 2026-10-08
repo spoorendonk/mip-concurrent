@@ -622,6 +622,10 @@ class Resume(StagesCase):
         self.assertFails(proc, "stage4-aa seed_offset: tree has 7, this run has 1000")
 
     def test_manifest_records_the_hardware(self) -> None:
+        # The measuring wrapper's staged copy, beside the harness.
+        staged = os.path.join(self.out, "_harness", "stages.py")
+        with open(staged, "rb") as a, open(STAGES, "rb") as b:
+            self.assertEqual(a.read(), b.read())
         manifest = self.manifest()
         self.assertIsNone(manifest["pinning"])
         topology = stages_py.cpu_topology()
@@ -639,9 +643,12 @@ class Resume(StagesCase):
 
     def test_warns_of_more_threads_than_cores(self) -> None:
         # `all`'s heuristics run on its 10 threads: the warning counts them.
-        cores = len(set(stages_py.cpu_topology().values()))
+        # The cores this process may use, as the warning counts them.
+        cores = stages_py.allowed_cores(
+            stages_py.cpu_topology(), os.sched_getaffinity(0)
+        )
         if not 0 < cores < 10:
-            self.skipTest("10 or more physical cores, or no topology")
+            self.skipTest("10 or more usable physical cores, or no topology")
         proc = self.stages_run("--wall-time-budget", "0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(f"10 busy threads on {cores} physical cores", proc.stderr)
@@ -685,9 +692,12 @@ class RunFailure(StagesCase):
         self.assertTrue(os.path.exists(err))
 
 
-def fake_sysfs(root: str, siblings: dict[int, int], **files: str) -> str:
-    """A sysfs CPU tree: package 0, CPU c on core siblings[c], plus `files`
-    (a path relative to the root, `/` written as `__`, and its content)."""
+def fake_sysfs(
+    root: str, siblings: dict[int, int], list_name: str = "core_cpus_list", **files: str
+) -> str:
+    """A sysfs CPU tree: package 0, CPU c on core siblings[c] (its CPUs in
+    `list_name`, `core_id` 0 on every CPU, as across dies), plus `files` (a
+    path relative to the root, `/` written as `__`, and its content)."""
 
     def write(rel: str, text: str) -> None:
         path = os.path.join(root, rel)
@@ -698,7 +708,9 @@ def fake_sysfs(root: str, siblings: dict[int, int], **files: str) -> str:
     write("online", f"0-{max(siblings)}")
     for cpu, core in siblings.items():
         write(f"cpu{cpu}/topology/physical_package_id", "0")
-        write(f"cpu{cpu}/topology/core_id", str(core))
+        write(f"cpu{cpu}/topology/core_id", "0")
+        same = (c for c, k in siblings.items() if k == core)
+        write(f"cpu{cpu}/topology/{list_name}", ",".join(map(str, same)))
     for rel, text in files.items():
         write(rel.replace("__", "/"), text)
     return root
@@ -723,8 +735,20 @@ class Hardware(unittest.TestCase):
     def test_topology(self) -> None:
         root = fake_sysfs(self.tmp.name, self.smt)
         topology = stages_py.cpu_topology(root)
+        # Cores by the CPUs they hold, not by core_id, which repeats here.
         self.assertEqual(topology, {c: (0, c % 4) for c in range(8)})
         self.assertEqual(stages_py.cpu_topology(os.path.join(root, "none")), {})
+
+    def test_topology_from_the_older_siblings_list(self) -> None:
+        root = fake_sysfs(self.tmp.name, self.smt, list_name="thread_siblings_list")
+        self.assertEqual(
+            stages_py.cpu_topology(root), {c: (0, c % 4) for c in range(8)}
+        )
+
+    def test_cores_this_process_may_use(self) -> None:
+        topology = stages_py.cpu_topology(fake_sysfs(self.tmp.name, self.smt))
+        self.assertEqual(stages_py.allowed_cores(topology, set(range(8))), 4)
+        self.assertEqual(stages_py.allowed_cores(topology, {0, 4, 1}), 2)
 
     def test_one_cpu_per_core_away_from_core_0(self) -> None:
         topology = stages_py.cpu_topology(fake_sysfs(self.tmp.name, self.smt))

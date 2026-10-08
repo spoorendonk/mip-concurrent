@@ -293,17 +293,27 @@ def parse_cpu_list(text: str) -> list[int]:
 
 
 def cpu_topology(root: str = CPU_SYSFS) -> dict[int, tuple[int, int]]:
-    """{cpu: (package, core)} of the online CPUs; empty where sysfs lacks them."""
+    """{cpu: (package, core)} of the online CPUs, a core named by its lowest
+    CPU; empty where sysfs lacks them.  A core is the CPUs that share it
+    (`core_cpus_list`, else the older `thread_siblings_list`), not
+    `core_id`, which repeats across the dies and clusters of one package."""
     online = read_sysfs(os.path.join(root, "online"))
     topology = {}
     for cpu in parse_cpu_list(online or ""):
         where = os.path.join(root, f"cpu{cpu}", "topology")
         package = read_sysfs(os.path.join(where, "physical_package_id"))
-        core = read_sysfs(os.path.join(where, "core_id"))
-        if package is None or core is None:
+        siblings = read_sysfs(os.path.join(where, "core_cpus_list")) or read_sysfs(
+            os.path.join(where, "thread_siblings_list")
+        )
+        if package is None or not siblings:
             return {}
-        topology[cpu] = (int(package), int(core))
+        topology[cpu] = (int(package), min(parse_cpu_list(siblings)))
     return topology
+
+
+def allowed_cores(topology: dict[int, tuple[int, int]], allowed: set[int]) -> int:
+    """The physical cores with a CPU in `allowed`."""
+    return len({core for cpu, core in topology.items() if cpu in allowed})
 
 
 def pin_cpus(
@@ -737,8 +747,7 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
         die(f"--pin needs the CPU topology in {CPU_SYSFS}")
     cpus = pin_cpus(topology, os.sched_getaffinity(0), n)
     if cpus is None:
-        allowed = os.sched_getaffinity(0)
-        cores = len({c for cpu, c in topology.items() if cpu in allowed})
+        cores = allowed_cores(topology, os.sched_getaffinity(0))
         die(
             f"--pin needs {n} physical cores (--workers {args.workers} + "
             f"{HEURISTIC_THREADS}), this process may use {cores}"
@@ -753,8 +762,9 @@ def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     busy = max(
         max(busy_threads(a, workers), heuristic_threads(a, workers)) for a in arms
     )
-    cores = manifest["machine"].get("physical_cores")
-    if manifest.get("pinning") is None and cores is not None and cores < busy:
+    # The cores this process may use (taskset, cgroups), not the machine's.
+    cores = allowed_cores(cpu_topology(), os.sched_getaffinity(0))
+    if manifest.get("pinning") is None and 0 < cores < busy:
         print(
             f"stages: warning: {busy} busy threads on {cores} physical cores: "
             "threads share cores",
@@ -896,8 +906,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         )
         if harness_arms:
             print(
-                f"cpu    each harness process under `stages.py measure`, into "
-                f"{harness}/cpu"
+                f"cpu    each harness process under {harness}/stages.py measure, "
+                f"into {harness}/cpu"
             )
         if race_arms:
             print(f"races  {args.workers} workers")
@@ -913,6 +923,10 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             print("$ " + shlex.join(cmd))
         return
 
+    # The measuring wrapper runs from a staged copy of this driver, like the
+    # harness and the binaries, so an edit or a pull mid-campaign cannot
+    # change it under a running harness.  Staged once per tree.
+    staged_driver = os.path.join(harness, "stages.py")
     if manifest is None:
         stage_harness(harness, src, pin)
         manifest = {
@@ -926,6 +940,9 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             "arms": {},
             "invocations": [],
         }
+    # A tree staged before the wrapper existed gets its copy on resume.
+    if not os.path.exists(staged_driver):
+        shutil.copy2(os.path.abspath(__file__), staged_driver)
     for a in arms:
         # Race arms staged from one build share one copy, named by its hash.
         if a in built and (a == "all" or not os.path.exists(staged[a])):
@@ -993,7 +1010,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         out_path = os.path.join(runner_dir, f"{name}.seed{seed}.{arm}.out")
         wrapper = [
             sys.executable,
-            os.path.abspath(__file__),
+            staged_driver,
             "measure",
             "--cpu-file",
             cpu_path(output, arm, seed, name),
