@@ -1,4 +1,4 @@
-// HiGHS's bound exchange, this repository's HiGHS patch (#25, #28, #29),
+// HiGHS's bound exchange, this repository's HiGHS patch (#25, #28, #29, #34),
 // driven directly: the test owns the hook's version counter and plain
 // vectors in place of a bound pool, and changes them from HiGHS's own
 // callbacks, on the solver's thread, so when a change lands is fixed by the
@@ -122,11 +122,15 @@ HighsLp padded(std::vector<Col> cols, std::vector<Row> rows, const std::vector<d
     return make_mip(cols, rows);
 }
 
-// A model and the original column presolve should transform.
+// A model and the original column presolve should transform; for a shift
+// or a negation, the map x = scale * x' + constant it should compose.
 struct Transform {
     const char* name;
     HighsLp model;
     HighsInt col;
+    bool mapped = false;
+    double scale = 1.0;
+    double constant = 0.0;
 };
 
 std::vector<Transform> transforms() {
@@ -152,10 +156,12 @@ std::vector<Transform> transforms() {
          padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2},
         // x in [2, 10]: x = x' + 2.
         {"integer shift",
-         padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 9.0, {1.0, 1.0}}}, {2.0, 1.0}), 0},
+         padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 9.0, {1.0, 1.0}}}, {2.0, 1.0}), 0,
+         true, 1.0, 2.0},
         // x in [-10, -2]: x = -x' - 2.
         {"integer negation",
-         padded({{-10.0, -2.0, 1.0, true}, integer}, {{-kInf, 3.0, {-1.0, 1.0}}}, {2.0, 1.0}), 0},
+         padded({{-10.0, -2.0, 1.0, true}, integer}, {{-kInf, 3.0, {-1.0, 1.0}}}, {2.0, 1.0}), 0,
+         true, -1.0, -2.0},
         // x and y have the same column and cost: merged into x' = x + y.
         {"duplicate columns",
          padded({{0.0, 5.0, -1.0, true}, {0.0, 5.0, -1.0, true}, {0.0, 5.0, 2.0, true}},
@@ -192,17 +198,20 @@ Presolved presolve_model(const HighsLp& model, bool confined = false) {
 }
 
 // Checks the record of every kept column against the postsolve stack's own
-// mapping of points into the reduced space: an untransformed column keeps
-// every point's value, a transformed one changes it for some point (two
-// generic points suffice: x' = (x - c) / s and x' = x + s * x_dup equal x
-// only on a hyperplane).  Checks the inverse map against origColIndex.
-// Returns the transformed original columns.
+// mapping of points into the reduced space: a mapped column's map x = s * x'
+// + c takes every point's value x to its image x' = s * (x - c) exactly; an
+// unmapped one changes the value for some point (two generic points
+// suffice: x' = (x - c) / s with s != 1 or x' = x + s * x_dup equal x on at
+// most one value of x, or of x_dup, positive in one point and nonpositive
+// in the other).  The points are multiples of 1/16 well below 2^10, so any
+// composition of integral shifts reaches them exactly.  Checks the inverse
+// map against origColIndex.  Returns the original columns presolve moved.
 std::vector<HighsInt> check_record(const HighsLp& model, Presolved& presolved) {
     const HighsInt num_col = model.num_col_;
     std::vector<std::vector<double>> points(2, std::vector<double>(num_col));
     for (HighsInt j = 0; j < num_col; ++j) {
-        points[0][j] = 0.37 + (0.11 * (j % 7));
-        points[1][j] = -1.3 + (0.29 * (j % 5));
+        points[0][j] = 0.375 + (0.125 * (j % 7));
+        points[1][j] = -1.25 + (0.3125 * (j % 5));
     }
     std::vector<std::vector<double>> images;
     images.reserve(points.size());
@@ -223,7 +232,17 @@ std::vector<HighsInt> check_record(const HighsLp& model, Presolved& presolved) {
             moved = moved || images[p][col] != points[p][orig];
         }
         INFO("column " << orig);
-        REQUIRE(presolved.stack.isOrigColTransformed(orig) == moved);
+        if (presolved.stack.isOrigColUnmapped(orig)) {
+            REQUIRE(moved);
+        } else {
+            const double scale = presolved.stack.getOrigColScale(orig);
+            const double constant = presolved.stack.getOrigColConstant(orig);
+            REQUIRE(std::abs(scale) == 1.0);
+            REQUIRE(constant == std::round(constant));
+            for (std::size_t p = 0; p < points.size(); ++p) {
+                REQUIRE(images[p][col] == scale * (points[p][orig] - constant));
+            }
+        }
         if (moved) {
             transformed.push_back(orig);
         }
@@ -414,19 +433,25 @@ std::int64_t tighter_than_model(const HighsLp& model, const std::vector<HighsInt
     return tighter;
 }
 
-// Every export of a run on `name`, with presolve and without, against the
+// The runs with presolve of `check_exports`: without and with the hook.
+struct Checked {
+    Run idle;
+    Run run;
+};
+
+// Every export of a run on `model`, with presolve and without, against the
 // optimum and every solution found after it.  Each setting's optimum is
 // solved for once and serves both runs: a run is checked against its own
 // setting's optimum and the other's, an optimum its own reductions did not
 // choose, which may be another of several.
-void check_exports(const std::string& name) {
-    const HighsLp model = read(name);
+Checked check_exports(const HighsLp& model) {
     std::vector<Run> idle;  // indexed by the presolve setting
     std::vector<Found> optima;
     idle.reserve(2);
     optima.reserve(2);  // `later` points into it
+    Checked checked;
     for (const bool presolve : {false, true}) {
-        INFO(name << (presolve ? " with presolve" : " without presolve"));
+        INFO((presolve ? "with presolve" : "without presolve"));
         idle.push_back(idle_run(model, presolve));
         REQUIRE(idle.back().status == HighsModelStatus::kOptimal);
         REQUIRE(idle.back().stats.bound_exports == 0);
@@ -435,11 +460,11 @@ void check_exports(const std::string& name) {
     }
 
     for (const bool presolve : {false, true}) {
-        INFO(name << (presolve ? " with presolve" : " without presolve"));
+        INFO((presolve ? "with presolve" : "without presolve"));
         const Run& own = idle[static_cast<std::size_t>(presolve)];
         Setup setup;
         setup.presolve = presolve;
-        const Run run = solve(model, setup);
+        Run run = solve(model, setup);
         // Exporting leaves the search as it was.
         REQUIRE(run.nodes == own.nodes);
         REQUIRE(run.objective == Catch::Approx(own.objective));
@@ -466,7 +491,11 @@ void check_exports(const std::string& name) {
             }
         }
         REQUIRE(exports == run.exports.size());
+        if (presolve) {
+            checked = {own, std::move(run)};
+        }
     }
+    return checked;
 }
 
 }  // namespace
@@ -479,6 +508,11 @@ TEST_CASE("presolve records the columns it transforms, and the inverse map",
             Presolved presolved = presolve_model(t.model);
             const std::vector<HighsInt> transformed = check_record(t.model, presolved);
             REQUIRE(std::ranges::find(transformed, t.col) != transformed.end());
+            REQUIRE(presolved.stack.isOrigColUnmapped(t.col) == !t.mapped);
+            if (t.mapped) {
+                REQUIRE(presolved.stack.getOrigColScale(t.col) == t.scale);
+                REQUIRE(presolved.stack.getOrigColConstant(t.col) == t.constant);
+            }
         }
     }
     SECTION("bundled instances") {
@@ -495,11 +529,107 @@ TEST_CASE("presolve records the columns it transforms, and the inverse map",
 // rest: as one case of 18 s, the set ran past ctest's 120 s timeout under
 // two parallel ctest runs and a build.
 TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][export]") {
-    check_exports(GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps"));
+    const std::string name = GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps");
+    INFO(name);
+    check_exports(read(name));
 }
 
 TEST_CASE("exported bounds are valid on the original model of gesa2", "[highs][bounds][export]") {
-    check_exports("gesa2.mps");
+    check_exports(read("gesa2.mps"));
+}
+
+TEST_CASE("bounds travel through a shift and a negation", "[highs][bounds]") {
+    // Column 0 of each model presolve shifts or negates, after tightening
+    // its bounds.  Its global bounds are exported mapped onto the original
+    // column, valid there and tighter than the model's.  Bounds pulled on it
+    // half a unit either side of the optimum's value reach the reduced
+    // column mapped and fix it there once rounded; a negation that kept
+    // lower and upper in place would turn them into an empty range.
+    const std::string name = GENERATE("integer shift", "integer negation");
+    INFO(name);
+    const std::vector<Transform> all = transforms();
+    const Transform& t = *std::ranges::find(all, name, &Transform::name);
+    REQUIRE(t.mapped);
+    const HighsLp& model = t.model;
+    const HighsInt col = t.col;
+    const Checked checked = check_exports(model);
+    REQUIRE(checked.idle.status == HighsModelStatus::kOptimal);
+    bool exported = false;
+    for (const Export& e : checked.run.exports) {
+        for (std::size_t k = 0; k < e.cols.size(); ++k) {
+            exported =
+                exported || (e.cols[k] == col &&
+                             tighter_than_model(model, {col}, {e.lower[k]}, {e.upper[k]}) > 0);
+        }
+    }
+    REQUIRE(exported);
+
+    const double value = std::round(checked.idle.solution[col]);
+    const std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.export_bounds = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        cols = {col};
+        lower = {value - 0.5};
+        upper = {value + 0.5};
+    };
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    REQUIRE(run.stats.bounds_imported >= 1);
+    REQUIRE(run.stats.bound_import_infeasible == 0);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(is_feasible(model, run.solution));
+    REQUIRE(run.solution[col] == Catch::Approx(value).margin(kTol));
+    REQUIRE(run.objective == Catch::Approx(checked.idle.objective));
+}
+
+TEST_CASE("a column presolve shifted or negated and then fixed exports its original value",
+          "[highs][bounds][export]") {
+    // -2 x + 3 y = 9 with x in [-2, 2] and y in [-1, 6] holds only at x = 0,
+    // y = 3.  Presolve negates x (x = -x' + 2) and shifts y (y = y' - 1)
+    // before the equation fixes them, and removes both as fixed at x' = 2,
+    // y' = 4: each value travels through its column's map onto the original
+    // one.  Found by a seeded random search over small padded models.
+    const HighsLp model =
+        padded({{-2.0, 2.0, -1.0, true}, {-1.0, 6.0, -3.0, true}, {-4.0, 1.0, 0.0, true}},
+               {{9.0, 9.0, {-2.0, 3.0, 0.0}}}, {-1.0, -1.0, 2.0});
+    struct Fixed {
+        HighsInt col;
+        double scale;
+        double constant;
+        double value;
+    };
+    const std::vector<Fixed> expected = {{0, -1.0, 2.0, 0.0}, {1, 1.0, -1.0, 3.0}};
+    const Presolved presolved = presolve_model(model, true);
+    REQUIRE(presolved.reduced.num_col_ > 0);
+    const auto& removed = presolved.stack.getRemovedFixedOrigCols();
+    for (const Fixed& f : expected) {
+        INFO("column " << f.col);
+        REQUIRE_FALSE(presolved.stack.isOrigColUnmapped(f.col));
+        REQUIRE(presolved.stack.getOrigColScale(f.col) == f.scale);
+        REQUIRE(presolved.stack.getOrigColConstant(f.col) == f.constant);
+        const auto entry = std::ranges::find(removed, f.col, &std::pair<HighsInt, double>::first);
+        REQUIRE(entry != removed.end());
+        REQUIRE((f.scale * entry->second) + f.constant == f.value);
+    }
+
+    // Valid on the original model (check_exports), and at the model's only
+    // feasible values of the two columns, from presolve's export.
+    const Checked checked = check_exports(model);
+    REQUIRE_FALSE(checked.run.exports.empty());
+    const Export& from_presolve = checked.run.exports.front();
+    REQUIRE(from_presolve.incumbent_key == kInf);
+    for (const Fixed& f : expected) {
+        INFO("column " << f.col);
+        REQUIRE(checked.idle.solution[f.col] == Catch::Approx(f.value).margin(kTol));
+        const auto at = std::ranges::find(from_presolve.cols, f.col);
+        REQUIRE(at != from_presolve.cols.end());
+        const auto k = static_cast<std::size_t>(at - from_presolve.cols.begin());
+        REQUIRE(from_presolve.lower[k] == f.value);
+        REQUIRE(from_presolve.upper[k] == f.value);
+    }
 }
 
 TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][export]") {
@@ -610,7 +740,7 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
     std::vector<HighsInt> cols;
     for (HighsInt col = 0; col < presolved.reduced.num_col_; ++col) {
         const HighsInt orig = presolved.stack.getOrigColIndex(col);
-        if (!is_integer(model, orig) && !presolved.stack.isOrigColTransformed(orig) &&
+        if (!is_integer(model, orig) && !presolved.stack.isOrigColUnmapped(orig) &&
             is_integer(presolved.reduced, col) != c.applied) {
             cols.push_back(orig);
         }
