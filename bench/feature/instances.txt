@@ -1,0 +1,47 @@
+# The feature list: 10 MIPFEAS instances at 60 s, seeds 0 to 4, measured as
+# the smoke list is, into a tree of its own (bench/README.md, "The feature
+# list").  Kept apart from the smoke list, which stays as it is: that list
+# keeps instances single-thread HiGHS finds feasible within a second, with
+# small files, still open at 60 s, and so hides most of what bound sharing,
+# the heuristic workers' start-up, large models and proofs change (#41).
+#
+# Selection rule: bench/select_instances.py, whose docstring states it and
+# whose output (`bench/select_instances.py feature`) the lines below are.
+# In short: from the MIPFEAS instances not on the smoke list, feasible by
+# 60 s in both arms of mip-heuristics' 600 s headline run and killed in
+# neither, per property in this order, ranked by the property's key, ties by
+# name, an instance at most once and no two of one MIPLIB group:
+# - first incumbent: open at 60 s, T1st above 10 s and at most 45 s in both
+#   arms; the latest first (2);
+# - general integers: open at 60 s, integer non-binary columns with a
+#   nonzero lower bound (gnz, from the .mps.gz); the most first (2);
+# - big-M: open at 60 s, continuous columns at least 10%, rows pairing a
+#   binary and a continuous column at a coefficient ratio of at least 10^3;
+#   the largest share of such rows first (1);
+# - timetabling and colouring: MIPLIB groups coursetimetabling or
+#   timetabling, and chromaticindex; the widest Gap@60 spread between the
+#   arms first, then the fewest columns (1 each);
+# - more than 10^5 columns: open at 60 s; the most columns first (1);
+# - proven within 60 s: Optimal in both arms at 600 s, Gap@60 0 in both,
+#   Gap@10 above 0 or missing in one; the largest Gap@10 first, each
+#   screened once (patched HiGHS, 10 threads, seed 0, 60 s; the times are
+#   the script's SCREEN) and taken when proven in 20 s to 45 s (2).
+# gnz and the binaries read the .mps.gz as HiGHS does: an integer column
+# between MARKERs is binary until a BOUNDS entry other than BV names it.
+#
+# Known overlap: comp07-2idx shares its MIPLIB group, coursetimetabling, with
+# the smoke list's comp21-2idx.  The rule keeps groups apart within a list,
+# not from the smoke list, and coursetimetabling is the timetabling group
+# whose arms differ most at 60 s.
+#
+# instance           property          evidence
+csched007            # first incumbent   T1st 44.1 / 40.3 s
+dws008-01            # first incumbent   T1st 43.5 / 37.7 s
+radiationm18-12-05   # general integers  gnz 3672 of 11247 general integers
+supportcase42        # general integers  gnz 1026 of 1026 general integers
+rd-rplusc-21         # big-M             118998 of 125899 rows big-M, 165 of 622 columns continuous
+comp07-2idx          # timetabling       group coursetimetabling
+chromaticindex512-7  # colouring         group chromaticindex
+supportcase12        # >1e5 columns      799616 columns
+ex10                 # proven <= 60 s    screened: proven in 24.5 s
+mzzv42z              # proven <= 60 s    screened: proven in 34 s

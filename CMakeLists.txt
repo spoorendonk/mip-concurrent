@@ -297,15 +297,16 @@ catch_discover_tests(mip_concurrent_tests
 # bench/stages.py's correctness tests (bench/test_stages.py): its dry run,
 # its refusals, resume, budget and lock behaviour against a fake vanilla
 # binary, the harness's scoring of hand-made results trees, HiGHS's and the
-# race's, and end-to-end runs on two bundled models with the built
-# mip-concurrent.  No MIPLIB instance is solved.  One ctest entry per
-# unittest class so they run in parallel; the end-to-end class with the
-# harness's arms reports SKIP where no unpatched HiGHS is installed.  3.10.12
-# is the first 3.10 with tarfile's extraction filters, which stages.py
-# stages with.
+# race's, the feature and tuning lists' selection rule
+# (bench/select_instances.py) on hand-made rows, and end-to-end runs on two
+# bundled models with the built mip-concurrent.  No MIPLIB instance is
+# solved.  One ctest entry per unittest class so they run in parallel; the
+# end-to-end class with the harness's arms reports SKIP where no unpatched
+# HiGHS is installed.  3.10.12 is the first 3.10 with tarfile's extraction
+# filters, which stages.py stages with.
 find_package(Python3 3.10.12 REQUIRED COMPONENTS Interpreter)
 foreach(_case DryRun Failures Resume RunFailure Hardware Lock Scoring RaceScoring PairedScoring
-        RaceEndToEnd EndToEnd)
+        Selection RaceEndToEnd EndToEnd)
     add_test(NAME bench_stages_${_case}
         COMMAND "${Python3_EXECUTABLE}" -m unittest -v test_stages.${_case}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bench")

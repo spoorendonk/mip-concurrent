@@ -16,9 +16,11 @@ the harness's own `SolveResult`, so every arm is scored by the same harness
 functions.  `<stage>-aa` repeats a stage's main arm from the same binary
 under a second label: the A/A control.
 
-Two suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
-at 60 s and seeds 0-4, run at every stage; and `full`, the harness's 233
-MIPFEAS instances at 600 s, run once at the last stage.
+Three suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
+at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
+bench/feature/instances.txt, chosen for the property each feature needs, at
+the same limit and seeds; and `full`, the harness's 233 MIPFEAS instances at
+600 s, run once at the last stage.
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -150,6 +152,16 @@ SUITES = {
         "instances": os.path.join(REPO, "bench", "smoke", "instances.txt"),
         "time_limit": 60.0,
         "output": os.path.join(REPO, "bench", "results", "smoke"),
+        "seeds": [0, 1, 2, 3, 4],
+        "arms": list(DEFAULT_RUN_ARMS),
+    },
+    # Chosen per feature (bound sharing, the heuristic workers' start-up,
+    # large models, proofs), which the smoke list barely exercises (#41);
+    # measured as the smoke list is, into a tree of its own.
+    "feature": {
+        "instances": os.path.join(REPO, "bench", "feature", "instances.txt"),
+        "time_limit": 60.0,
+        "output": os.path.join(REPO, "bench", "results", "feature"),
         "seeds": [0, 1, 2, 3, 4],
         "arms": list(DEFAULT_RUN_ARMS),
     },
@@ -1112,23 +1124,28 @@ def exchange_overhead(path: str) -> float | None:
     return sum(r[0] + r[1] for r in rows) / run if run > 0 else None
 
 
-def bound_sharing(path: str) -> tuple[float, int, int] | None:
-    """A race's bound sharing: the bound pool's blocking time as a share of
-    the HiGHS workers' run time, and the bounds they exported and imported;
+def bound_counts(text: str) -> tuple[int, int] | None:
+    """The bounds a race's HiGHS workers exported to the bound pool and
+    imported from it, summed over the workers, from the race's log `text`;
     None for a log without a `boundpool` line (a build from before Stage 4, a
     race without bound sharing, a killed race)."""
-    with open(path) as f:
-        text = f.read()
-    pool = BOUNDPOOL_RE.findall(text)
-    run = sum(float(m[2]) for m in OVERHEAD_RE.findall(text))
-    if not pool or run <= 0:
+    if not BOUNDPOOL_RE.search(text):
         return None
     rows = BOUNDS_RE.findall(text)
-    return (
-        float(pool[-1]) / run,
-        sum(int(r[0]) for r in rows),
-        sum(int(r[1]) for r in rows),
-    )
+    return sum(int(r[0]) for r in rows), sum(int(r[1]) for r in rows)
+
+
+def bound_sharing(path: str) -> tuple[float, int, int] | None:
+    """A race's bound sharing: the bound pool's blocking time as a share of
+    the HiGHS workers' run time, and the bounds they exported and imported
+    (`bound_counts`); None where `bound_counts` is, or without run time."""
+    with open(path) as f:
+        text = f.read()
+    counts = bound_counts(text)
+    run = sum(float(m[2]) for m in OVERHEAD_RE.findall(text))
+    if counts is None or run <= 0:
+        return None
+    return float(BOUNDPOOL_RE.findall(text)[-1]) / run, *counts
 
 
 def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None:
@@ -1459,6 +1476,45 @@ def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
         )
 
 
+def print_per_instance(
+    output: str,
+    arms: list[str],
+    instances: list[str],
+    per_arm: dict,
+    results: dict,
+) -> None:
+    """The primal integral of every instance under every arm, from the
+    harness's seed-median run, a race arm's followed by the bounds its HiGHS
+    workers exported and imported, summed over every seed it ran on the
+    instance with bound sharing: whether sharing fired there at all, beside
+    what the arm scored.  Summed rather than the median run's own, since the
+    question is whether sharing fires on the instance: a sum answers it from
+    every run, whichever run the harness's median picks."""
+    print("\n### Primal integral per instance\n")
+    print(
+        "From the harness's seed-median run; after a race arm that shared bounds, the bounds"
+        " its HiGHS workers exported / imported, summed over its seeds.\n"
+    )
+    print(f"| instance | {' | '.join(arms)} |")
+    print(f"|---|{'---|' * len(arms)}")
+    for i in instances:
+        cells = []
+        for a in arms:
+            cell = f"{per_arm[a][i]['primal_integral']:.4f}"
+            if a in RACE_ARMS:
+                shared = []
+                for seed in sorted(s for s, runs in results[a].items() if i in runs):
+                    with open(log_path(output, a, seed, i)) as f:
+                        counts = bound_counts(f.read())
+                    if counts is not None:
+                        shared.append(counts)
+                if shared:
+                    exported, imported = map(sum, zip(*shared))
+                    cell += f" ({exported}/{imported})"
+            cells.append(cell)
+        print(f"| {i} | {' | '.join(cells)} |")
+
+
 def parse_pair(text: str) -> tuple[str, str]:
     """`A/B`, two different arms: the numerator and the denominator of a pair."""
     a, sep, b = text.partition("/")
@@ -1703,12 +1759,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     print_overhead(output, arms, instances)
     print_bounds(output, arms, instances)
     print_lns(output, arms, instances)
-    print("\n### Primal integral per instance\n")
-    print(f"| instance | {' | '.join(arms)} |")
-    print(f"|---|{'---|' * len(arms)}")
-    for i in instances:
-        cells = (f"{per_arm[a][i]['primal_integral']:.4f}" for a in arms)
-        print(f"| {i} | {' | '.join(cells)} |")
+    print_per_instance(output, arms, instances, per_arm, results)
 
     # The machine-readable per-run table lands in the tree only when the tree
     # is one `run` made; any other tree (e.g. mip-heuristics' own) needs --csv.
@@ -1756,7 +1807,8 @@ def main() -> None:
             "--suite",
             choices=SUITES,
             default="smoke",
-            help="smoke: bench/smoke/instances.txt at 60 s; full: the harness's "
+            help="smoke: bench/smoke/instances.txt at 60 s; feature: "
+            "bench/feature/instances.txt at 60 s; full: the harness's "
             "233 MIPFEAS instances at 600 s (default: %(default)s)",
         )
         s.add_argument("--output", help="results tree (default: the suite's)")
@@ -1776,7 +1828,7 @@ def main() -> None:
         "--arms",
         nargs="+",
         choices=ARMS,
-        help=f"default: the suite's; smoke {' '.join(SUITES['smoke']['arms'])}, full "
+        help=f"default: the suite's; smoke and feature {' '.join(SUITES['smoke']['arms'])}, full "
         f"the same without the A/A twin; an earlier stage's arms only from that "
         "stage's build (--build-dir)",
     )
@@ -1784,7 +1836,8 @@ def main() -> None:
         "--seeds",
         type=int,
         nargs="+",
-        help="interleaved per instance (default: the suite's; smoke 0 1 2 3 4, full 0)",
+        help="interleaved per instance (default: the suite's; smoke and feature 0 1 2 3 4, "
+        "full 0)",
     )
     run.add_argument(
         "--workers",

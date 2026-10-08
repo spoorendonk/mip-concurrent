@@ -1,0 +1,26 @@
+# The tuning list: 11 MIPFEAS instances on neither the smoke list nor the
+# feature list, on which the race's tunables (the LNS time limit, the
+# LocalMIP and FJ efforts and patiences) are tuned, so that both lists stay
+# able to validate the result (#41; bench/README.md, "Tuning the race's
+# constants").  Committed before any tuning run; none has been run yet, and
+# the defaults are untuned.
+#
+# Selection rule: the feature list's (bench/feature/instances.txt), applied
+# to the instances it leaves, sharing no MIPLIB group with the smoke or
+# feature list: bench/select_instances.py, whose output
+# (`bench/select_instances.py tuning`) the lines below are.  Two per
+# property, one for timetabling, none for colouring (its one group,
+# chromaticindex, is the feature list's): 11.
+#
+# instance           property          evidence
+30n20b8              # first incumbent   T1st 39.6 / 37.3 s
+neos-631710          # first incumbent   T1st 35.2 / 35.8 s
+supportcase33        # general integers  gnz 100 of 101 general integers
+neos-4338804-snowy   # general integers  gnz 42 of 42 general integers
+lotsize              # big-M             1195 of 1920 rows big-M, 1790 of 2985 columns continuous
+neos-3754480-nidda   # big-M             208 of 402 rows big-M, 203 of 253 columns continuous
+brazil3              # timetabling       group timetabling
+neos-848589          # >1e5 columns      550539 columns
+neos-5049753-cuanza  # >1e5 columns      242736 columns
+nursesched-sprint02  # proven <= 60 s    screened: proven in 24.4 s
+piperout-27          # proven <= 60 s    screened: proven in 31.5 s

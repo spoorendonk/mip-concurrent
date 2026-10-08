@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import gzip
 import json
 import math
 import os
@@ -396,6 +397,39 @@ class DryRun(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("seeds  0 1 2 3 4 (interleaved per instance)", proc.stdout)
         self.assertEqual(proc.stdout.count("$ "), 2 * 5 * 2)
+
+    def test_feature_suite_runs_its_own_list(self) -> None:
+        # Its list, not the smoke list, whose MIPLIB instances the bundled
+        # models' directory lacks; the check stops before anything is written.
+        args = self.run_args("--dry-run", "--suite", "feature")
+        for opt in ("--instances", "--seeds", "--output"):
+            i = args.index(opt)
+            del args[i : i + 2]
+        proc = stages(*args)
+        self.assertFails(proc, "10 of 10 instances not found")
+        self.assertIn("csched007", proc.stderr)
+
+    def test_lists_are_held_apart(self) -> None:
+        # MIPFEAS instances (each has the benchmark's reference objective):
+        # the feature list's ten on no other list, the tuning list's eleven
+        # on neither the smoke nor the feature list.
+        def names(path: str) -> list[str]:
+            with open(path) as f:
+                return [
+                    ln.split()[0] for ln in f if ln.strip() and not ln.startswith("#")
+                ]
+
+        feature = names(os.path.join(HERE, "feature", "instances.txt"))
+        tuning = names(os.path.join(HERE, "tuning", "instances.txt"))
+        smoke = names(os.path.join(HERE, "smoke", "instances.txt"))
+        mipfeas = names(os.path.join(MH_SRC, "bench", "instances_mipfeas.txt"))
+        self.assertEqual(len(set(feature)), len(feature))
+        self.assertEqual(len(feature), 10)
+        self.assertEqual(len(set(tuning)), len(tuning))
+        self.assertEqual(len(tuning), 11)
+        self.assertFalse(set(feature) & set(smoke))
+        self.assertFalse(set(tuning) & (set(smoke) | set(feature)))
+        self.assertLessEqual(set(feature) | set(tuning), set(mipfeas))
 
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")
@@ -1246,6 +1280,16 @@ class RaceScoring(unittest.TestCase):
         self.assertRegex(
             table, r"(?m)^\| stage1 \| 0 \| 2 \| 1\.2500% \| 2\.0000% \| 9 \| 6 \|$"
         )
+        # Per instance, beside each race's integral, its bounds exported /
+        # imported: none for air05 (no bound sharing) and for the HiGHS arm.
+        per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
+        self.assertRegex(
+            per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \(7/1\) \|$"
+        )
+        self.assertRegex(
+            per_instance, r"(?m)^\| cbs-cta \| [0-9.]+ \| [0-9.]+ \(2/5\) \|$"
+        )
+        self.assertRegex(per_instance, r"(?m)^\| air05 \| [0-9.]+ \| [0-9.]+ \|$")
 
     def test_busy_threads(self) -> None:
         # Races: 95 CPU s over 50 s on 30n20b8 (worker 0 had 45 of its 50 s),
@@ -1462,6 +1506,29 @@ class PairedScoring(unittest.TestCase):
         for inst, d in zip(PAIRED_TIMES, diffs):
             self.assertRegex(table, rf"(?m)^\| {inst} \| {d:+.3f} \| \+0\.000 \|$")
 
+    def test_bound_counts_sum_over_seeds(self) -> None:
+        # air05 under stage4 ends 3, 1 and 2 above z* at seeds 0, 1, 2: the
+        # integral is the harness's seed-median run's, seed 2's.  The bound
+        # counts sum over the seeds that shared bounds, 0 and 2 (seed 1's log
+        # has no boundpool line): 1 + 21 exported, 0 + 2 imported.
+        z = Z_STAR["air05"]
+        for seed, above in enumerate((3, 1, 2)):
+            with open(
+                os.path.join(self.tree, "stage4", f"seed{seed}", "air05.log"), "w"
+            ) as f:
+                f.write(race_log([(1.0, z + above)], "time limit", T))
+                if seed != 1:
+                    f.write(f"bounds      0 {10 * seed + 1} {seed} 0 0.001 0.002\n")
+                    f.write("boundpool   5 9 7 30 2 0.001\n")
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
+        pi = (2 * 1.0 + round(2 / z, 6) * (T - 1.0)) / T
+        self.assertRegex(
+            per_instance,
+            rf"(?m)^\| air05 \| [0-9.]+ \| {pi:.4f} \(22/2\) \| [0-9.]+ \|$",
+        )
+
     def test_mixed_signs_are_undecided(self) -> None:
         # One seed each.  Integrals 2t / T with t (stage2, stage1) = (10, 5),
         # (4, 8), (5, 10), (20, 10): log-ratios about +log 2, -log 2,
@@ -1522,6 +1589,215 @@ class PairedScoring(unittest.TestCase):
         proc = self.report("--pairs", "stage4")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("is not A/B", proc.stderr)
+
+
+# ── list selection ───────────────────────────────────────────────────────────
+
+
+def candidate(name: str, **fields) -> dict:
+    """A row as select_instances builds it: feasible and open at 60 s in both
+    arms, of no property, unless `fields` says otherwise."""
+    row = {
+        "name": name,
+        "cols": 1000,
+        "rows": 1000,
+        "binaries": 1000,
+        "general": 0,
+        "continuous": 0,
+        "group": "–",
+        "t1_all": 1.0,
+        "t1_van": 1.0,
+        "gap10_all": 0.5,
+        "gap10_van": 0.5,
+        "gap60_all": 0.1,
+        "gap60_van": 0.1,
+        "killed": False,
+        "optimal": False,
+        "gnz": 0,
+        "bigm": 0,
+    }
+    row.update(fields)
+    return row
+
+
+class Selection(unittest.TestCase):
+    """The feature and tuning lists' rule (bench/select_instances.py) on
+    hand-made rows; the committed lists are its output on the real data."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, HERE)
+        self.addCleanup(sys.path.remove, HERE)
+        import select_instances
+
+        self.si = select_instances
+
+    def picks(self, rows: list[dict], which: int = 0) -> list[tuple[str, str]]:
+        picks, unscreened = self.si.choose(rows, which)
+        self.assertEqual(unscreened, [])
+        return [(r["name"], prop) for r, prop in picks]
+
+    def test_late_first_incumbents_rank_by_time_one_per_group(self) -> None:
+        rows = [
+            candidate("a", t1_all=30.0, t1_van=20.0, group="g"),
+            candidate("b", t1_all=40.0, t1_van=12.0, group="g"),
+            candidate("c", t1_all=15.0, t1_van=11.0),
+            candidate("d", t1_all=50.0, t1_van=20.0),  # beyond 45 s
+            candidate("e", t1_all=30.0, t1_van=9.0),  # not late in one arm
+            candidate("f", t1_all=30.0, t1_van=30.0, gap60_all=None),  # infeasible
+            candidate(
+                "g", t1_all=30.0, t1_van=30.0, gap60_all=0, gap60_van=0
+            ),  # closed
+        ]
+        # b, then a is of b's group, so c; the tuning list takes two as well.
+        self.assertEqual(
+            self.picks(rows), [("b", "first incumbent"), ("c", "first incumbent")]
+        )
+
+    def test_properties_in_order_and_an_instance_once(self) -> None:
+        rows = [
+            candidate("big", cols=200000, gnz=5, general=5),
+            candidate("gen", gnz=9, general=9),
+            candidate("m", continuous=500, bigm=10),
+            candidate("m2", continuous=50, bigm=999),  # under 10% continuous
+            candidate("tt", group="timetabling", gap60_all=0.0, gap60_van=0.9),
+            candidate("tt2", group="coursetimetabling", gap60_all=0.1, gap60_van=0.2),
+            candidate("col", group="chromaticindex", gap60_all=0, gap60_van=0),
+        ]
+        self.assertEqual(
+            self.picks(rows),
+            [
+                ("gen", "general integers"),
+                ("big", "general integers"),
+                ("m", "big-M"),
+                ("tt", "timetabling"),
+                ("col", "colouring"),
+            ],
+        )
+
+    def test_held_groups_are_left_out(self) -> None:
+        # The tuning list shares no group with the lists it is held out
+        # from: neither colouring candidate's group is free, and the
+        # timetabling one of a held group gives way to the next.
+        rows = [
+            candidate("c1", group="chromaticindex"),
+            candidate("t1", group="coursetimetabling", gap60_van=0.9),
+            candidate("t2", group="timetabling"),
+        ]
+        picks, _ = self.si.choose(
+            rows, 1, frozenset({"chromaticindex", "coursetimetabling"})
+        )
+        self.assertEqual([(r["name"], p) for r, p in picks], [("t2", "timetabling")])
+
+    def test_scan_reads_marker_integers_as_highs_does(self) -> None:
+        # Between MARKERs, y has no bound entry: binary, as HiGHS reads it,
+        # so its row with the continuous x is big-M (1000 against 1).  z is
+        # named by LO 2: a general integer with a nonzero lower bound.
+        mps = "\n".join(
+            [
+                "NAME t",
+                "ROWS",
+                " N obj",
+                " L r1",
+                " L r2",
+                "COLUMNS",
+                " x obj 1 r1 1",
+                " M1 'MARKER' 'INTORG'",
+                " y r1 -1000",
+                " z r2 1",
+                " M2 'MARKER' 'INTEND'",
+                "RHS",
+                " rhs r2 10",
+                "BOUNDS",
+                " LO bnd z 2",
+                "ENDATA",
+                "",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.mps.gz")
+            with gzip.open(path, "wt") as f:
+                f.write(mps)
+            self.assertEqual(self.si.scan(path), {"gnz": 1, "bigm": 1})
+
+    def test_bounds_entries_as_highs_reads_them(self) -> None:
+        def col() -> list:
+            return [True, 0.0, math.inf, True, False, False]
+
+        # A negative UP leaves the lower bound at 0.
+        c = col()
+        self.si.bound(c, "UP", -3.0)
+        self.assertEqual(c[1:3], [0.0, -3.0])
+        # The first bound set wins: a second LO is ignored, and so is a
+        # whole FX that repeats the lower bound.
+        c = col()
+        for kind, value in (("LO", 2.0), ("LO", 5.0), ("FX", 7.0), ("UP", 9.0)):
+            self.si.bound(c, kind, value)
+        self.assertEqual(c[1:3], [2.0, 9.0])
+        self.assertFalse(c[3])
+        # BV keeps the binary default; MI and PL set infinite bounds.
+        c = col()
+        self.si.bound(c, "BV", 0.0)
+        self.assertEqual(c[:4], [True, 0.0, 1.0, True])
+        c = col()
+        self.si.bound(c, "MI", 0.0)
+        self.assertEqual(c[1], -math.inf)
+
+    def test_scan_reads_bounds_without_a_set_name(self) -> None:
+        # `LO z 2` names its column second, without a bound set; y's second
+        # UP is a duplicate HiGHS ignores, so y stays [0, 1], binary, and its
+        # row with the continuous x is big-M.
+        mps = "\n".join(
+            [
+                "NAME t",
+                "ROWS",
+                " N obj",
+                " L r1",
+                " L r2",
+                "COLUMNS",
+                " x obj 1 r1 1",
+                " M1 'MARKER' 'INTORG'",
+                " y r1 -1000",
+                " z r2 1",
+                " M2 'MARKER' 'INTEND'",
+                "BOUNDS",
+                " LO z 2",
+                " UP bnd y 1",
+                " UP bnd y 5",
+                "ENDATA",
+                "",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.mps.gz")
+            with gzip.open(path, "wt") as f:
+                f.write(mps)
+            self.assertEqual(self.si.scan(path), {"gnz": 1, "bigm": 1})
+
+    def test_proofs_follow_the_screen_in_rank_order(self) -> None:
+        def proof(name: str, gap10: float | None) -> dict:
+            return candidate(
+                name,
+                optimal=True,
+                gap60_all=0,
+                gap60_van=0,
+                gap10_all=gap10,
+                gap10_van=0.0,
+            )
+
+        rows = [proof("p1", None), proof("p2", 0.5), proof("p3", 0.2), proof("p4", 0.1)]
+        screen = {"p1": 30.0, "p2": 10.0, "p3": None, "p4": 44.0}
+        original = self.si.SCREEN
+        self.si.SCREEN = screen
+        self.addCleanup(setattr, self.si, "SCREEN", original)
+        # p2 proves too fast and p3 not at all.
+        self.assertEqual(
+            self.picks(rows), [("p1", "proven <= 60 s"), ("p4", "proven <= 60 s")]
+        )
+        # An unscreened candidate stops the rank: nothing below it is taken.
+        del screen["p3"]
+        picks, unscreened = self.si.choose(rows, 0)
+        self.assertEqual([r["name"] for r, _ in picks], ["p1"])
+        self.assertEqual(unscreened, ["p3"])
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
