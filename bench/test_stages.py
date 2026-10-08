@@ -1237,24 +1237,59 @@ class RaceScoring(unittest.TestCase):
         self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
 
     def test_exchange_overhead(self) -> None:
-        # Two workers per race: shares 0.01, 0.02 and 0.04 on three instances,
-        # none on the others (no overhead lines, or a killed race).
-        for inst, rows in (
-            ("30n20b8", [(0.1, 0.4, 50), (0.0, 0.5, 50)]),
-            ("air05", [(1, 1, 100), (1, 1, 100)]),
-            ("cbs-cta", [(2, 2, 100), (2, 2, 100)]),
+        # Two workers per race.  Cutoff and import shares 0.01, 0.02 and 0.04
+        # on three instances; whole-exchange shares (total over wall, summed
+        # over the workers) 0.01, 0.02 and 0.04 and setups 0.2, 0.4 and 1 s
+        # on three, cbs-cta's log from a build without them and
+        # mik-250-20-75-4's without overhead lines; times to search, the
+        # latest HiGHS worker's, 2.5 and 6 s on two and, on air05, whose
+        # worker 1 never began its search, the race's 100 s; nothing on the
+        # killed race.
+        for inst, rows, whole, setup, search in (
+            (
+                "30n20b8",
+                [(0.1, 0.4, 50), (0.0, 0.5, 50)],
+                [(0.2, 50), (0.8, 50)],
+                0.2,
+                [1.5, 2.5],
+            ),
+            (
+                "air05",
+                [(1, 1, 100), (1, 1, 100)],
+                [(1, 100), (3, 100)],
+                0.4,
+                [2.0, "-"],
+            ),
+            ("cbs-cta", [(2, 2, 100), (2, 2, 100)], [], None, []),
+            ("mik-250-20-75-4", [], [(4, 100), (4, 100)], 1.0, [6.0, 0.5]),
         ):
             with open(
                 os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
             ) as f:
+                if setup is not None:
+                    f.write(f"setup       {setup:.17g}\n")
                 f.writelines(
                     f"overhead    {w} {c:.17g} {i:.17g} {r:.17g}\n"
                     for w, (c, i, r) in enumerate(rows)
                 )
+                f.writelines(f"search      {w} {t}\n" for w, t in enumerate(search))
+                f.writelines(
+                    f"exchtime    {w} 0.001 0.002 {t:.17g} {wall:.17g}\n"
+                    for w, (t, wall) in enumerate(whole)
+                )
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         table = proc.stdout.split("### Exchange overhead", 1)[1].split("###", 1)[0]
-        self.assertRegex(table, r"(?m)^\| stage1 \| 0 \| 3 \| 2\.0000% \| 4\.0000% \|$")
+        rows = re.findall(r"(?m)^\| stage1 \| 0 \| (.+?) \|$", table)
+        self.assertEqual(
+            rows,
+            [
+                "cutoff and import share | 3 | 2.0000% | 4.0000%",
+                "whole exchange share | 3 | 2.0000% | 4.0000%",
+                "setup (s) | 3 | 0.400 | 1.000",
+                "time to search (s) | 3 | 6.000 | 100.000",
+            ],
+        )
 
     def test_bound_sharing(self) -> None:
         # Blocked 0.5 s of 100 s and 1 s of 50 s: shares 0.5% and 2%.  air05
@@ -1279,6 +1314,13 @@ class RaceScoring(unittest.TestCase):
         table = proc.stdout.split("### Bound sharing", 1)[1].split("###", 1)[0]
         self.assertRegex(
             table, r"(?m)^\| stage1 \| 0 \| 2 \| 1\.2500% \| 2\.0000% \| 9 \| 6 \|$"
+        )
+        # Overhead lines alone, as a build before the whole exchange was
+        # timed writes them: the cutoff and import share and no other cost.
+        overhead = proc.stdout.split("### Exchange overhead", 1)[1].split("###", 1)[0]
+        self.assertEqual(
+            re.findall(r"(?m)^\| stage1 \| 0 \| (.+?) \|$", overhead),
+            ["cutoff and import share | 3 | 0.0000% | 0.0000%"],
         )
         # Per instance, beside each race's integral, its bounds exported /
         # imported: none for air05 (no bound sharing) and for the HiGHS arm.

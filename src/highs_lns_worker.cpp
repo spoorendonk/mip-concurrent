@@ -6,6 +6,7 @@
 #include "highs_run.h"
 #include "lns.h"
 #include "original_model.h"
+#include "race.h"
 
 #include <algorithm>
 #include <chrono>
@@ -263,8 +264,10 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
         if (key >= tightened(sense * pool.best_objective())) {
             return;
         }
-        const PublishResult published =
-            pool.publish(worker, data_out->mip_solution, data_out->objective_function_value);
+        const PublishResult published = [&] {
+            const ExchangeTimer timer(result.publish_s);
+            return pool.publish(worker, data_out->mip_solution, data_out->objective_function_value);
+        }();
         result.published += static_cast<std::size_t>(published == PublishResult::kAccepted ||
                                                      published == PublishResult::kNewBest);
         if (published == PublishResult::kNewBest) {
@@ -359,12 +362,19 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             std::this_thread::sleep_for(kEmptyPoolWait);
             continue;
         }
-        const LnsOperator op = controller.choose(pool.crossover_pair(rng, a, b));
+        const bool paired = [&] {
+            const ExchangeTimer timer(result.exchange.pool_read_s);
+            return pool.crossover_pair(rng, a, b);
+        }();
+        const LnsOperator op = controller.choose(paired);
         if (op == LnsOperator::kCrossover) {
             crossover_fixings(original, a, b, controller.fixing_rate(), rng, fixings,
                               params.fix_tolerance, params.unfix_tolerance);
         } else {
-            static_cast<void>(pool.copy_best(a));
+            {
+                const ExchangeTimer timer(result.exchange.pool_read_s);
+                static_cast<void>(pool.copy_best(a));
+            }
             mutation_fixings(original, a, controller.fixing_rate(), rng, fixings);
         }
         const double rate = controller.fixing_rate();
@@ -383,6 +393,7 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         controller.record(op, sub.outcome, gain, sub.nodes);
         result.exchange.published += sub.published;
         result.exchange.new_best += sub.new_best;
+        result.exchange.publish_s += sub.publish_s;
         if (!sub.solution.empty() && sense * sub.objective < sense * result.primal_bound) {
             result.primal_bound = sub.objective;
             result.solution = std::move(sub.solution);

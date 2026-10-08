@@ -187,6 +187,24 @@ RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+
 # A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
 # Polls that find the pool unchanged (one atomic load each) are not timed.
 OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
+# Every worker's whole exchange time (a build that times the whole exchange):
+# `exchtime <worker> <publish s> <pool read s> <total s> <wall s>`; the
+# race's setup, from its start until its workers start: `setup <s>`; and
+# when each HiGHS worker began its search (presolve, setup, trivial
+# heuristics and the mip-heuristics pre-root chain done; root node
+# starting), in seconds since the race started, `-` for one that never did:
+# `search <worker> <s | ->`.
+EXCHTIME_RE = re.compile(r"^exchtime\s+\d+\s+\S+\s+\S+\s+(\S+)\s+(\S+)$", re.MULTILINE)
+SETUP_RE = re.compile(r"^setup\s+(\S+)$", re.MULTILINE)
+SEARCH_RE = re.compile(r"^search\s+\d+\s+(\S+)$", re.MULTILINE)
+# The race costs the overhead table reports, in its row order, each with
+# the format of its median and maximum.
+RACE_COSTS = (
+    ("cutoff and import share", ".4%"),
+    ("whole exchange share", ".4%"),
+    ("setup (s)", ".3f"),
+    ("time to search (s)", ".3f"),
+)
 # An LNS worker's neighbourhoods by operator (a build from Stage 3 on):
 # `lns <worker> <operator> <tried> <improved> <no-better> <limit>`.
 LNS_RE = re.compile(
@@ -1114,14 +1132,35 @@ def parse_race_log(ph: ModuleType, path: str):
     return r
 
 
-def exchange_overhead(path: str) -> float | None:
-    """A race's exchange overhead: its workers' cutoff and import time as a
-    share of their run time, or None for a log without overhead lines (a
-    build from before Stage 2, a killed race)."""
+def race_costs(path: str) -> dict[str, float]:
+    """A race's costs, keyed as `RACE_COSTS`: its HiGHS workers' cutoff and
+    import time as a share of their run time; every worker's whole exchange
+    time as a share of their thread time summed; its setup seconds; and its
+    time to search, until every HiGHS worker began its search or the race
+    ended: the latest of their `search` times, the setup and the slowest
+    presolve and pre-root chain together, a `-` (a worker that never began
+    it: a stop, a limit, an error, its own or another worker's proof first)
+    counting as the race's run time, which then makes the value a lower
+    bound.  A cost whose lines the log lacks is left out (overhead lines: a
+    build from before Stage 2; the others: a build that did not time them;
+    all of them: a killed race)."""
     with open(path) as f:
-        rows = [tuple(map(float, m)) for m in OVERHEAD_RE.findall(f.read())]
-    run = sum(r[2] for r in rows)
-    return sum(r[0] + r[1] for r in rows) / run if run > 0 else None
+        text = f.read()
+    costs = {}
+    rows = [tuple(map(float, m)) for m in OVERHEAD_RE.findall(text)]
+    if (run := sum(r[2] for r in rows)) > 0:
+        costs[RACE_COSTS[0][0]] = sum(r[0] + r[1] for r in rows) / run
+    whole = [tuple(map(float, m)) for m in EXCHTIME_RE.findall(text)]
+    if (wall := sum(w for _, w in whole)) > 0:
+        costs[RACE_COSTS[1][0]] = sum(t for t, _ in whole) / wall
+    if setup := SETUP_RE.search(text):
+        costs[RACE_COSTS[2][0]] = float(setup.group(1))
+    run = RACE_TIME_RE.search(text)
+    if (search := SEARCH_RE.findall(text)) and (run or "-" not in search):
+        costs[RACE_COSTS[3][0]] = max(
+            float(run.group(1)) if t == "-" else float(t) for t in search
+        )
+    return costs
 
 
 def bound_counts(text: str) -> tuple[int, int] | None:
@@ -1263,29 +1302,47 @@ def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
 
 
 def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
-    """Exchange overhead per race arm that reports it, seed by seed: the
-    median and the largest share of solve time over the instances."""
+    """Race costs per race arm that reports them, seed by seed: per cost of
+    `RACE_COSTS`, the instances whose log has it, and its median and maximum
+    over them."""
     rows = []
     for a in (a for a in arms if a in RACE_ARMS):
         for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            if not seed_dir.startswith("seed"):
+                continue
             logs = os.path.join(output, a, seed_dir)
-            shares = [
-                s
+            found = [
+                race_costs(log)
                 for i in instances
                 if os.path.isfile(log := os.path.join(logs, f"{i}.log"))
-                and (s := exchange_overhead(log)) is not None
             ]
-            if seed_dir.startswith("seed") and shares:
-                rows.append((a, seed_dir, len(shares), median(shares), max(shares)))
+            for cost, fmt in RACE_COSTS:
+                if col := [c[cost] for c in found if cost in c]:
+                    rows.append(
+                        (a, seed_dir, cost, len(col), median(col), max(col), fmt)
+                    )
     if not rows:
         return
     print("\n### Exchange overhead\n")
     print(
-        "Cutoff and import time of the HiGHS workers as a share of their run time; polls of an unchanged pool are not timed.\n"
+        "Per race: the cutoff and import time of the HiGHS workers as a share "
+        "of their run time; the whole exchange (every worker's publishes with "
+        "their checks, pool reads, cutoffs, imports and bound exchange, waits "
+        "for a pool's lock included) as a share of the workers' thread time; "
+        "the race's setup, from its start until its workers start; and its "
+        "time to search, from its start until every HiGHS worker began its "
+        "search (presolve, setup, trivial heuristics and the mip-heuristics "
+        "pre-root chain done; root node starting) or the race ended, a lower "
+        "bound where a worker never began it.  The race's clock and primal "
+        "integral include both times.  Polls of an unchanged pool are not "
+        "timed.  Each cost over the instances whose log has it.\n"
     )
-    print("| arm | seed | instances | median | max |\n|---|---|---|---|---|")
-    for a, seed, n, mid, worst in rows:
-        print(f"| {a} | {seed.removeprefix('seed')} | {n} | {mid:.4%} | {worst:.4%} |")
+    print("| arm | seed | cost | instances | median | max |\n|---|---|---|---|---|---|")
+    for a, seed, cost, n, mid, worst, fmt in rows:
+        print(
+            f"| {a} | {seed.removeprefix('seed')} | {cost} | {n} "
+            f"| {mid:{fmt}} | {worst:{fmt}} |"
+        )
 
 
 def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:

@@ -9,6 +9,7 @@
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsOptions.h"
 #include "original_model.h"
+#include "race.h"
 #include "rng.h"
 #include "solution_sink.h"
 #include "worker_base.h"
@@ -69,7 +70,10 @@ protected:
         // The pool checks the vector against the original model and computes
         // its objective there; `objective` is the view's, in minimisation
         // form, and serves only to rank this worker's own best.
-        const PublishResult result = pool_.publish(worker_, solution);
+        const PublishResult result = [&] {
+            const ExchangeTimer timer(counts_.publish_s);
+            return pool_.publish(worker_, solution);
+        }();
         counts_.published += static_cast<std::size_t>(result == PublishResult::kAccepted ||
                                                       result == PublishResult::kNewBest);
         counts_.new_best += static_cast<std::size_t>(result == PublishResult::kNewBest);
@@ -118,8 +122,11 @@ std::expected<HeuristicBudget, std::string> until_stopped_budget(const ProblemVi
 
 }  // namespace
 
-RestartSource pool_restart_source(ExchangePool& pool) {
-    return [&pool](Rng& rng, std::vector<double>& out) { return pool.get_restart(rng, out); };
+RestartSource pool_restart_source(ExchangePool& pool, double& seconds) {
+    return [&pool, &seconds](Rng& rng, std::vector<double>& out) {
+        const ExchangeTimer timer(seconds);
+        return pool.get_restart(rng, out);
+    };
 }
 
 bool improves_on_pool(const ExchangePool& pool, double sense, double view_objective) {
@@ -161,7 +168,10 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     options.output_flag = false;
     const ProblemView& view = model.view();
     PoolSink sink(model, pool, worker, on_new_best);
-    const RestartSource from_pool = pool_restart_source(pool);
+    // Both run on this thread: mip-heuristics runs the one slot on its
+    // caller's thread.
+    double pool_read_s = 0.0;
+    const RestartSource from_pool = pool_restart_source(pool, pool_read_s);
     const uint32_t base_seed = heuristic_base_seed(config.seed);
     // A model without nonzeros gives every effort a budget of no work: no
     // effort is at fault, so the worker ends as one that cannot search the
@@ -236,6 +246,7 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
                               .value_or(sense * std::numeric_limits<double>::infinity());
     result.dual_bound = -sense * std::numeric_limits<double>::infinity();
     result.exchange = sink.counts();
+    result.exchange.pool_read_s = pool_read_s;
     result.run_time_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     return result;

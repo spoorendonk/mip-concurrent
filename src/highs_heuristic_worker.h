@@ -50,8 +50,11 @@ private:
 
 // The restart source a heuristic worker hands mip-heuristics: the pool's
 // best entry or a crossover of pooled entries (`ExchangePool::get_restart`),
-// false while the pool is empty.  `pool` must outlive it.
-RestartSource pool_restart_source(ExchangePool& pool);
+// false while the pool is empty.  Each call adds its seconds, the pool's
+// lock and the copy, to `seconds` (`ExchangeCounts::pool_read_s`); the
+// source must be called on the thread that owns `seconds`, and both `pool`
+// and `seconds` must outlive it.
+RestartSource pool_restart_source(ExchangePool& pool, double& seconds);
 
 // Whether a solution with objective `view_objective`, in the heuristic
 // view's minimisation form, beats the pool's best; `sense` is the model's,

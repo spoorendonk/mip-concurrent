@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -149,6 +150,46 @@ struct ExchangeCounts {
     std::size_t bound_import_infeasible = 0;
     double bound_export_s = 0.0;
     double bound_import_s = 0.0;
+    // Seconds publishing: the pool's check of each solution (an O(nnz)
+    // pass) and its insert, the wait for the pool's lock included.  Every
+    // worker kind publishes.
+    double publish_s = 0.0;
+    // Seconds a LocalMIP, FJ or LNS worker spent copying pool entries
+    // (restart material, the LNS worker's best entry and crossover parents),
+    // the wait for the pool's lock included.  A HiGHS worker reads the pool
+    // only through its import, timed in `import_s`.  Reads of the fast lane
+    // or the version alone, one atomic load each, are not timed.
+    double pool_read_s = 0.0;
+
+    // The worker's whole exchange time: every timed part above.  None of
+    // them nests in another (a HiGHS import adopts the solution as a user
+    // solution, which HiGHS does not hand back to the publishing callback).
+    [[nodiscard]] double total_s() const {
+        return cutoff_s + import_s + bound_export_s + bound_import_s + publish_s + pool_read_s;
+    }
+};
+
+// Adds the wall-clock seconds from its construction to its destruction to
+// `seconds`, which the calling thread owns: a worker timing one exchange
+// operation.  Two steady-clock reads, so it goes around operations that
+// already cost far more (a publish's check, a copy of pool entries), never
+// around a per-element step.
+class ExchangeTimer {
+public:
+    explicit ExchangeTimer(double& seconds)
+        : seconds_(seconds), start_(std::chrono::steady_clock::now()) {}
+    ~ExchangeTimer() {
+        seconds_ +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+    }
+    ExchangeTimer(const ExchangeTimer&) = delete;
+    ExchangeTimer& operator=(const ExchangeTimer&) = delete;
+    ExchangeTimer(ExchangeTimer&&) = delete;
+    ExchangeTimer& operator=(ExchangeTimer&&) = delete;
+
+private:
+    double& seconds_;
+    const std::chrono::steady_clock::time_point start_;
 };
 
 // The LNS worker's operators (`LnsOperator`, lns.h).
@@ -201,6 +242,15 @@ struct WorkerResult {
     // The default, true, means nothing for a heuristic worker, which `kind`
     // already rules out, or for a worker run outside a race.
     bool at_race_tolerance = true;
+    // When a MIP worker's engine began its search: HiGHS's first query for
+    // an external solution in the root node's evaluation, once presolve,
+    // setup, the trivial heuristics and the mip-heuristics pre-root chain
+    // are done and the root node is starting (its LP loaded, not solved).
+    // Set once, on the worker's thread, so a restart does not move it.
+    // nullopt for a worker that never got there (presolve or the pre-root
+    // chain decided the model, a stop or a limit came first, an error) and
+    // for a heuristic or LNS worker.
+    std::optional<std::chrono::steady_clock::time_point> search_started;
 };
 
 // A `kError` result of `kind` with `detail`, no solution and no bound: the

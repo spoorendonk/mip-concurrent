@@ -26,8 +26,10 @@ ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, Bound
 }
 
 void ExchangeSide::publish(const HighsCallbackOutput& out) {
-    const PublishResult published =
-        pool_.publish(worker_, out.mip_solution, out.objective_function_value);
+    const PublishResult published = [&] {
+        const ExchangeTimer timer(counts_.publish_s);
+        return pool_.publish(worker_, out.mip_solution, out.objective_function_value);
+    }();
     counts_.published += static_cast<std::size_t>(published == PublishResult::kAccepted ||
                                                   published == PublishResult::kNewBest);
     counts_.new_best += static_cast<std::size_t>(published == PublishResult::kNewBest);

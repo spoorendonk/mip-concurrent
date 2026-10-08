@@ -124,26 +124,33 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // The one callback.  HiGHS calls it at each of its MIP limit checks (the
 // interrupt callback, never answered: the race's stop reaches HiGHS through
 // its terminator, see `run_highs_worker`); with an exchange, it reports each
-// new incumbent, which is published, and asks for a user solution after
+// new incumbent, which is published.  It asks for a user solution after
 // setup, at five root points and before each plunge, which supplies none:
 // imports do not go through the callback, HiGHS polls the exchange's hook
-// itself (see `ExchangeSide`).  With a board, every MIP callback also
-// reports the worker's dual bound and checks the race's gap; a gap stop sets
-// every worker's terminator before the check returns, so this worker stops
-// at its next limit check.  Without an exchange but with a `trace`, each new
-// incumbent is recorded there as `worker`.  The callback holds `exchange`,
-// `board` and `trace` by reference: HiGHS invokes it only inside
-// `Highs::run`, and all outlive that call, `exchange` as a local of
-// `run_highs_worker`, the others as the race's.
+// itself (see `ExchangeSide`).  The first query of the root node's
+// evaluation stamps `search_started` (`WorkerResult::search_started`),
+// which, like the callback, lives on the worker's thread.  With a board,
+// every MIP callback also reports the worker's dual bound and checks the race's gap; a gap stop
+// sets every worker's terminator before the check returns, so this worker stops at its next limit
+// check.  Without an exchange but with a `trace`, each new incumbent is recorded there as `worker`.
+// The callback holds `exchange`, `board`, `trace` and `search_started` by reference: HiGHS invokes
+// it only inside `Highs::run`, and all outlive that call, `exchange` and `search_started` as locals
+// of `run_highs_worker`, the others as the race's.
 void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBoard* board,
-                     bool at_race_tolerance, IncumbentTrace* trace, int worker) {
+                     bool at_race_tolerance, IncumbentTrace* trace, int worker,
+                     std::optional<std::chrono::steady_clock::time_point>& search_started) {
     if (exchange) {
         trace = nullptr;  // the pool records improvements
     }
-    highs.setCallback([&exchange, board, at_race_tolerance, trace, worker](
+    highs.setCallback([&exchange, board, at_race_tolerance, trace, worker, &search_started](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
+        if (callback_type == kCallbackMipUserSolution && !search_started &&
+            data_out->external_solution_query_origin ==
+                ExternalMipSolutionQueryOrigin::kExternalMipSolutionQueryOriginEvaluateRootNode0) {
+            search_started = std::chrono::steady_clock::now();
+        }
         if (callback_type == kCallbackMipImprovingSolution) {
             if (exchange) {
                 exchange->publish(*data_out);
@@ -162,12 +169,16 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
     }
     if (exchange) {
         highs.setExternalExchange(exchange->hook());
-        // Supplies nothing: HiGHS polls the hook first at each of these
-        // queries.  It keeps them as callbacks, after setup, at the root's
-        // five points and before each plunge, where the board checks the
-        // gap; at the root nothing else calls back between them.
-        highs.startCallback(kCallbackMipUserSolution);
     }
+    // Supplies nothing: with an exchange HiGHS polls the hook first at each
+    // of these queries.  It keeps them as callbacks, after setup, at the
+    // root's five points and before each plunge, where the board checks the
+    // gap; at the root nothing else calls back between them.  The root's
+    // first, once its LP is loaded and before it is solved, also stamps
+    // `search_started`, with or without an exchange: HiGHS's
+    // `evaluateRootNode` queries it unconditionally on every seat (outside
+    // a sub-MIP), again after a restart, which the stamp, set once, ignores.
+    highs.startCallback(kCallbackMipUserSolution);
 }
 
 }  // namespace
@@ -278,7 +289,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         exchange.emplace(*pool, worker, model.sense_, bounds,
                          !config.dual_worker && at_race_tolerance);
     }
-    start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker);
+    start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
+                    result.search_started);
 
     // The race's stop, as HiGHS's MIP terminator; the deadline below covers
     // what it does not reach.
@@ -318,9 +330,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                      "mip-concurrent worker %d exchange: published %zu (%zu new best, %zu "
                      "refused), imported %zu, import rejected %zu, cutoffs %zu, polls %zu, "
-                     "cutoff %.6f s, import %.6f s\n",
+                     "cutoff %.6f s, import %.6f s, publish %.6f s\n",
                      worker, c.published, c.new_best, c.publish_refused, c.imported,
-                     c.import_rejected, c.cutoffs, c.polls, c.cutoff_s, c.import_s);
+                     c.import_rejected, c.cutoffs, c.polls, c.cutoff_s, c.import_s, c.publish_s);
         if (bounds != nullptr) {
             highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                          "mip-concurrent worker %d bounds: exported %zu, imported %zu (%zu "
@@ -512,6 +524,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     lns_params.time_limit_s = settings.lns_time_limit_s;
 
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
+    // Everything shared is built: the rest of the clock is the workers'.
+    const double setup_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     // Each worker runs through the board, which turns an exception into the
     // worker's error and reports a MIP worker's end, whatever it was.  The
     // race waits for the same `deadline` that every HiGHS worker's own limit
@@ -545,6 +559,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         result.bound_pool = bound_pool->stats();
     }
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
+    result.setup_time_s = setup_time_s;
+    result.start = start;
     return result;
 }
 

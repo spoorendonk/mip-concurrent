@@ -165,10 +165,11 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // Races one worker per entry of `configs` on `model` (see `race`) and
 // returns what the race found (see `summarize`).  `model` must outlive the
 // call; every worker copies it on its own thread.  The race's clock starts
-// with the call: the time limit covers the setup before the workers start,
-// and the result's trace and run time count from the same point.  With `exchange`, the
-// workers share solutions through one pool the race owns, worker i
-// publishing as i; without it, which is the ablation, each races alone.
+// with the call: the time limit covers the setup before the workers start
+// (`RaceResult::setup_time_s`), and the result's trace and run time count
+// from the same point.  With `exchange`, the workers share solutions through
+// one pool the race owns, worker i publishing as i; without it, which is the
+// ablation, each races alone.
 // With `exchange` and `bound_sharing`, the HiGHS workers also share
 // variable bounds through a bound pool over the original columns the race
 // owns, and every one but the dual worker runs with its dual reductions and

@@ -10,6 +10,7 @@
 #include "race.h"
 
 #include <atomic>
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <exception>
@@ -225,6 +226,19 @@ struct RaceResult {
     // Wall-clock seconds from the race's start, which the trace's times and
     // the time limit count from, to its result.
     double run_time_s = 0.0;
+    // Of `run_time_s`, the race's setup: wall-clock seconds from the race's
+    // start to the launch of its first worker thread, building what the
+    // workers share (the original model, the exchange and bound pools, the
+    // board, the heuristic workers' model) and reading the configs'
+    // tolerances.  Not each worker's own setup on its thread (a HiGHS
+    // worker's model copy and presolve), which runs concurrently, inside its
+    // run.  Filled by the race driver.
+    double setup_time_s = 0.0;
+    // The race's start, the origin of `run_time_s`, `setup_time_s` and the
+    // trace's times; a worker's `search_started` read against it is its
+    // time to search, the setup and its own presolve together.  Filled by
+    // the race driver.
+    std::chrono::steady_clock::time_point start;
     // The bound pool's counters once the race is over; nullopt without bound
     // sharing.  Filled by the race driver.
     std::optional<BoundPool::Stats> bound_pool;

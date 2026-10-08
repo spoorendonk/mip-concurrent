@@ -44,6 +44,8 @@ struct SubSolveResult {
     // best.  `published` is nonzero exactly when the outcome may be kImproved.
     std::size_t published = 0;
     std::size_t new_best = 0;
+    // Seconds publishing, as `ExchangeCounts::publish_s`.
+    double publish_s = 0.0;
     // The engine's status text, or what went wrong.
     std::string detail;
 };

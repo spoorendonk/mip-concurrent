@@ -337,6 +337,10 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
     REQUIRE(stop.stop_requested());
     CHECK(result.status == mip_concurrent::WorkerStatus::kStopped);
     CHECK(result.exchange.new_best >= 1);
+    // Its publish and its reads of the pool (the best entry a mutation
+    // starts from) were timed.
+    CHECK(result.exchange.publish_s > 0.0);
+    CHECK(result.exchange.pool_read_s > 0.0);
     // The first neighbourhood is a mutation: the pool then holds one
     // worker's solution only, so no crossover pair.
     CHECK(result.lns[0].tried >= 1);

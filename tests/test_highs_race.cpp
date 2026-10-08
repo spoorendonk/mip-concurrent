@@ -391,6 +391,23 @@ void check_trace(const RaceResult& race, ObjSense sense) {
     }
 }
 
+// When the race's HiGHS workers began their search: on bell5, which
+// presolve does not solve, some worker did, and each that did, after the
+// race's setup and before its end.  Which of the others a proof stopped
+// first is the scheduler's business.
+void check_search_started(const RaceResult& race) {
+    bool any = false;
+    for (const WorkerResult& result : race.workers) {
+        if (const auto& started = result.search_started) {
+            any = true;
+            const double searching = std::chrono::duration<double>(*started - race.start).count();
+            CHECK(searching >= race.setup_time_s);
+            CHECK(searching <= race.run_time_s);
+        }
+    }
+    CHECK(any);
+}
+
 }  // namespace
 
 TEST_CASE("the race's incumbent trace, with and without exchange", "[highs][race]") {
@@ -401,6 +418,8 @@ TEST_CASE("the race's incumbent trace, with and without exchange", "[highs][race
         mip_concurrent::race_highs(model, seeded_configs(3), kUnlimited, {}, exchange);
     REQUIRE(!race.solution.empty());
     check_trace(race, model.sense_);
+    // The user-solution query that stamps it is on with or without exchange.
+    check_search_started(race);
 }
 
 TEST_CASE("heuristic workers' improvements reach the trace", "[highs][race]") {

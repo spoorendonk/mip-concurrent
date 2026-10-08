@@ -287,10 +287,20 @@ TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") 
         // Every worker's HiGHS polled the pool, whatever it found there.
         CHECK(result.exchange.polls > 0);
         published += result.exchange.published;
+        // A publish is timed; the whole exchange holds the cutoffs and
+        // imports beside it.  A HiGHS worker reads the pool only by import.
+        CHECK((result.exchange.published == 0 || result.exchange.publish_s > 0.0));
+        CHECK(result.exchange.pool_read_s == 0.0);
+        CHECK(result.exchange.total_s() >= result.exchange.cutoff_s + result.exchange.import_s);
+        CHECK(result.exchange.total_s() >= result.exchange.publish_s);
     }
     // Which worker publishes first is the scheduler's business; that someone
     // does is not.
     CHECK(published >= 1);
+    // The setup, building the model the pool checks against and the pool,
+    // took time, and the race's clock includes it.
+    CHECK(race.setup_time_s > 0.0);
+    CHECK(race.setup_time_s < race.run_time_s);
 }
 
 TEST_CASE("a race without exchange leaves every count at zero", "[highs][race][exchange]") {
@@ -305,6 +315,7 @@ TEST_CASE("a race without exchange leaves every count at zero", "[highs][race][e
         CHECK(result.exchange.published == 0);
         CHECK(result.exchange.imported == 0);
         CHECK(result.exchange.import_rejected == 0);
+        CHECK(result.exchange.total_s() == 0.0);
     }
 }
 

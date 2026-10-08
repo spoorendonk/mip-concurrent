@@ -125,6 +125,11 @@ TEST_CASE("a LocalMIP worker publishes a checked solution and stops", "[heuristi
     CHECK(run.result.primal_bound == Catch::Approx(race.pool.best_objective()));
     CHECK(run.result.dual_bound == -kInf);
     CHECK(run.result.run_time_s > 0.0);
+    // Its publish was timed, and a heuristic's exchange is its publishes and
+    // pool reads alone.
+    const mip_concurrent::ExchangeCounts& exchange = run.result.exchange;
+    CHECK(exchange.publish_s > 0.0);
+    CHECK(exchange.total_s() == exchange.publish_s + exchange.pool_read_s);
 }
 
 TEST_CASE("an FJ worker publishes nothing after the stop", "[heuristics][race]") {
@@ -410,7 +415,8 @@ TEST_CASE("a model the heuristics refuse is raced by the HiGHS workers alone",
 
 TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
     Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
-    const RestartSource source = mip_concurrent::pool_restart_source(race.pool);
+    double seconds = 0.0;
+    const RestartSource source = mip_concurrent::pool_restart_source(race.pool, seconds);
     Rng rng(1);
     std::vector<double> out;
     CHECK_FALSE(source(rng, out));  // an empty pool
@@ -419,6 +425,8 @@ TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
     REQUIRE(race.pool.publish(/*worker=*/1, pooled) != mip_concurrent::PublishResult::kInvalid);
     REQUIRE(source(rng, out));
     CHECK(out == pooled);  // the one entry, copied
+    // Each call's time, the pool's lock and the copy, adds to the caller's.
+    CHECK(seconds > 0.0);
 }
 
 TEST_CASE("a LocalMIP worker's first start is the pooled point", "[heuristics][race]") {

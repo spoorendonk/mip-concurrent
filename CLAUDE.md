@@ -127,7 +127,7 @@ Issues get picked up cold, in fresh sessions, often by an agent with no access t
 - **Match references exactly.** When implementing from a paper (ReXi, Local-MIP, FJ, LNS literature), no shortcuts that change behaviour. Where the reference is ambiguous, take a reading, implement it, and record the ambiguity in a comment beside the code.
 - **Don't invent APIs.** Verify functions, options and callbacks exist in the pinned HiGHS before using them.
 - **Don't ignore type errors.** If clang-tidy flags something, fix the root cause — don't suppress.
-- **Performance matters.** Profile before micro-optimizing, but don't sacrifice perf for "clean code". Exchange overhead must stay far below 1% of solve time.
+- **Performance matters.** Profile before micro-optimizing, but don't sacrifice perf for "clean code". Exchange overhead must stay far below 1% of solve time: the report's whole-exchange share, publishes, pool reads and lock waits included.
 
 ## Code Hygiene Bar
 

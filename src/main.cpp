@@ -12,6 +12,7 @@
 #include "race_board.h"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -76,34 +77,12 @@ void print_workers(std::span<const mip_concurrent::WorkerResult> workers,
     }
 }
 
-// The worker table (`print_workers`), then the race's result and whether its
-// workers shared solutions and bounds, then each HiGHS worker's exchange
-// overhead, then with bound sharing each HiGHS worker's bounds and the bound
-// pool's statistics, then each LNS worker's neighbourhoods, then every
-// worker's CPU and wall time, then its incumbent trace (the formats are in
-// `kUsage`).
-void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
-                  bool exchange, bool bound_sharing) {
-    print_workers(race.workers, configs);
-    std::println("");
-    std::println("status      {} ({})", mip_concurrent::to_string(race.status),
-                 mip_concurrent::to_string(race.reason));
-    // Bounds and the trace at full precision: the benchmark compares
-    // objectives across arms within 1e-6 absolute, which a rounded print
-    // would turn into wins and losses at large objectives.
-    std::println("objective   {:.17g}", race.objective);
-    std::println("dual bound  {:.17g}", race.dual_bound);
-    // A gap below 1e-9 is rounding, printed as none.
-    std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
-    std::println("time        {:.3f}", race.run_time_s);
-    // Off, every worker's exchange counts above are zero by construction.
-    std::println("exchange    {}", exchange ? "on" : "off");
-    std::println("bound sharing {}", bound_sharing ? "on" : "off");
-    if (race.winner) {
-        std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
-    } else {
-        std::println("winner      none");
-    }
+// Each worker's statistics, a line per worker and kind: each HiGHS worker's
+// exchange overhead, then when each began its search, then every worker's
+// whole exchange time, then with bound sharing each HiGHS worker's bounds and
+// the bound pool's statistics, then each LNS worker's neighbourhoods, then
+// every worker's CPU and wall time (the formats are in `kUsage`).
+void print_worker_stats(const mip_concurrent::RaceResult& race) {
     // Each HiGHS worker's exchange overhead: seconds applying the pool's
     // cutoffs and importing, beside its run time (see `ExchangeCounts`).
     for (std::size_t i = 0; i < race.workers.size(); ++i) {
@@ -112,6 +91,28 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
             std::println("overhead    {} {:.17g} {:.17g} {:.17g}", i, r.exchange.cutoff_s,
                          r.exchange.import_s, r.run_time_s);
         }
+    }
+    // Each HiGHS worker's start of search, counted from the race's start
+    // (see `WorkerResult::search_started`), or "-" for one that never began
+    // its search before it returned.
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        if (r.kind != mip_concurrent::WorkerKind::kMip) {
+            continue;
+        }
+        if (r.search_started) {
+            std::println("search      {} {:.17g}", i,
+                         std::chrono::duration<double>(*r.search_started - race.start).count());
+        } else {
+            std::println("search      {} -", i);
+        }
+    }
+    // Every worker's whole exchange time, its publishes and pool reads
+    // apart, beside its thread's wall time (see `ExchangeCounts::total_s`).
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        std::println("exchtime    {} {:.17g} {:.17g} {:.17g} {:.17g}", i, r.exchange.publish_s,
+                     r.exchange.pool_read_s, r.exchange.total_s(), r.thread_time_s);
     }
     // With bound sharing, each HiGHS worker's bound traffic, then the bound
     // pool's lock statistics.
@@ -148,6 +149,36 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
         const mip_concurrent::WorkerResult& r = race.workers[i];
         std::println("cpu         {} {:.17g} {:.17g}", i, r.cpu_time_s, r.thread_time_s);
     }
+}
+
+// The worker table (`print_workers`), then the race's result and whether its
+// workers shared solutions and bounds, then each worker's statistics
+// (`print_worker_stats`), then the race's incumbent trace (the formats are in
+// `kUsage`).
+void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
+                  bool exchange, bool bound_sharing) {
+    print_workers(race.workers, configs);
+    std::println("");
+    std::println("status      {} ({})", mip_concurrent::to_string(race.status),
+                 mip_concurrent::to_string(race.reason));
+    // Bounds and the trace at full precision: the benchmark compares
+    // objectives across arms within 1e-6 absolute, which a rounded print
+    // would turn into wins and losses at large objectives.
+    std::println("objective   {:.17g}", race.objective);
+    std::println("dual bound  {:.17g}", race.dual_bound);
+    // A gap below 1e-9 is rounding, printed as none.
+    std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
+    std::println("time        {:.3f}", race.run_time_s);
+    std::println("setup       {:.17g}", race.setup_time_s);
+    // Off, every worker's exchange counts above are zero by construction.
+    std::println("exchange    {}", exchange ? "on" : "off");
+    std::println("bound sharing {}", bound_sharing ? "on" : "off");
+    if (race.winner) {
+        std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
+    } else {
+        std::println("winner      none");
+    }
+    print_worker_stats(race);
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
         std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
                      incumbent.worker);
