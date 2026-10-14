@@ -184,6 +184,53 @@ TEST_CASE("a pull offers again only after the pool's version changes", "[exchang
     REQUIRE(pulls(side, ObjSense::kMinimize, kInf));
 }
 
+TEST_CASE("a refused solution is followed by the next and never offered again", "[exchange]") {
+    const OriginalModel model = tiny(ObjSense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(2, {0.0, 2.0}) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(1, {3.0, 0.0}) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(2, {0.0, 4.0}) == PublishResult::kAccepted);
+    ExchangeSide side(pool, 0, ObjSense::kMinimize);
+    // Driven through the hook, as HiGHS's poll drives it: each refusal is
+    // reported, then the next solution pulled, until the offers run out.
+    const HighsExternalExchange hook = side.hook();
+    REQUIRE(hook.rejected);
+    std::vector<double> x;
+    double objective = 0.0;
+    std::vector<double> offered;
+    while (hook.pull(kInf, x, objective)) {
+        offered.push_back(objective);
+        hook.rejected();
+    }
+    // The best `kImportTries`, best first.
+    REQUIRE(ExchangeSide::kImportTries == 3);
+    REQUIRE(offered == std::vector<double>{1.0, 2.0, 3.0});
+
+    // A new version offers what was not refused, 4, and the new 5.
+    REQUIRE(pool.publish(1, {5.0, 0.0}) == PublishResult::kAccepted);
+    offered.clear();
+    while (hook.pull(kInf, x, objective)) {
+        offered.push_back(objective);
+    }
+    REQUIRE(offered == std::vector<double>{4.0, 5.0});
+}
+
+TEST_CASE("an offer left from an earlier version must still beat the incumbent", "[exchange]") {
+    const OriginalModel model = tiny(ObjSense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(1, {1.0, 0.0}) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(2, {0.0, 3.0}) == PublishResult::kAccepted);
+    ExchangeSide side(pool, 0, ObjSense::kMinimize);
+    std::vector<double> x;
+    double objective = 0.0;
+    REQUIRE(side.pull(kInf, x, objective));
+    REQUIRE(objective == 1.0);
+    // Imported: the incumbent is now 1, which the second offer, 3, does not
+    // beat, though the pool has not changed.
+    REQUIRE_FALSE(side.pull(1.0, x, objective));
+}
+
 TEST_CASE("the hook reads the pool's fast lane and version, and pulls", "[exchange]") {
     const OriginalModel model = tiny(ObjSense::kMaximize);
     ExchangePool pool(model, kCapacity);

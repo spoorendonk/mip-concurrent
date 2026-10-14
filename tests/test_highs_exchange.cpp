@@ -261,10 +261,37 @@ TEST_CASE("an import the worker's engine refuses counts as rejected", "[highs][e
     REQUIRE(strict.status == WorkerStatus::kOptimal);
     REQUIRE(strict.primal_bound == 1.0);
     REQUIRE(strict.exchange.imported == 0);
-    // Refused after setup, and offered again whenever the pool changes, here
-    // by the worker's own publishes: a pool entry carries no memory of which
-    // workers refused it.
-    REQUIRE(strict.exchange.import_rejected >= 1);
+    // Refused once, after setup.  Its side remembers the refusal, so no later
+    // change of the pool's version offers it again (pinned without a solve
+    // in test_exchange_side).
+    REQUIRE(strict.exchange.import_rejected == 1);
+}
+
+TEST_CASE("a refused import falls back to the next pooled solution in the same poll",
+          "[highs][exchange]") {
+    // The best pooled solution, (1 - 5e-7, 0) as above, does not map into a
+    // worker at 1e-9; the second, (0, 1), the optimum, does.  Nothing else
+    // publishes, and the worker's first chance at a solution is the poll
+    // after setup, before any heuristic of its own: there it refuses the
+    // first and imports the second.  Had it waited for the pool to change,
+    // it would have had to find and publish a solution itself first.
+    const HighsLp model = tiny_mip();
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(1, {1.0 - 5e-7, 0.0}) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(2, {0.0, 1.0}) == PublishResult::kAccepted);
+
+    const WorkerResult strict = run_on_pool(
+        model, pool, 0, importer_config({{.name = "mip_feasibility_tolerance", .value = "1e-9"}}));
+    INFO(strict.detail);
+    REQUIRE(strict.status == WorkerStatus::kOptimal);
+    REQUIRE(strict.primal_bound == 1.0);
+    REQUIRE(strict.exchange.imported == 1);
+    REQUIRE(strict.exchange.import_rejected == 1);
+    // Pins the import to that first poll: the worker published at most the
+    // imported optimum found again, never a solution of its own before it.
+    REQUIRE(strict.exchange.published <= 1);
+    REQUIRE(strict.exchange.new_best == 0);
 }
 
 TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") {

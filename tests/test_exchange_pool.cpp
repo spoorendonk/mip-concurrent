@@ -22,6 +22,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -63,6 +64,29 @@ std::mt19937_64 seeded(std::uint64_t seed) {
 
 std::vector<double> at(double x) {
     return {x};
+}
+
+// A pull of the best entry alone, with nothing refused: its objective, with
+// its solution in `out`, or nullopt, `out` untouched, when the version is
+// unchanged or nothing beats the bound.
+std::optional<double> pull_best(ExchangePool& pool, int worker, std::uint64_t& seen,
+                                double primal_bound, std::vector<double>& out) {
+    std::vector<ExchangePool::RefusedEntry> refused;
+    std::vector<ExchangePool::PooledEntry> offers;
+    if (!pool.pull(worker, seen, primal_bound, refused, 1, offers) || offers.empty()) {
+        return std::nullopt;
+    }
+    out = std::move(offers.front().solution);
+    return offers.front().objective;
+}
+
+std::vector<double> objectives_of(const std::vector<ExchangePool::PooledEntry>& offers) {
+    std::vector<double> objectives;
+    objectives.reserve(offers.size());
+    for (const ExchangePool::PooledEntry& offer : offers) {
+        objectives.push_back(offer.objective);
+    }
+    return objectives;
 }
 
 }  // namespace
@@ -163,10 +187,10 @@ TEST_CASE("objectives stay in the model's sense when maximising", "[pool]") {
     // A worker at primal bound 6 imports 9, not 5; one at 9 imports nothing.
     std::uint64_t seen = 0;
     std::vector<double> out;
-    REQUIRE(pool.pull(1, seen, 6.0, out) == std::optional<double>(9.0));
+    REQUIRE(pull_best(pool, 1, seen, 6.0, out) == std::optional<double>(9.0));
     REQUIRE(out == at(9.0));
     seen = 0;
-    REQUIRE_FALSE(pool.pull(1, seen, 9.0, out));
+    REQUIRE_FALSE(pull_best(pool, 1, seen, 9.0, out));
 }
 
 TEST_CASE("pull skips on an unchanged version, own solutions and the bound", "[pool]") {
@@ -176,19 +200,19 @@ TEST_CASE("pull skips on an unchanged version, own solutions and the bound", "[p
     std::uint64_t seen = 0;
 
     SECTION("an empty pool is an unchanged version") {
-        REQUIRE_FALSE(pool.pull(0, seen, kInf, out));
+        REQUIRE_FALSE(pull_best(pool, 0, seen, kInf, out));
         REQUIRE(seen == 0);
         REQUIRE(out == at(-1.0));
     }
 
     SECTION("the version gate leaves the pool alone") {
         REQUIRE(pool.publish(1, at(4.0)) == PublishResult::kNewBest);
-        REQUIRE(pool.pull(0, seen, kInf, out) == std::optional<double>(4.0));
+        REQUIRE(pull_best(pool, 0, seen, kInf, out) == std::optional<double>(4.0));
         REQUIRE(seen == 1);
         out = at(-1.0);
         // Unchanged since the last pull: nothing, and `out` is untouched
         // although the pool still holds a solution beating the bound.
-        REQUIRE_FALSE(pool.pull(0, seen, kInf, out));
+        REQUIRE_FALSE(pull_best(pool, 0, seen, kInf, out));
         REQUIRE(out == at(-1.0));
     }
 
@@ -196,30 +220,69 @@ TEST_CASE("pull skips on an unchanged version, own solutions and the bound", "[p
         REQUIRE(pool.publish(1, at(6.0)) == PublishResult::kNewBest);
         REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kNewBest);
         REQUIRE(pool.publish(2, at(8.0)) == PublishResult::kAccepted);
-        REQUIRE(pool.pull(0, seen, kInf, out) == std::optional<double>(6.0));
+        REQUIRE(pull_best(pool, 0, seen, kInf, out) == std::optional<double>(6.0));
         REQUIRE(out == at(6.0));
         REQUIRE(seen == 3);
         // Worker 1 takes worker 0's better solution.
         seen = 0;
-        REQUIRE(pool.pull(1, seen, 6.0, out) == std::optional<double>(3.0));
+        REQUIRE(pull_best(pool, 1, seen, 6.0, out) == std::optional<double>(3.0));
     }
 
     SECTION("only solutions strictly beating the bound are pulled") {
         REQUIRE(pool.publish(1, at(5.0)) == PublishResult::kNewBest);
         REQUIRE(pool.publish(2, at(7.0)) == PublishResult::kAccepted);
-        REQUIRE_FALSE(pool.pull(0, seen, 5.0, out));  // fast lane: 5 does not beat 5
-        REQUIRE(seen == 2);                           // but the version was seen
+        REQUIRE_FALSE(pull_best(pool, 0, seen, 5.0, out));  // fast lane: 5 does not beat 5
+        REQUIRE(seen == 2);                                 // but the version was seen
         REQUIRE(out == at(-1.0));
         seen = 0;
         // Worker 1's own 5 beats 6; worker 2's 7 does not, so nothing.
-        REQUIRE_FALSE(pool.pull(1, seen, 6.0, out));
+        REQUIRE_FALSE(pull_best(pool, 1, seen, 6.0, out));
         REQUIRE(out == at(-1.0));
         // A foreign solution equal to the bound does not beat it either.
         REQUIRE(pool.publish(2, at(6.0)) == PublishResult::kAccepted);
         seen = 0;
-        REQUIRE_FALSE(pool.pull(1, seen, 6.0, out));
+        REQUIRE_FALSE(pull_best(pool, 1, seen, 6.0, out));
         REQUIRE(out == at(-1.0));
     }
+}
+
+TEST_CASE("pull offers several entries best first, skipping refused ones", "[pool]") {
+    const OriginalModel model = line_model();
+    ExchangePool pool(model, 4);
+    REQUIRE(pool.publish(1, at(2.0)) == PublishResult::kNewBest);
+    REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(2, at(4.0)) == PublishResult::kAccepted);
+    REQUIRE(pool.publish(1, at(5.0)) == PublishResult::kAccepted);
+    std::vector<ExchangePool::RefusedEntry> refused;
+    std::vector<ExchangePool::PooledEntry> offers;
+    std::uint64_t seen = 0;
+
+    // Worker 0's own 3 is skipped, and `max` caps the offers.
+    REQUIRE(pool.pull(0, seen, kInf, refused, 2, offers));
+    REQUIRE(objectives_of(offers) == std::vector<double>{2.0, 4.0});
+    REQUIRE(offers[0].worker == 1);
+    REQUIRE(offers[0].solution == at(2.0));
+    REQUIRE(offers[1].worker == 2);
+    // Unchanged version: false, the offers untouched.
+    REQUIRE_FALSE(pool.pull(0, seen, kInf, refused, 2, offers));
+    REQUIRE(offers.size() == 2);
+
+    // Refused entries are skipped at the next version; one no longer pooled
+    // is dropped from `refused`.
+    refused = {{.worker = 1, .objective = 2.0}, {.worker = 2, .objective = 9.0}};
+    REQUIRE(pool.publish(0, at(6.0)) == PublishResult::kNotAdmitted);  // full, and worst
+    REQUIRE(pool.publish(0, at(1.0)) == PublishResult::kNewBest);      // evicts 5
+    REQUIRE(pool.pull(0, seen, kInf, refused, 3, offers));
+    REQUIRE(objectives_of(offers) == std::vector<double>{4.0});
+    REQUIRE(refused.size() == 1);
+    REQUIRE(refused[0].worker == 1);
+
+    // A bound the fast lane does not beat drops every refused entry: none
+    // can beat it again.
+    REQUIRE(pool.publish(2, at(1.5)) == PublishResult::kAccepted);
+    REQUIRE(pool.pull(0, seen, 1.0, refused, 3, offers));
+    REQUIRE(offers.empty());
+    REQUIRE(refused.empty());
 }
 
 TEST_CASE("restart material comes from the pool", "[pool]") {
@@ -443,7 +506,7 @@ TEST_CASE("a version seen makes the publishes it counts visible", "[pool][race]"
             }
             const double promised = kStart - static_cast<double>(version);
             stale_fast_lane += static_cast<int>(pool.best_objective() > promised);
-            const std::optional<double> pulled = pool.pull(/*worker=*/1, seen, kInf, out);
+            const std::optional<double> pulled = pull_best(pool, /*worker=*/1, seen, kInf, out);
             stale_pull += static_cast<int>(!pulled || *pulled > promised || out[0] != *pulled);
             ++pulls;  // `pull` advanced `seen`; a bound of +inf re-pulls at the next version
         }

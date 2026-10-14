@@ -254,7 +254,7 @@ void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel
             result.winner = i;
         }
     }
-    std::optional<ExchangePool::BestEntry> best =
+    std::optional<ExchangePool::PooledEntry> best =
         pool != nullptr ? pool->best_entry() : std::nullopt;
     // The pool's on a tie: it is what the workers shared.
     if (best && model.checked_objective(best->solution) &&

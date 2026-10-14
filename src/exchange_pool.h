@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -161,21 +162,43 @@ public:
     [[nodiscard]] const std::atomic<double>& best_key_atomic() const { return best_key_; }
     [[nodiscard]] const std::atomic<std::uint64_t>& version_atomic() const { return version_; }
 
+    // A pooled entry: its objective (model sense), the worker that published
+    // it, and the solution.
+    struct PooledEntry {
+        double objective = 0.0;
+        int worker = 0;
+        std::vector<double> solution;
+    };
+    // A pooled entry a consumer refused, by its publisher and objective (model
+    // sense), which an entry keeps while pooled.  Entries of one worker with
+    // the same objective are refused together.
+    struct RefusedEntry {
+        int worker = 0;
+        double objective = 0.0;
+    };
+
     // The pull a consumer runs when it can take a solution, e.g. from HiGHS's
     // external exchange hook.  `seen` is the version the caller last
-    // pulled at.  Returns nullopt without touching the pool lock when the
-    // version still equals `seen` or the fast lane does not beat
-    // `primal_bound`.  Otherwise copies into `out` the best entry that
-    // `worker` did not publish and whose objective strictly beats
-    // `primal_bound` (model sense), and returns its objective; nullopt when
-    // there is none.  `seen` is advanced in every case but the first.
+    // pulled at.  Returns false, touching neither the pool lock nor `out`,
+    // when the version still equals `seen`.  Otherwise advances `seen`,
+    // replaces `out`'s contents with up to `max` entries, best first, that
+    // `worker` did not publish, that are not in `refused` and whose objective
+    // strictly beats `primal_bound` (model sense), and returns true.  The
+    // pool lock is not taken when the fast lane does not beat
+    // `primal_bound`.
     //
-    // Advancing `seen` past entries that did not beat the bound assumes the
-    // caller's bound never gets worse, which holds for a branch-and-bound
-    // worker.  A worker whose bound can get worse, such as a heuristic that
-    // restarts from scratch, resets `seen` to 0 when it does.
-    [[nodiscard]] std::optional<double> pull(int worker, std::uint64_t& seen, double primal_bound,
-                                             std::vector<double>& out);
+    // `refused` is the caller's: entries it took and could not use.  Those no
+    // longer pooled are dropped from it, so it never outgrows the pool; all
+    // of them when the fast lane does not beat `primal_bound`, since none can
+    // beat it again.
+    //
+    // Advancing `seen` past entries that did not beat the bound, and dropping
+    // refused ones that did not, assumes the caller's bound never gets worse,
+    // which holds for a branch-and-bound worker.  A worker whose bound can
+    // get worse, such as a heuristic that restarts from scratch, resets
+    // `seen` to 0 and clears `refused` when it does.
+    bool pull(int worker, std::uint64_t& seen, double primal_bound,
+              std::vector<RefusedEntry>& refused, std::size_t max, std::vector<PooledEntry>& out);
 
     // Restart material, as `SolutionPool`'s: the best entry, or a crossover
     // of pooled entries.  False, with `out` untouched, while the pool is
@@ -203,12 +226,7 @@ public:
     // once the workers are done: it copies every entry under the pool lock
     // (`SolutionPool` has no single-entry accessor with its source, see
     // `pull`), which is fine once, not on a worker's path.
-    struct BestEntry {
-        double objective = 0.0;
-        int worker = 0;
-        std::vector<double> solution;
-    };
-    [[nodiscard]] std::optional<BestEntry> best_entry();
+    [[nodiscard]] std::optional<PooledEntry> best_entry();
 
 private:
     // Minimisation form of an original-space objective, and back.

@@ -167,7 +167,7 @@ TEST_CASE("a sub-solve publishes an improving solution before it returns", "[hig
     REQUIRE(result.new_best >= 1);
     REQUIRE(calls == result.new_best);
     REQUIRE(std::isfinite(pool.best_objective()));
-    REQUIRE(pool.best_entry().transform([](const ExchangePool::BestEntry& best) {
+    REQUIRE(pool.best_entry().transform([](const ExchangePool::PooledEntry& best) {
         return best.worker;
     }) == std::optional<int>(kWorker));
 }
@@ -262,7 +262,7 @@ TEST_CASE("neighbourhoods around the optimum publish nothing", "[highs][lns]") {
     }
     // Nothing admitted, so nothing added: the optimum is still the best.
     REQUIRE(pool.version() == version);
-    REQUIRE(pool.best_entry().transform([](const ExchangePool::BestEntry& best) {
+    REQUIRE(pool.best_entry().transform([](const ExchangePool::PooledEntry& best) {
         return best.worker;
     }) == std::optional<int>(0));
 }
@@ -346,7 +346,7 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
     // worker's solution only, so no crossover pair.
     CHECK(result.lns[0].tried >= 1);
     CHECK(pool.best_objective() < before);
-    CHECK(pool.best_entry().transform([&model](const ExchangePool::BestEntry& best) {
+    CHECK(pool.best_entry().transform([&model](const ExchangePool::PooledEntry& best) {
         return best.worker == kWorker && is_feasible(model, best.solution);
     }) == std::optional<bool>(true));
 }

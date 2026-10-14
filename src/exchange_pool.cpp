@@ -93,48 +93,61 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     return new_best ? PublishResult::kNewBest : PublishResult::kAccepted;
 }
 
-std::optional<double> ExchangePool::pull(int worker, std::uint64_t& seen, double primal_bound,
-                                         std::vector<double>& out) {
+bool ExchangePool::pull(int worker, std::uint64_t& seen, double primal_bound,
+                        std::vector<RefusedEntry>& refused, std::size_t max,
+                        std::vector<PooledEntry>& out) {
     const std::uint64_t now = version();
     if (now == seen) {
-        return std::nullopt;
+        return false;
     }
     seen = now;
+    out.clear();
     const double bound = key(primal_bound);
     if (!(best_key_.load(std::memory_order_acquire) < bound)) {
-        return std::nullopt;
+        refused.clear();
+        return true;
     }
     // `SolutionPool` has no accessor for one entry together with its
     // source, so this copies every entry, under its lock; it runs only when
     // the fast lane says an importable solution exists.  A filtered copy is
     // requested upstream: https://github.com/spoorendonk/mip-heuristics/issues/177
+    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
+    const auto is = [this](const RefusedEntry& r, const SolutionPool::Entry& entry) {
+        return r.worker == entry.source && key(r.objective) == entry.objective;
+    };
+    std::erase_if(refused, [&](const RefusedEntry& r) {
+        return std::ranges::none_of(entries,
+                                    [&](const SolutionPool::Entry& entry) { return is(r, entry); });
+    });
     // Entries are sorted best first, so the first one not beating the bound
     // ends the search.
-    for (SolutionPool::Entry& entry : pool_->sorted_entries()) {
-        if (!(entry.objective < bound)) {
+    for (SolutionPool::Entry& entry : entries) {
+        if (out.size() == max || !(entry.objective < bound)) {
             break;
         }
-        if (entry.source != worker) {
-            out = std::move(entry.solution);
-            return from_key(entry.objective);
+        if (entry.source != worker &&
+            std::ranges::none_of(refused, [&](const RefusedEntry& r) { return is(r, entry); })) {
+            out.push_back({.objective = from_key(entry.objective),
+                           .worker = entry.source,
+                           .solution = std::move(entry.solution)});
         }
     }
-    return std::nullopt;
+    return true;
 }
 
 bool ExchangePool::copy_best(std::vector<double>& out) {
     return pool_->copy_best(out);
 }
 
-std::optional<ExchangePool::BestEntry> ExchangePool::best_entry() {
+std::optional<ExchangePool::PooledEntry> ExchangePool::best_entry() {
     std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
     if (entries.empty()) {
         return std::nullopt;
     }
     SolutionPool::Entry& best = entries.front();
-    return BestEntry{.objective = from_key(best.objective),
-                     .worker = best.source,
-                     .solution = std::move(best.solution)};
+    return PooledEntry{.objective = from_key(best.objective),
+                       .worker = best.source,
+                       .solution = std::move(best.solution)};
 }
 
 bool ExchangePool::crossover_pair(std::mt19937_64& rng, std::vector<double>& a,

@@ -50,7 +50,8 @@ endif()
 #            bound exchange (#25, #28, #29).
 # Version 6: presolve polls the race's stop (#37).
 # Version 7: bounds shared through +-1 integral column maps (#34).
-set(PATCH_VERSION "7")
+# Version 8: a poll tries the next pulled solution after a failed import (#48).
+set(PATCH_VERSION "8")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -533,12 +534,11 @@ endif()
 # since mapping an original-space solution into presolved space does not
 # handle such a column.
 
-# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #34) ──
-# Keyed on the #34 wording of the bound export's comment, the newest text
-# inserted.
+# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #34, #48) ──
+# Keyed on the #48 comment of `rejected`, the newest text inserted.
 set(CALLBACK_H "${SOURCE_DIR}/highs/lp_data/HighsCallback.h")
 file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
-set(_key "(#34: mapped back exactly)")
+set(_key "(#48: the next pooled solution)")
 string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     # <atomic> is not added here: the #17 block above already includes it.
@@ -566,9 +566,15 @@ struct HighsExternalExchange {
   // model that beats it to `x`, and its objective, in the model's sense with
   // its offset, to `objective`; false for none.  The solver does not check it
   // in the original space again (the owner must have), only once mapped.
+  // When it does not map, the solver calls `rejected`, then `pull` again in
+  // the same poll (#48: the next pooled solution), until `pull` returns false
+  // or an import succeeds, so `pull` must run out of solutions.
   std::function<bool(double primal_key, std::vector<double>& x,
                      double& objective)>
       pull;
+  // Called after the solution `pull` last returned failed to import; unset:
+  // nothing is called.
+  std::function<void()> rejected;
   // Statistics.  `polls` counts every poll and `changes` those that saw a new
   // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
   // the upper limit beyond what the incumbent set, each below the incumbent
@@ -641,12 +647,14 @@ struct HighsCallback {
         "HighsCallback::external_exchange")
     mc_expect("${CALLBACK_H_CONTENT}" "HighsExternalExchange external_exchange;" 1
         "HighsCallback.h" "the external exchange hook (#15, #16)")
-    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+    mc_expect("${CALLBACK_H_CONTENT}" "(#34: mapped back exactly)" 1
         "HighsCallback.h" "the external exchange hook's column maps (#34)")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+        "HighsCallback.h" "the external exchange hook's import fallback (#48)")
     file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
-    message(STATUS "Applied the external exchange hook (#15, #16, #34) to HighsCallback.h")
+    message(STATUS "Applied the external exchange hook (#15, #16, #34, #48) to HighsCallback.h")
 else()
-    message(STATUS "External exchange hook (#15, #16, #34) already in HighsCallback.h, skipping")
+    message(STATUS "External exchange hook (#15, #16, #34, #48) already in HighsCallback.h, skipping")
 endif()
 
 # ── Highs.h: set and read the hook (#15, #16) ──
@@ -708,7 +716,8 @@ else()
     message(STATUS "External exchange members (#15, #16) already in HighsMipSolverData.h, skipping")
 endif()
 
-# ── HighsMipSolverData.cpp: poll, cutoff, import; no repair for imports (#15, #16) ──
+# ── HighsMipSolverData.cpp: poll, cutoff, import; no repair for imports (#15, #16, #48) ──
+# Keyed on the #48 fallback's call of `rejected`, the newest text inserted.
 # The cutoff mirrors addIncumbent's update of the limits without an
 # incumbent: upper_bound, the incumbent's objective, stays as it is.  The
 # import screens the solution's objective against upper_bound in O(1) before
@@ -717,7 +726,7 @@ endif()
 # solution, whose postsolve check is the only one left: a solution that does
 # not map is dropped there, never repaired by an LP or stored infeasible.
 file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
-string(FIND "${MIP_DATA_CONTENT}" "HighsMipSolverData::pollExternalExchange" _found)
+string(FIND "${MIP_DATA_CONTENT}" "exchange.rejected()" _found)
 if(_found EQUAL -1)
     mc_replace_once(MIP_DATA_CONTENT "#include <random>\n" "#include <chrono>\n#include <random>\n"
         "the <chrono> include")
@@ -726,7 +735,9 @@ if(_found EQUAL -1)
 // mip-concurrent #15/#16: one acquire load while the version is unchanged.
 // On a change, first imports the owner's solution if it beats the incumbent,
 // whose addIncumbent moves the limits itself, then applies the cutoff, which
-// moves them further only when the import did not reach it.
+// moves them further only when the import did not reach it.  A solution that
+// does not map is reported to the owner, and the next one pulled is tried
+// (#48), as the paper's "next best solution from the pool and so on".
 bool HighsMipSolverData::pollExternalExchange() {
   HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
   if (exchange.version == nullptr || mipsolver.submip || parallelLockActive())
@@ -740,13 +751,15 @@ bool HighsMipSolverData::pollExternalExchange() {
   const double upper_limit_before = upper_limit;
   const Clock::time_point start = Clock::now();
   double objective = 0.0;
-  if (exchange.pull && !getDomain().infeasible() &&
-      exchange.pull(upper_bound + mipsolver.model_->offset_, external_solution,
-                    objective)) {
-    if (importExternalSolution(external_solution, objective))
+  while (exchange.pull && !getDomain().infeasible() &&
+         exchange.pull(upper_bound + mipsolver.model_->offset_,
+                       external_solution, objective)) {
+    if (importExternalSolution(external_solution, objective)) {
       ++exchange.imports;
-    else
-      ++exchange.import_rejects;
+      break;
+    }
+    ++exchange.import_rejects;
+    if (exchange.rejected) exchange.rejected();
   }
   const Clock::time_point imported = Clock::now();
   exchange.import_time +=
@@ -839,6 +852,8 @@ bool HighsMipSolverData::importExternalSolution(
         "the infeasible-store switch")
     mc_expect("${MIP_DATA_CONTENT}" "external_import" 4 "HighsMipSolverData.cpp"
         "the external exchange (#15, #16)")
+    mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 1 "HighsMipSolverData.cpp"
+        "the import fallback (#48)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
     message(STATUS "Applied the external exchange (#15, #16) to HighsMipSolverData.cpp")
 else()

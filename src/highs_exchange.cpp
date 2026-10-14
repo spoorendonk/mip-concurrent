@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <optional>
+#include <utility>
 #include <vector>
 
 namespace mip_concurrent {
@@ -20,6 +20,7 @@ ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, Bound
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),
       bounds_(bounds),
       export_bounds_(export_bounds && bounds != nullptr) {
+    offers_.reserve(kImportTries);
     if (bounds_ != nullptr) {
         changes_.reserve(bounds_->num_cols());
     }
@@ -43,6 +44,7 @@ HighsExternalExchange ExchangeSide::hook() {
     hook.pull = [this](double primal_key, std::vector<double>& x, double& objective) {
         return pull(primal_key, x, objective);
     };
+    hook.rejected = [this] { reject(); };
     if (bounds_ != nullptr) {
         hook.bound_version = &bounds_->version_atomic();
         hook.pull_bounds = [this](std::vector<HighsInt>& cols, std::vector<double>& lower,
@@ -94,13 +96,28 @@ void ExchangeSide::pull_bounds(std::vector<HighsInt>& cols, std::vector<double>&
 }
 
 bool ExchangeSide::pull(double primal_key, std::vector<double>& x, double& objective) {
-    const std::optional<double> pulled =
-        pool_.pull(worker_, seen_, sense_ * tightened(primal_key), x);
-    if (!pulled) {
-        return false;
+    const double bound = tightened(primal_key);
+    if (pool_.pull(worker_, seen_, sense_ * bound, refused_, kImportTries, offers_)) {
+        next_offer_ = 0;
     }
-    objective = *pulled;
-    return true;
+    // Offers left from an earlier version are checked against the
+    // incumbent again: it may have improved since.
+    while (next_offer_ < offers_.size()) {
+        ExchangePool::PooledEntry& offer = offers_[next_offer_++];
+        if (sense_ * offer.objective < bound) {
+            x = std::move(offer.solution);
+            objective = offer.objective;
+            return true;
+        }
+    }
+    return false;
+}
+
+void ExchangeSide::reject() {
+    if (next_offer_ > 0) {
+        const ExchangePool::PooledEntry& offer = offers_[next_offer_ - 1];
+        refused_.push_back({.worker = offer.worker, .objective = offer.objective});
+    }
 }
 
 ExchangeCounts ExchangeSide::finish(const HighsExternalExchange& hook) const {

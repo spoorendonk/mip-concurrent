@@ -9,6 +9,7 @@
 #include "lp_data/HighsCallback.h"
 #include "race.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -30,8 +31,12 @@ namespace mip_concurrent {
 // as an objective cutoff, mirroring its own incumbent update without an
 // incumbent (mip-concurrent #15, #16).  HiGHS counts what it adopted and
 // what it dropped, and times both paths, in the hook; `finish` reads them.
-// A refused solution is offered again whenever the pool's version changes,
-// since the pool keeps no record of who refused what, and each offer counts.
+// A solution that does not map is reported through the hook's `rejected`,
+// and HiGHS pulls the next one in the same poll: each version change offers
+// up to `kImportTries` pooled solutions, best first (the paper's "next best
+// solution from the pool and so on", mip-concurrent #48).  The side
+// remembers what HiGHS refused, by publisher and objective, and never offers
+// it again.
 // The counts are statistics, except `imported` and `cutoffs`, which tell the
 // race that the worker searched under a bound the pool set.
 //
@@ -71,11 +76,20 @@ public:
     // reference, so it must outlive the run.
     [[nodiscard]] HighsExternalExchange hook();
 
-    // The hook's pull: copies into `x` the best pooled solution this worker
-    // did not publish whose objective beats `primal_key`, the worker's
-    // incumbent in minimisation form (+inf without one), by `kImportMargin`,
-    // and its objective (model sense) into `objective`.  False for none.
+    // How many pooled solutions one change of the pool's version offers.
+    static constexpr std::size_t kImportTries = 3;
+
+    // The hook's pull: copies into `x` the next pooled solution this worker
+    // neither published nor refused whose objective beats `primal_key`, the
+    // worker's incumbent in minimisation form (+inf without one), by
+    // `kImportMargin`, and its objective (model sense) into `objective`.
+    // The offers are taken from the pool, best first, when its version has
+    // changed since the last pull; false once they run out.
     bool pull(double primal_key, std::vector<double>& x, double& objective);
+
+    // The hook's `rejected`: the solution `pull` last returned did not map
+    // into HiGHS's space, so it is not offered again.
+    void reject();
 
     // The hook's bound calls, in original columns.  `export_bounds` hands
     // HiGHS's tightenings to the pool, dropping columns beyond the pool's
@@ -95,6 +109,10 @@ private:
     const int worker_;
     const double sense_;
     std::uint64_t seen_ = 0;
+    // The current offers, the next one to hand out, and what HiGHS refused.
+    std::vector<ExchangePool::PooledEntry> offers_;
+    std::size_t next_offer_ = 0;
+    std::vector<ExchangePool::RefusedEntry> refused_;
     ExchangeCounts counts_;
     BoundPool* const bounds_;
     const bool export_bounds_;
