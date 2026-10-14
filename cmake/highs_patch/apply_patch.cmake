@@ -855,9 +855,9 @@ bool HighsMipSolverData::importExternalSolution(
     mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 1 "HighsMipSolverData.cpp"
         "the import fallback (#48)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
-    message(STATUS "Applied the external exchange (#15, #16) to HighsMipSolverData.cpp")
+    message(STATUS "Applied the external exchange (#15, #16, #48) to HighsMipSolverData.cpp")
 else()
-    message(STATUS "External exchange (#15, #16) already in HighsMipSolverData.cpp, skipping")
+    message(STATUS "External exchange (#15, #16, #48) already in HighsMipSolverData.cpp, skipping")
 endif()
 
 # ── HighsSearch.cpp: poll after every node of a dive (#15, #16) ──

@@ -36,7 +36,8 @@ namespace mip_concurrent {
 // up to `kImportTries` pooled solutions, best first (the paper's "next best
 // solution from the pool and so on", mip-concurrent #48).  The side
 // remembers what HiGHS refused, by publisher and objective, and never offers
-// it again.
+// it again while pooled, even after a restart re-presolves the model into a
+// space it might map into: a refusal is for the run, as in the paper.
 // The counts are statistics, except `imported` and `cutoffs`, which tell the
 // race that the worker searched under a bound the pool set.
 //
@@ -87,8 +88,10 @@ public:
     // changed since the last pull; false once they run out.
     bool pull(double primal_key, std::vector<double>& x, double& objective);
 
-    // The hook's `rejected`: the solution `pull` last returned did not map
-    // into HiGHS's space, so it is not offered again.
+    // The hook's `rejected`: HiGHS did not import the solution `pull` last
+    // returned (it did not map into HiGHS's space, or no longer beat its
+    // incumbent, which then never improves past it), so it is not offered
+    // again.
     void reject();
 
     // The hook's bound calls, in original columns.  `export_bounds` hands
