@@ -85,7 +85,7 @@ inline constexpr std::string_view kUsage =
     "pre-root chain done; root node starting), '-' if it never did:\n"
     "  search      <worker> <seconds since the race started | ->\n"
     "then a line per worker with the seconds it spent publishing (the pool's check\n"
-    "and insert) and copying pool entries, its whole exchange time (those, the\n"
+    "and insert) and reading pool entries, its whole exchange time (those, the\n"
     "cutoffs, imports and bound exchange; waits for a pool's lock included) and the\n"
     "wall-clock seconds its thread ran:\n"
     "  exchtime    <worker> <publish s> <pool read s> <total s> <wall s>\n"
