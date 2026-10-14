@@ -189,10 +189,11 @@ list(FILTER MIP_CONCURRENT_PUBLIC_HEADERS EXCLUDE REGEX "/highs_[^/]*\\.h$")
 set(_public_headers_tu "")
 # By file name, found through `mip_concurrent`'s include directory: an
 # absolute path would make the file differ per checkout, so ccache would miss
-# it in every fresh push-gate worktree.
+# it in every fresh push-gate worktree.  Angle brackets, so a file of the same
+# name in the build directory, beside this one, is never taken instead.
 foreach(_header IN LISTS MIP_CONCURRENT_PUBLIC_HEADERS)
     get_filename_component(_header "${_header}" NAME)
-    string(APPEND _public_headers_tu "#include \"${_header}\"\n")
+    string(APPEND _public_headers_tu "#include <${_header}>\n")
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp"
      CONTENT "${_public_headers_tu}" @ONLY)
