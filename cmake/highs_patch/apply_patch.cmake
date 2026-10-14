@@ -54,7 +54,8 @@ endif()
 # Version 9: bounds shared through affine column maps, and on continuous
 #            columns with a safety relaxation (#43).
 # Version 10: bounds exchanged at the root node's query points (#45).
-set(PATCH_VERSION "10")
+# Version 11: the root ends on a domain emptied at its last points (#45).
+set(PATCH_VERSION "11")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -1473,10 +1474,12 @@ endif()
 #     flushes them into the LP.  An infeasible domain is handled as the
 #     cutoff's is (tree weight 1, queue cleared) and as the main loop's
 #     (lower bound raised to the incumbent's), after which the root's next
-#     evaluateRootLp ends it.  After the last point no evaluateRootLp may
-#     follow, so the root's tail (restart test, root node emplaced) is
-#     guarded on a feasible domain: with no node queued the solve ends
-#     after the root.  The guard covers a cutoff there too.
+#     evaluateRootLp ends it; after the fourth point the root skips the
+#     feasibility pump before that LP when the domain is empty.  After the
+#     last point no evaluateRootLp follows, so on an empty domain there the
+#     root ends at once, before its restart test and before emplacing the
+#     root node, with the lower bound raised: this also covers an incumbent
+#     whose cutoff emptied the domain there, which raised no bound.
 #   - The export scans every column against the snapshot, not the changed
 #     list: the root flushes changed columns into its LP (and clears them)
 #     between query points.  One O(columns) pass per point, as the root's
@@ -1534,14 +1537,30 @@ void HighsMipSolverData::exchangeRootBounds() {
         "  // mip-concurrent #45: bounds at the root's query points.\n  if (external_solution_query_origin >=\n          kExternalMipSolutionQueryOriginEvaluateRootNode0 &&\n      external_solution_query_origin <=\n          kExternalMipSolutionQueryOriginEvaluateRootNode4)\n    exchangeRootBounds();\n${_anchor}"
         "the root's bound exchange in queryExternalSolution")
     # Upstream text: the root's tail, after its last query point.
+    set(_anchor "  if (lower_bound <= upper_limit) {\n    if (!mipsolver.submip && mipsolver.options_mip_->mip_allow_restart &&\n")
+    set(_tail [=[
+  // mip-concurrent #45: a domain emptied at the last query point.
+  if (getDomain().infeasible()) {
+    pruned_treeweight = 1.0;
+    nodequeue.clear();
+    updateLowerBound(std::min(kHighsInf, upper_bound));
+    return clockOff(profiling);
+  }
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_tail}${_anchor}"
+        "the root's end on an empty domain")
+    # Upstream text: the separation loop's exit after the fourth point.
     mc_replace_once(MIP_DATA_CONTENT
-        "  if (lower_bound <= upper_limit) {\n    if (!mipsolver.submip && mipsolver.options_mip_->mip_allow_restart &&\n"
-        "  // mip-concurrent #45: not on a domain emptied at the last query point.\n  if (lower_bound <= upper_limit && !getDomain().infeasible()) {\n    if (!mipsolver.submip && mipsolver.options_mip_->mip_allow_restart &&\n"
-        "the root's tail guarded on a feasible domain")
+        "    if (upper_limit != kHighsInf || mipsolver.submip) break;\n"
+        "    // mip-concurrent #45: no feasibility pump on an emptied domain.\n    if (upper_limit != kHighsInf || mipsolver.submip ||\n        getDomain().infeasible())\n      break;\n"
+        "the root's pump skipped on an empty domain")
     mc_expect("${MIP_DATA_CONTENT}" "exchangeRootBounds()" 2 "HighsMipSolverData.cpp"
         "the root's bound exchange (#45)")
-    mc_expect("${MIP_DATA_CONTENT}" "lower_bound <= upper_limit && !getDomain().infeasible()" 1
-        "HighsMipSolverData.cpp" "the root's tail guard (#45)")
+    mc_expect("${MIP_DATA_CONTENT}" "a domain emptied at the last query point." 1
+        "HighsMipSolverData.cpp" "the root's end on an empty domain (#45)")
+    mc_expect("${MIP_DATA_CONTENT}" "no feasibility pump on an emptied domain." 1
+        "HighsMipSolverData.cpp" "the root's pump skipped on an empty domain (#45)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
     message(STATUS "Applied the root's bound exchange (#45) to HighsMipSolverData.cpp")
 else()

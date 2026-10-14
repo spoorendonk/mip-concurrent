@@ -282,6 +282,8 @@ struct Setup {
     bool continuous = false;
     // Off for the dual worker, which keeps its dual reductions.
     bool confined = true;
+    // Off where a restart's setup export would blur which point exported.
+    bool restart = true;
     const std::atomic<std::uint64_t>* version = nullptr;
     PullBounds pull;
     // Called at the first plunge's user-solution query, with its output.
@@ -311,6 +313,7 @@ struct Run {
     double objective = 0.0;
     std::vector<double> solution;
     std::int64_t nodes = 0;
+    double dual_bound = 0.0;
     HighsExternalExchange stats;
     std::vector<Export> exports;
     std::vector<Found> found;
@@ -338,6 +341,7 @@ Run solve(const HighsLp& model, const Setup& setup) {
     std::jthread([&] {
         Highs highs;
         set_options(highs, setup.presolve, setup.confined);
+        highs.setOptionValue("mip_allow_restart", setup.restart);
         if (highs.passModel(model) == HighsStatus::kError) {
             return;
         }
@@ -397,6 +401,7 @@ Run solve(const HighsLp& model, const Setup& setup) {
         run.objective = highs.getInfo().objective_function_value;
         run.solution = highs.getSolution().col_value;
         run.nodes = highs.getInfo().mip_node_count;
+        run.dual_bound = highs.getInfo().mip_dual_bound;
         run.stats = highs.getExternalExchange();
     }).join();
     REQUIRE(run.status != HighsModelStatus::kNotset);
@@ -784,9 +789,12 @@ TEST_CASE("the root node exports what it tightens before the first plunge",
     // bounds; they leave at the root's query points (#45).  An export at a
     // later point is logged before that point's callback, so it lies between
     // the first and the last root event; the export after the root (#28)
-    // follows the last.  check_exports validates them with the rest.
+    // follows the last.  Restarts are off: a restart's setup exports too,
+    // between root events.  check_exports validates them with the rest.
     const HighsLp model = read("lseu.mps");
-    const Run run = solve(model, Setup{});
+    Setup setup;
+    setup.restart = false;
+    const Run run = solve(model, setup);
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     REQUIRE(run.stats.root_bounds_exported > 0);
     REQUIRE(run.stats.root_bounds_exported <= run.stats.bounds_exported);
@@ -1076,6 +1084,10 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         REQUIRE(run.nodes == 0);
         REQUIRE(run.status ==
                 (run.found.empty() ? HighsModelStatus::kInfeasible : HighsModelStatus::kOptimal));
+        // The lower bound raised to the incumbent's: no gap left.
+        if (!run.found.empty()) {
+            REQUIRE(run.dual_bound == Catch::Approx(run.objective));
+        }
     }
 }
 
