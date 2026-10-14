@@ -153,11 +153,12 @@ std::vector<Transform> transforms() {
                    {-kInf, 3.0, {1.0, 1.0, 0.25, -1.0}}}),
          2, true, 4.0},
         // An equation over integers with one continuous column of
-        // coefficient 0.5: y = 2 y', y' implied integer.
+        // coefficient 0.75: y = (4/3) y', y' implied integer, a scale no
+        // power of two.
         {"continuous to implied integer",
          make_mip({integer, {0.0, 10.0, -2.0, true}, continuous},
-                  {{7.0, 7.0, {2.0, 3.0, 0.5}}, {-kInf, 8.0, {1.0, 1.0, 1.0}}}),
-         2, true, 2.0},
+                  {{7.0, 7.0, {2.0, 3.0, 0.75}}, {-kInf, 8.0, {1.0, 1.0, 1.0}}}),
+         2, true, 4.0 / 3.0},
         // 2a + 4b + 3c = 12: c = 2 c'.
         {"integer substitution",
          padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2,
@@ -535,7 +536,8 @@ TEST_CASE("presolve records the columns it transforms, and the inverse map",
             REQUIRE(std::ranges::find(transformed, t.col) != transformed.end());
             REQUIRE(presolved.stack.isOrigColUnmapped(t.col) == !t.mapped);
             if (t.mapped) {
-                REQUIRE(presolved.stack.getOrigColScale(t.col) == t.scale);
+                REQUIRE(presolved.stack.getOrigColScale(t.col) ==
+                        Catch::Approx(t.scale).epsilon(1e-12));
                 REQUIRE(presolved.stack.getOrigColConstant(t.col) == t.constant);
             }
         }
@@ -578,6 +580,10 @@ TEST_CASE("bounds travel through scaling and substitution", "[highs][bounds]") {
     const std::vector<Transform> all = transforms();
     const Transform& t = *std::ranges::find(all, name, &Transform::name);
     const HighsLp& model = t.model;
+    // The solves' own (confined) presolve applies the transform.
+    const Presolved presolved = presolve_model(model, true);
+    REQUIRE_FALSE(presolved.stack.isOrigColUnmapped(t.col));
+    REQUIRE(presolved.stack.getOrigColScale(t.col) == Catch::Approx(t.scale).epsilon(1e-12));
     const Checked checked = check_exports(model, true);
     REQUIRE(checked.idle.status == HighsModelStatus::kOptimal);
 

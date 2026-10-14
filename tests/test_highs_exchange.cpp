@@ -5,6 +5,7 @@
 // thread timing: the importer's first user-solution query comes after setup,
 // before any heuristic of its own has run.
 
+#include "bound_pool.h"
 #include "exchange_pool.h"
 #include "feasibility.h"
 #include "Highs.h"
@@ -458,4 +459,33 @@ TEST_CASE("a race's pool admits what its loosest worker accepts", "[highs][race]
     REQUIRE(results[0].status == WorkerStatus::kOptimal);
     REQUIRE(results[0].exchange.published >= 1);
     REQUIRE(results[0].exchange.publish_refused == 0);
+}
+
+TEST_CASE("a worker exports continuous columns' bounds only when asked", "[highs][bounds]") {
+    // The adapter's switch reaches HiGHS's hook: egout's continuous columns
+    // get tighter in its presolve and propagation, and only a worker asked to
+    // share them puts them in the bound pool.  One worker, one thread.
+    const HighsLp model = read(kInstancesDir + "/egout.mps");
+    const OriginalModel original = original_of(model);
+    const bool continuous = GENERATE(false, true);
+    INFO("continuous " << continuous);
+    ExchangePool pool(original, kCapacity);
+    mip_concurrent::BoundPool bounds(original.col_lower, original.col_upper);
+    WorkerResult result;
+    std::jthread([&] {
+        result =
+            mip_concurrent::run_highs_worker(model, WorkerConfig{}, std::stop_token{}, kNoDeadline,
+                                             &pool, 0, nullptr, true, nullptr, &bounds, continuous);
+    }).join();
+    REQUIRE(result.status == WorkerStatus::kOptimal);
+    REQUIRE(result.exchange.bounds_exported > 0);
+    mip_concurrent::BoundCursor cursor;
+    std::vector<mip_concurrent::BoundChange> changes;
+    bounds.pull(cursor, changes);
+    std::size_t continuous_cols = 0;
+    for (const mip_concurrent::BoundChange& change : changes) {
+        continuous_cols +=
+            static_cast<std::size_t>(model.integrality_[change.col] == HighsVarType::kContinuous);
+    }
+    CHECK((continuous_cols > 0) == continuous);
 }
