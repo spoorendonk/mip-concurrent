@@ -187,7 +187,11 @@ file(GLOB MIP_CONCURRENT_PUBLIC_HEADERS CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 list(FILTER MIP_CONCURRENT_PUBLIC_HEADERS EXCLUDE REGEX "/highs_[^/]*\\.h$")
 set(_public_headers_tu "")
+# By file name, found through `mip_concurrent`'s include directory: an
+# absolute path would make the file differ per checkout, so ccache would miss
+# it in every fresh push-gate worktree.
 foreach(_header IN LISTS MIP_CONCURRENT_PUBLIC_HEADERS)
+    get_filename_component(_header "${_header}" NAME)
     string(APPEND _public_headers_tu "#include \"${_header}\"\n")
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp"
@@ -235,6 +239,7 @@ include(CTest)
 include(Catch)
 
 add_executable(mip_concurrent_tests
+    tests/instances.cpp
     tests/test_bound_pool.cpp
     tests/test_cli.cpp
     tests/test_exchange_pool.cpp
@@ -261,8 +266,9 @@ add_executable(mip_concurrent_tests
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent_tests PRIVATE -Werror=unused-result -Werror=switch)
 endif()
-target_compile_definitions(mip_concurrent_tests PRIVATE
-    INSTANCES_DIR="${MIP_CONCURRENT_INSTANCES_DIR}")
+# On one source only (tests/instances.h says why).
+set_source_files_properties(tests/instances.cpp PROPERTIES
+    COMPILE_DEFINITIONS "INSTANCES_DIR=\"${MIP_CONCURRENT_INSTANCES_DIR}\"")
 target_link_libraries(mip_concurrent_tests PRIVATE
     mip_concurrent_highs mip_heuristics_core Catch2::Catch2WithMain)
 # A name that is not a target is an error at generate time, not a `-l` flag

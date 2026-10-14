@@ -73,7 +73,8 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 ## Testing (Catch2 v3)
 
 - `TEST_CASE("name", "[tag]")` with `[tag]` filters, in `tests/`. Not GoogleTest.
-- Instances come from HiGHS's own `check/instances/` in the fetched tree (path injected as the `INSTANCES_DIR` compile definition; configure fails if it is missing). Don't commit instance files.
+- Instances come from HiGHS's own `check/instances/` in the fetched tree (path injected as the `INSTANCES_DIR` compile definition on `tests/instances.cpp` alone, read through `kInstancesPath`; configure fails if it is missing). Don't commit instance files.
+- **No absolute path in a compile command or a generated source shared by many TUs**: `base_dir` does not rewrite a `-D` value or an `#include` string, so each fresh push-gate worktree would miss ccache on all of them. Put a path in one TU's `COMPILE_DEFINITIONS`; a generated source includes headers by name.
 - Heuristic tests bound work by effort and a fixed seed, never by wall clock, so their outcome is the same under any load.
 - Check a heuristic's solution against the `HighsLp` itself (its `a_matrix_`, bounds, integrality), never against the view the heuristic searched.
 - `ctest --progress` collapses the running list. Don't remove it.

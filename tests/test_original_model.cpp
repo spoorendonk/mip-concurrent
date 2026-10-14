@@ -4,6 +4,7 @@
 
 #include "Highs.h"
 #include "highs_original_model.h"
+#include "instances.h"
 #include "original_model.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,7 +20,7 @@ using Catch::Matchers::WithinAbs;
 using mip_concurrent::OriginalModel;
 using mip_concurrent::to_original_model;
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 

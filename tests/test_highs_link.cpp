@@ -5,6 +5,7 @@
 // the same tag, so that line is the only thing that tells them apart.
 
 #include "Highs.h"
+#include "instances.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -12,7 +13,7 @@
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 
 // flugpl's optimal objective (MIPLIB 3).
 constexpr double kFlugplOptimum = 1201500.0;

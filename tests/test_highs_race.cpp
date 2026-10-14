@@ -10,6 +10,7 @@
 #include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "incumbent_trace.h"
+#include "instances.h"
 #include "portfolio.h"
 #include "race.h"
 #include "small_models.h"
@@ -45,7 +46,7 @@ using mip_concurrent::WorkerStatus;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kUnlimited = std::numeric_limits<double>::infinity();
 constexpr double kInf = std::numeric_limits<double>::infinity();
 

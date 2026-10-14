@@ -6,6 +6,7 @@
 #include "Highs.h"
 #include "highs_portfolio.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "portfolio.h"
 #include "race.h"
 
@@ -30,7 +31,7 @@ using mip_concurrent::WorkerKind;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 
 constexpr int rule_bit(PresolveRuleType rule) {
     return 1 << rule;

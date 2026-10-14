@@ -12,6 +12,7 @@
 #include "highs_heuristic_worker.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "race.h"
 #include "race_board.h"
 #include "rng.h"
@@ -46,7 +47,7 @@ using mip_concurrent::WorkerStatus;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kSmallMatrixValue = 1e-9;
 constexpr int kPoolCapacity = 10;

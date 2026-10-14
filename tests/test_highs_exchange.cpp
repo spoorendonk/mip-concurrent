@@ -10,6 +10,7 @@
 #include "Highs.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "original_model.h"
 #include "race.h"
 
@@ -43,7 +44,7 @@ using mip_concurrent::WorkerStatus;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kUnlimited = std::numeric_limits<double>::infinity();
 constexpr auto kNoDeadline = std::chrono::steady_clock::time_point::max();
 constexpr int kCapacity = 10;

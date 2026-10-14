@@ -8,6 +8,7 @@
 #include "highs_lns_worker.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "lns.h"
 #include "original_model.h"
 
@@ -38,7 +39,7 @@ using mip_concurrent::SubSolveResult;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr auto kNoDeadline = std::chrono::steady_clock::time_point::max();
 constexpr int kCapacity = 10;

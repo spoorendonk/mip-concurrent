@@ -11,6 +11,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_worker.h"
+#include "instances.h"
 
 #include <atomic>
 #include <catch2/catch_approx.hpp>
@@ -27,7 +28,7 @@
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
 // The hook's two atomics, owned by the test.

@@ -10,6 +10,7 @@
 #include "Highs.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "lp_data/HighsModelUtils.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
@@ -44,7 +45,7 @@ using mip_concurrent::WorkerStatus;
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kUnlimited = std::numeric_limits<double>::infinity();
 constexpr double kInf = std::numeric_limits<double>::infinity();
 

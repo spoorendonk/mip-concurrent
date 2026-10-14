@@ -16,6 +16,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_worker.h"
+#include "instances.h"
 #include "presolve/HighsPostsolveStack.h"
 
 #include <algorithm>
@@ -36,7 +37,7 @@
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kTol = 1e-6;
 

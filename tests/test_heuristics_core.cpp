@@ -10,6 +10,7 @@
 #include "heuristic_common.h"
 #include "heuristic_context.h"
 #include "Highs.h"
+#include "instances.h"
 #include "solution_sink.h"
 #include "worker_base.h"
 
@@ -21,7 +22,7 @@
 
 namespace {
 
-const std::string kInstancesDir = INSTANCES_DIR;
+const std::string kInstancesDir = kInstancesPath;
 
 constexpr double kEpsilon = 1e-9;
 // A worker budget that cannot bind, and the one attempt's own cap.  An
