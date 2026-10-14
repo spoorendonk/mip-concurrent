@@ -286,6 +286,8 @@ struct Setup {
     PullBounds pull;
     // Called at the first plunge's user-solution query, with its output.
     std::function<void(const HighsCallbackOutput&)> at_first_plunge;
+    // Called at the root node's first query point (#45), with its output.
+    std::function<void(const HighsCallbackOutput&)> at_root;
 };
 
 // One call of `export_bounds`, with the key (sense * objective) of the
@@ -302,7 +304,7 @@ struct Found {
     std::vector<double> x;
 };
 
-enum class Event { kFirstPlunge, kPull, kExport, kFound };
+enum class Event { kRoot, kFirstPlunge, kPull, kExport, kFound };
 
 struct Run {
     HighsModelStatus status = HighsModelStatus::kNotset;
@@ -340,12 +342,21 @@ Run solve(const HighsLp& model, const Setup& setup) {
             return;
         }
         bool plunged = false;
+        bool rooted = false;
         highs.setCallback([&](int type, const std::string& /*message*/,
                               const HighsCallbackOutput* out, HighsCallbackInput* /*in*/,
                               void* /*data*/) {
             if (type == kCallbackMipImprovingSolution) {
                 run.found.push_back({sense * out->objective_function_value, out->mip_solution});
                 run.log.push_back(Event::kFound);
+            } else if (type == kCallbackMipUserSolution && !rooted &&
+                       out->external_solution_query_origin ==
+                           kExternalMipSolutionQueryOriginEvaluateRootNode0) {
+                rooted = true;
+                run.log.push_back(Event::kRoot);
+                if (setup.at_root) {
+                    setup.at_root(*out);
+                }
             } else if (type == kCallbackMipUserSolution && !plunged &&
                        out->external_solution_query_origin ==
                            kExternalMipSolutionQueryOriginBeforeDive) {
@@ -500,6 +511,7 @@ Checked check_exports(const HighsLp& model, bool continuous = false) {
             exported += static_cast<std::int64_t>(e.cols.size());
         }
         REQUIRE(run.stats.bounds_exported == exported);
+        REQUIRE(run.stats.root_bounds_exported <= run.stats.bounds_exported);
         REQUIRE(run.stats.bound_pulls == 0);
 
         // Each export against both optima and every solution found after
@@ -766,6 +778,22 @@ TEST_CASE("a column presolve shifted or negated and then fixed exports its origi
     }
 }
 
+TEST_CASE("the root node exports what it tightens before the first plunge",
+          "[highs][bounds][export]") {
+    // On lseu the root's own propagation and reduced-cost fixing tighten
+    // bounds; they leave at the root's query points (#45), and every root
+    // export precedes the first plunge.  check_exports validates them with
+    // the rest.
+    const HighsLp model = read("lseu.mps");
+    const Run run = solve(model, Setup{});
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.stats.root_bounds_exported > 0);
+    REQUIRE(run.stats.root_bounds_exported <= run.stats.bounds_exported);
+    const auto root = std::ranges::find(run.log, Event::kRoot);
+    const auto plunge = std::ranges::find(run.log, Event::kFirstPlunge);
+    REQUIRE(std::find(root, plunge, Event::kExport) != plunge);
+}
+
 TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][export]") {
     const HighsLp model = read("gt2.mps");
     const std::atomic<std::uint64_t> version{0};
@@ -848,6 +876,54 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     REQUIRE(found_after > 0);
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     REQUIRE(run.objective == Catch::Approx(idle.objective));
+}
+
+TEST_CASE("a bound published during the root node is imported before the root ends",
+          "[highs][bounds][import]") {
+    // As above, but the fixings are published at the root's first query
+    // point (#45): the next query point of the root imports them, before the
+    // first plunge, where the main loop's import would come only after it.
+    const HighsLp model = read("flugpl.mps");
+    const Run idle = idle_run(model, false);
+    REQUIRE(idle.status == HighsModelStatus::kOptimal);
+    std::vector<HighsInt> cols;
+    std::vector<double> values;
+    for (HighsInt col = 0; col < model.num_col_; ++col) {
+        if (is_integer(model, col)) {
+            cols.push_back(col);
+            values.push_back(std::round(idle.solution[col]));
+        }
+    }
+    const std::int64_t tighter = tighter_than_model(model, cols, values, values);
+    REQUIRE(tighter > 0);
+
+    std::atomic<std::uint64_t> version{0};
+    Setup setup;
+    setup.presolve = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        pulled = cols;
+        lower = values;
+        upper = values;
+    };
+    setup.at_root = [&](const HighsCallbackOutput& /*out*/) {
+        version.fetch_add(1, std::memory_order_release);
+    };
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    const auto root = std::ranges::find(run.log, Event::kRoot);
+    const auto pull = std::ranges::find(run.log, Event::kPull);
+    const auto plunge = std::ranges::find(run.log, Event::kFirstPlunge);
+    REQUIRE(root < pull);
+    REQUIRE(pull < plunge);
+    REQUIRE(run.stats.root_bounds_imported > 0);
+    REQUIRE(run.stats.root_bounds_imported == run.stats.bounds_imported);
+    REQUIRE(run.stats.bounds_imported <= tighter);
+    REQUIRE(run.stats.bound_import_infeasible == 0);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.objective == Catch::Approx(idle.objective));
+    REQUIRE(is_feasible(model, run.solution));
 }
 
 TEST_CASE("continuous columns take bounds, rounded where presolve made them integral",

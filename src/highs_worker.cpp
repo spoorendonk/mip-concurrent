@@ -337,9 +337,11 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         if (bounds != nullptr) {
             highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                          "mip-concurrent worker %d bounds: exported %zu, imported %zu (%zu "
-                         "infeasible), export %.6f s, import %.6f s\n",
+                         "infeasible), export %.6f s, import %.6f s; at the root exported %zu, "
+                         "imported %zu\n",
                          worker, c.bounds_exported, c.bounds_imported, c.bound_import_infeasible,
-                         c.bound_export_s, c.bound_import_s);
+                         c.bound_export_s, c.bound_import_s, c.root_bounds_exported,
+                         c.root_bounds_imported);
         }
     }
     return result;

@@ -114,8 +114,8 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
         std::println("exchtime    {} {:.17g} {:.17g} {:.17g} {:.17g}", i, r.exchange.publish_s,
                      r.exchange.pool_read_s, r.exchange.total_s(), r.thread_time_s);
     }
-    // With bound sharing, each HiGHS worker's bound traffic, then the bound
-    // pool's lock statistics.
+    // With bound sharing, each HiGHS worker's bound traffic and its root
+    // node's share of it, then the bound pool's lock statistics.
     if (race.bound_pool) {
         for (std::size_t i = 0; i < race.workers.size(); ++i) {
             const mip_concurrent::WorkerResult& r = race.workers[i];
@@ -124,6 +124,8 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
                              r.exchange.bounds_exported, r.exchange.bounds_imported,
                              r.exchange.bound_import_infeasible, r.exchange.bound_export_s,
                              r.exchange.bound_import_s);
+                std::println("rootbounds  {} {} {}", i, r.exchange.root_bounds_exported,
+                             r.exchange.root_bounds_imported);
             }
         }
         const mip_concurrent::BoundPool::Stats& b = *race.bound_pool;

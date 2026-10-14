@@ -157,6 +157,12 @@ struct ExchangeCounts {
     std::size_t bound_import_infeasible = 0;
     double bound_export_s = 0.0;
     double bound_import_s = 0.0;
+    // Of the bounds the solver handed to the pool and took from it, those
+    // at the root node's query points, during the root LP and its
+    // separation rounds.  The export count is what the solver handed over,
+    // so after a refused publish it can exceed `bounds_exported`.
+    std::size_t root_bounds_exported = 0;
+    std::size_t root_bounds_imported = 0;
     // Seconds publishing: the pool's check of each solution (an O(nnz)
     // pass) and its insert, the wait for the pool's lock included.  Every
     // worker kind publishes.

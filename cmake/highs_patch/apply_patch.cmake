@@ -53,7 +53,8 @@ endif()
 # Version 8: a poll tries the next pulled solution after a failed import (#48).
 # Version 9: bounds shared through affine column maps, and on continuous
 #            columns with a safety relaxation (#43).
-set(PATCH_VERSION "9")
+# Version 10: bounds exchanged at the root node's query points (#45).
+set(PATCH_VERSION "10")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -536,11 +537,11 @@ endif()
 # since mapping an original-space solution into presolved space does not
 # handle such a column.
 
-# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #48) ──
-# Keyed on the #43 slack, the newest text inserted.
+# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #45, #48) ──
+# Keyed on the #45 root counts, the newest text inserted.
 set(CALLBACK_H "${SOURCE_DIR}/highs/lp_data/HighsCallback.h")
 file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
-set(_key "double continuous_bound_slack = 0.0;")
+set(_key "int64_t root_bounds_imported = 0;")
 string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     # <atomic> is not added here: the #17 block above already includes it.
@@ -599,7 +600,8 @@ struct HighsExternalExchange {
   // original columns presolve did not merge, each mapped back through the
   // affine map presolve replaced it by (#43), whenever one of them has
   // tightened beyond the original model's: after presolve (each restart's
-  // included), after the root node and once per main-loop iteration; after
+  // included), at the root node's query points (#45), after the root node
+  // and once per main-loop iteration; after
   // presolve also with the values of those it removed as fixed by their own
   // bounds.  Integer columns always, rounded inward; continuous ones only
   // with `continuous_bound_slack` positive, relaxed by it.  Each bound
@@ -619,9 +621,9 @@ struct HighsExternalExchange {
   double continuous_bound_slack = 0.0;
   // Import: the owner's change counter, written from any thread, releasing,
   // and kept alive for the run; nullptr turns importing off.  Polled after
-  // setup (each restart's included) and once per main-loop iteration, where
-  // no node is installed: a poll that finds it unchanged is one acquire
-  // load.  On a change the solver clears the three vectors and calls
+  // setup (each restart's included), at the root node's query points (#45)
+  // and once per main-loop iteration, where no node is installed: a poll
+  // that finds it unchanged is one acquire load.  On a change the solver clears the three vectors and calls
   // `pull_bounds`, which appends original-space bounds, each valid for every
   // solution better than the owner's best; the solver applies those tighter
   // than its own on columns presolve did not merge, mapped into the reduced
@@ -646,6 +648,10 @@ struct HighsExternalExchange {
   int64_t bound_import_infeasible = 0;
   double bound_export_time = 0.0;
   double bound_import_time = 0.0;
+  // #45: of `bounds_exported` and `bounds_imported`, those exchanged at the
+  // root node's query points, so a log tells the root's share apart.
+  int64_t root_bounds_exported = 0;
+  int64_t root_bounds_imported = 0;
 };
 
 struct HighsCallback {
@@ -659,12 +665,14 @@ struct HighsCallback {
         "HighsCallback.h" "the external exchange hook (#15, #16)")
     mc_expect("${CALLBACK_H_CONTENT}" "(#48: the next pooled solution)" 1
         "HighsCallback.h" "the external exchange hook's import fallback (#48)")
-    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+    mc_expect("${CALLBACK_H_CONTENT}" "double continuous_bound_slack = 0.0;" 1
         "HighsCallback.h" "the external exchange hook's continuous bounds (#43)")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+        "HighsCallback.h" "the external exchange hook's root counts (#45)")
     file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
-    message(STATUS "Applied the external exchange hook (#15, #16, #43, #48) to HighsCallback.h")
+    message(STATUS "Applied the external exchange hook (#15, #16, #43, #45, #48) to HighsCallback.h")
 else()
-    message(STATUS "External exchange hook (#15, #16, #43, #48) already in HighsCallback.h, skipping")
+    message(STATUS "External exchange hook (#15, #16, #43, #45, #48) already in HighsCallback.h, skipping")
 endif()
 
 # ── Highs.h: set and read the hook (#15, #16) ──
@@ -1443,6 +1451,89 @@ if(_found EQUAL -1)
     message(STATUS "Applied the main loop's bound exchange (#28, #29) to HighsMipSolver.cpp")
 else()
     message(STATUS "Main loop's bound exchange (#28, #29) already in HighsMipSolver.cpp, skipping")
+endif()
+
+# ── HighsMipSolverData: bounds exchanged at the root's query points (#45) ──
+# The root node (root LP, separation rounds, root heuristics) can take most of
+# a race, and without this nothing moved during it: a worker without presolve
+# found the pool empty at its setup, and root-time tightenings (reduced-cost
+# fixing, probing) waited for the main loop.  SCIP's prop_sync runs at every
+# propagation round.  queryExternalSolution, which polls the solution
+# exchange (#15), is called at five points of evaluateRootNode; at those
+# (only), after the solution poll, the pool's bounds are imported and the
+# root's own exported:
+#   - No node is installed there: the root works on the global domain, with
+#     no HighsSearch node, and every root dive or sub-MIP (RENS, RINS) has
+#     returned.  A sub-MIP never polls (the query asserts !submip).
+#   - An import that tightened is propagated at once, as applyExternalCutoff
+#     propagates a cutoff at the same points, so the domain the root reads
+#     next (the restart test, percentageInactiveIntegers, the separation
+#     round, the root node emplaced at the end) is propagated; the changed
+#     columns stay marked, so the next evaluateRootLp or separation round
+#     flushes them into the LP.  An infeasible domain is handled as the
+#     cutoff's is (tree weight 1, queue cleared), after which the root's
+#     next evaluateRootLp, or the main loop, ends the solve.
+#   - The export scans every column against the snapshot, not the changed
+#     list: the root flushes changed columns into its LP (and clears them)
+#     between query points.  One O(columns) pass per point, as the root's
+#     own per-round direction update already makes.
+# Each point counts what it moved in `root_bounds_exported` and
+# `root_bounds_imported`.
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+set(_key "  void exchangeRootBounds();  // mip-concurrent #45\n")
+string(FIND "${MIP_DATA_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(MIP_DATA_H_CONTENT "  bool importExternalBounds();\n"
+        "  bool importExternalBounds();\n${_key}"
+        "HighsMipSolverData::exchangeRootBounds")
+    mc_expect("${MIP_DATA_H_CONTENT}" "${_key}" 1 "HighsMipSolverData.h"
+        "the root's bound exchange (#45)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the root's bound exchange (#45) to HighsMipSolverData.h")
+else()
+    message(STATUS "Root's bound exchange (#45) already in HighsMipSolverData.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+set(_key "void HighsMipSolverData::exchangeRootBounds() {")
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #45: the bound exchange at a root query point (see the
+// patch script): import, propagated at once, then export every column.
+void HighsMipSolverData::exchangeRootBounds() {
+  HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  const int64_t imported = exchange.bounds_imported;
+  if (importExternalBounds()) {
+    exchange.root_bounds_imported += exchange.bounds_imported - imported;
+    getDomain().propagate();
+    if (getDomain().infeasible()) {
+      pruned_treeweight = 1.0;
+      nodequeue.clear();
+      return;
+    }
+  }
+  const int64_t exported = exchange.bounds_exported;
+  exportExternalBounds(true);
+  exchange.root_bounds_exported += exchange.bounds_exported - exported;
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "the root's bound exchange definition")
+    # Upstream text: the line after queryExternalSolution's assert, below the
+    # #15 poll.
+    set(_anchor "  HighsCallback* callback = mipsolver.callback_;\n")
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
+        "  // mip-concurrent #45: bounds at the root's query points.\n  if (external_solution_query_origin >=\n          kExternalMipSolutionQueryOriginEvaluateRootNode0 &&\n      external_solution_query_origin <=\n          kExternalMipSolutionQueryOriginEvaluateRootNode4)\n    exchangeRootBounds();\n${_anchor}"
+        "the root's bound exchange in queryExternalSolution")
+    mc_expect("${MIP_DATA_CONTENT}" "exchangeRootBounds()" 2 "HighsMipSolverData.cpp"
+        "the root's bound exchange (#45)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the root's bound exchange (#45) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Root's bound exchange (#45) already in HighsMipSolverData.cpp, skipping")
 endif()
 
 # ── HPresolve.cpp, HighsMipSolver.cpp: presolve polls the race's stop (#37) ──

@@ -134,6 +134,8 @@ ExchangeCounts ExchangeSide::finish(const HighsExternalExchange& hook) const {
     counts.bound_import_infeasible = static_cast<std::size_t>(hook.bound_import_infeasible);
     counts.bound_export_s = hook.bound_export_time;
     counts.bound_import_s = hook.bound_import_time;
+    counts.root_bounds_exported = static_cast<std::size_t>(hook.root_bounds_exported);
+    counts.root_bounds_imported = static_cast<std::size_t>(hook.root_bounds_imported);
     return counts;
 }
 
