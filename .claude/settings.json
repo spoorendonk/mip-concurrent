@@ -1,0 +1,36 @@
+{
+  "_note": "Git hooks are real files in `.githooks/`, installed by `wcp init` and run because it points `core.hooksPath` at them: commit-msg (conventional commits), pre-commit (the project's own format, lint and type checks) and pre-push (linear history, then the review check, then the local CI in a project whose CLAUDE.md has a `build` block). They are shell scripts that call no wcp, so a clone without wcp installed is still gated. wcp installs no Claude Code hooks: the review receipt pre-push looks for is recorded by a line of plain git that CLAUDE.md documents, so any reviewer can write it on any machine. The status line is `.claude/statusline.sh`, a copy `wcp init` refreshes like the hooks: it runs `wcp statusline` where wcp is installed, and prints the directory, session and context left from plain sh where it is not.",
+  "permissions": {
+    "allow": [
+      "Bash(*)",
+      "Bash(*>*)",
+      "Bash(*>>*)",
+      "Bash(*<<*)",
+      "Bash(*<*)",
+      "Bash(*|*)",
+      "Bash(*&&*)",
+      "Bash(*;*)",
+      "Bash(gh issue close:*)",
+      "Bash(gh issue comment:*)",
+      "Read(*)",
+      "Edit(*)",
+      "Glob(*)",
+      "Grep(*)",
+      "LSP(*)",
+      "Search(*)",
+      "WebSearch",
+      "WebFetch"
+    ],
+    "deny": [
+      "Bash(rm -rf /*)",
+      "Bash(sudo *)",
+      "Bash(chmod -R 777 *)",
+      "Read(./.env*)",
+      "Read(./secrets/**)"
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/statusline.sh\""
+  }
+}

@@ -1,4 +1,18 @@
-# CLAUDE.md
+<!-- wcp: CLAUDE.md base=c7223b05ddd0 type=cpp-python -->
+<!-- wcp-declined: a6e5ec6d33d8 CLAUDE.md Discipline -->
+<!-- wcp-declined: 1a2483f6e234 Plan Adherence -->
+<!-- wcp-declined: e1a2b49b4c80 Reference Correctness -->
+<!-- wcp-declined: 027569c8a6fc Common Mistakes -->
+<!-- wcp-declined: e9feadcddcb5 Testing (GoogleTest) -->
+<!-- wcp-declined: a87ec66c5246 Python -->
+<!-- wcp-declined: cc3df5ee540d Testing (pytest) -->
+<!-- wcp-declined: 004504610dd6 Dependencies -->
+<!-- wcp-declined: 69dc0f786da4 nanobind Bindings -->
+<!-- wcp-declined: c4fc130d1235 Ownership and Lifetime -->
+<!-- wcp-declined: cf8d0fc1773f Type Conversions -->
+<!-- wcp-declined: 7e7de94f1273 Testing Bindings -->
+<!-- wcp-declined: 9070a09f6181 LSP -->
+# Project: mip-concurrent
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -75,9 +89,9 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 plan (non-trivial) → implement → test → /code-review → push to main
 ```
 
-**Review is mandatory before every push that changes code.** Run `/code-review` on the pending diff, fix or explicitly dismiss each finding (say why in the commit message or the issue), then push. Docs-only pushes are exempt.
+**Review is mandatory before every push that changes code.** Run `/code-review` on the pending diff, fix or explicitly dismiss each finding (say why in the commit message or the issue), then push. Docs-only pushes are exempt from the review, not from its receipt: `pre-push` refuses a commit without one (Self-Review).
 
-Nothing formats on save. `pre-commit` formats the staged C++ with the venv's clang-format, applies safe `clang-tidy` fixes, re-stages the result, and runs the fast test loop, which skips the lint gates: run the full `ctest` (lint included) before pushing, or the push gate finds a clang-tidy finding only after its clean rebuild. It re-stages each staged file whole, so a partially staged file (`git apply --cached` of some hunks) is committed with all its changes: split commits by file, not by hunk. Don't hand-tune formatting:
+Nothing formats on save, and no hook formats for you. `pre-commit` *checks*: the format of every tracked C++ file with clang-format (`.venv/bin` first on PATH), and `ruff format --check` and `ruff check` over the tree (through `uv run`, which uses `.venv`); it fixes nothing, runs no tests and no clang-tidy. Run the fast test loop yourself before committing, and the full `ctest` (lint included) before pushing, or the push gate finds a clang-tidy finding only after its clean rebuild. Format with the venv's tools; don't hand-tune formatting:
 
 ```
 .venv/bin/clang-format -i <files>                       # normalize in place
@@ -86,11 +100,9 @@ Nothing formats on save. `pre-commit` formats the staged C++ with the venv's cla
 
 **Use the venv's clang tools, not PATH.** The pinned 22.1.8 pair lives in `.venv/bin`, the exact path `cmake/Lint.cmake` searches; a different major version formats differently and fails the `clang_format` ctest gate.
 
-The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push`, `resolve-venv.sh`) and are this repo's local CI: there are no GitHub runners. `cmake -B build` points `core.hooksPath` at them (option `MIP_CONCURRENT_INSTALL_GIT_HOOKS`, ON); by hand: `git config core.hooksPath .githooks`. `pre-push` runs the `clean`/`build`/`test` blocks below from a clean tree, lint gates included. `.claude/` is gitignored.
+The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push`, wcp's; see Hooks Are Files In This Repository) and are this repo's local CI: there are no GitHub runners. `cmake -B build` points `core.hooksPath` at them (option `MIP_CONCURRENT_INSTALL_GIT_HOOKS`, ON), as does `wcp init`; by hand: `git config core.hooksPath .githooks`. `pre-push` checks linear history and the review receipt (Self-Review), then runs the `clean`/`build`/`test` blocks below in a fresh worktree outside the checkout, lint gates included. Of `.claude/`, only `settings.json` and `statusline.sh` are tracked.
 
-**Never `git push --no-verify` or `git commit --no-verify`** unless asked; a failing hook is a signal, so fix the root cause.
-
-**Do not `git push` while a timed benchmark is running**: `pre-push` runs `rm -rf build` and a full rebuild. `bench/stages.py` runs from copies staged outside `build/`, so the rebuild no longer deletes anything under it, but it still loads every core and distorts the timings. Commit freely; push when the machine is idle.
+**Do not `git push` while a timed benchmark is running**: `pre-push` runs a full rebuild from a clean tree (in its own worktree, so this checkout's `build/` is untouched), which loads every core and distorts the timings; `git config hooks.localCiCpus <list>` pins it to some CPUs. Commit freely; push when the machine is idle.
 
 ## Git Workflow
 
@@ -101,6 +113,36 @@ Feature branches are optional for larger changes: always branch from main (`git 
 After a successful push:
 - **Close any gh issue the work resolved**: `gh issue close <num> -c "<one-line note>"`, for every issue the push covers.
 - **Delete the feature branch** if one was used: `git branch -d <branch>`, plus `git push origin --delete <branch>` if pushed.
+
+## Hooks Are Files In This Repository
+
+The git hooks live in `.githooks/` as ordinary shell scripts, committed like any other file. `wcp init` copies them there and points `core.hooksPath` at them; wcp installs no Claude Code hooks at all. The gate is those files and nothing else, so a clone without wcp installed is still gated — including the review receipt, which is a line of plain git the Self-Review section documents rather than anything wcp runs.
+
+- **They are yours to read, and yours to edit.** Each hook carries a `# wcp:` line recording the digest of the bytes wcp wrote. That is what lets `wcp doctor` tell an edit you made from a version wcp has moved past: an untouched hook is refreshed silently, an edited one is left alone, and one that moved on both sides is reported rather than overwritten. Edit them when the project needs something different — and say so upstream if the default was wrong for everyone.
+- **A clone is not gated until someone runs `wcp init` in it.** git clones neither a hooks directory nor local config, so the files arriving with the clone is not the same as git running them. `wcp doctor` reports an unset `core.hooksPath` as an error for exactly this reason.
+- **They call no wcp.** A hook that shelled out to a missing tool would exit 127, which git reads as a refusal — so a machine without wcp could not commit, and could not commit the fix either. What the hooks do call is the project's own toolchain, and there they fail open and say so on stderr.
+- **Never use `git push --no-verify` or `git commit --no-verify`** unless explicitly asked. A failing hook is a signal — fix the root cause, or change the hook deliberately and commit that.
+
+## This Document Carries A Provenance Line
+
+The comment at the top of this file is wcp's record of the bytes it wrote, in the same scheme the hooks use. `wcp doctor` reads it to tell an edit you made from a version wcp has moved past, and it is where this project's type is recorded — there is no `.wcp/` directory and no config file beside it.
+
+**The prose is yours.** wcp writes this document once and never rewrites it unasked; edit it freely. When wcp adds or changes a section you have not edited, `wcp doctor` names it and `wcp init --interactive` offers it, one section at a time; answering `n` declines that version for good. Leave the top line in place, and the tooling stays able to tell your changes from its own.
+
+## Running wcp
+
+wcp is a command-line tool installed once per machine, outside any repository. The hooks never call it, so a machine without it is still gated.
+
+```sh
+uv tool install git+https://github.com/spoorendonk/wcp   # once per machine; @vX.Y.Z for a release
+uv tool upgrade wcp                                       # to update an install without a tag
+uv tool install --force git+https://github.com/spoorendonk/wcp@vX.Y.Z   # to move a tagged one
+wcp --help                                                # the commands; `wcp <command> --help` for each one
+```
+
+- **Run `wcp doctor`** after pulling, after updating wcp, and before editing the hooks or this file. It changes nothing, and every finding names the command that fixes it. It exits 1 only when the gate does not work, e.g. `core.hooksPath` is unset, which is how every fresh clone starts until someone runs `wcp init` in it.
+- **Files wcp wrote carry a `wcp:` provenance line**: `# wcp:` in each hook, and the comment at the top of this file. Edit the files when the project needs to, but leave that line in place. It is how `wcp doctor` tells your edits apart from a newer wcp version.
+- **If `wcp` is not on PATH**, say so rather than installing it unasked. Installing it is a machine-wide change.
 
 ## Commit Messages
 
@@ -119,6 +161,69 @@ GitHub Issues, via the `gh` CLI. Work is organised as one epic per build stage w
 - Don't defer work into a new issue unless it is substantial. Fix small follow-ups inline or leave them alone.
 
 Issues get picked up cold, in fresh sessions, often by an agent with no access to this machine. Keep the body **self-contained** (problem, motivation, acceptance criteria); use **no local paths**; prefer **stable external links** (GitHub permalinks, arXiv); **describe local code by concept, not path**.
+
+## Working Through Issues
+
+A session's goal is often a list of issues (`wcp goal`). Work through them in the order given, one at a time:
+
+1. **Issue check.** Read the issue and what it links. If it is clear and implementable, say so in one line and go on; this should be fast. If not, write a plan as a comment on the issue (plans go on issues, never in git) and work from it. If a later issue's plan changes an earlier one, re-plan then.
+2. **Implement.**
+3. **Gate and commit.** Run the project's gate (`## Build & Test`) and commit: a review reads commits, never uncommitted changes (`## Self-Review`).
+4. **Review by one cold reviewer**: a fresh teammate or subagent running `/code-review` on the commits not yet pushed, never several reviewers in parallel. On findings, fix, gate, commit, and review again with a fresh reviewer. **At most two rounds**; the fix after the second is confirmed, not reviewed again (`## Self-Review`). Anything real left after that, or found out of scope, becomes its own issue. The bar for filing is a concrete failure scenario or a missing acceptance criterion; nits are fixed within the round or dropped.
+5. **Record, push, close.** Record the review on a clean tree, push it with the commit (`## Self-Review`), and close the issue.
+
+Without agent teams, implement in the session itself and review with a fresh subagent; the caps and the bar are the same.
+
+**A hygiene goal** (`/goal Hygiene round …`, set by `wcp hygiene`) is a task, not a list of issues: work it from its note. Its findings are edits to existing issues or new issues labelled `tech-debt`; nothing is fixed inside the round, one cold reviewer checks the findings (at most two rounds), and the task ends with the summary comment its note specifies, whose first line is the marker wcp looks for.
+
+## Self-Review
+
+**Code you produced gets reviewed before it lands on main.** Run `/code-review`
+on your own changes and act on what it finds; the review is not a formality you
+report having done. The pre-push hook is the backstop, not the review.
+
+**Then record the review, and push it with the commit**, or `pre-push` will
+refuse the push:
+
+```sh
+git update-ref "refs/reviews/$(git rev-parse HEAD)" HEAD
+git push --atomic origin HEAD "refs/reviews/$(git rev-parse HEAD)"
+```
+
+The receipt is a ref named by the reviewed commit, `refs/reviews/<sha>`, and it
+travels with the push, so a CI step can check every commit that reaches the
+trunk — including one pushed with `--no-verify`, or from a clone whose hooks
+never ran. wcp's README has the step to paste into the project's CI.
+`--atomic` lands the branch and its receipt together or not at all.
+
+Plain git, on purpose. No wcp, no harness, nothing installed — so a reviewer on
+any machine can write it, and a clone that has never heard of wcp is still able
+to record a review and push. Every worktree of a clone sees the same receipts,
+and each names one commit, so a review counts for that commit wherever it is
+checked out and for nothing else.
+
+**What it means, and what it does not.** It records that a review happened at
+this commit — not what was reviewed. It carries exactly the trust of whoever ran
+it, and it is a line anybody can write by hand; what it buys is that nobody can
+push work no one has looked at *without noticing they are doing it*.
+
+A later commit has no receipt, and the next push is refused again. That is
+deliberate: a new commit is work nobody reviewed, including the commit that
+fixes what the review found.
+
+**The fix after the last round.** Reviews stop after two rounds, so the commit
+that fixes the second round's findings gets no third review. That round's
+reviewer reads the fix commit alone (`git show <sha>`) against its own
+findings, and the receipt is recorded for the fix once it confirms they are
+addressed. It looks for nothing new. What it does not confirm is taken out of
+the fix, which makes a new commit: the same reviewer confirms that one before
+its receipt is recorded, and what was taken out becomes its own issue.
+
+**Record it only when the tree is clean.** With nothing new committed, a review
+falls back to reading uncommitted changes — so a record written then names a
+commit that does not contain what was read, and the push it clears is of work
+nobody reviewed. Commit first, then review, then record. Untracked scratch files
+do not matter; staged and unstaged changes to tracked files do.
 
 ## Working Rules
 
@@ -140,7 +245,7 @@ Issues get picked up cold, in fresh sessions, often by an agent with no access t
 - **Delete dead code in the commit that orphans it.**
 - **Shared state is explicit.** Every cross-thread structure documents its owner, who writes, who reads, and the memory ordering; relaxed atomics only where a stale read is provably harmless.
 
-# Project: mip-concurrent
+# Project
 
 ## Project Overview
 
@@ -156,7 +261,7 @@ The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristi
 
 ## Build & Test
 
-**`.githooks/pre-push` parses these three fenced blocks by tag** (`clean`, `build`, `test`) and runs them as the push gate — keep them executable as written and keep the tags.
+**`.githooks/pre-push` parses these three fenced blocks by tag** (`clean`, `build`, `test`) and runs them as the push gate, in a worktree at the tip of the pushed branch, with `.venv/bin` on PATH; it skips them for a push that changes only documentation. Keep them executable as written and keep the tags.
 
 ```bash
 # Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
@@ -178,7 +283,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON && cm
 ctest --test-dir build --output-on-failure -j"$(nproc)"
 ```
 
-The first configure clones mip-heuristics, HiGHS (depth 1) and Catch2, and the first build compiles the whole HiGHS tree: about 85 s configure plus build on 32 threads (Ryzen 3950X, under other load) with no cache, about 15 s for a clean rebuild with a warm ccache, most of it the clones. Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CONCURRENT_CCACHE` (ON) routes every target, HiGHS's included, through it when it is on PATH. ccache hashes the absolute include paths, so it only hits for the same checkout path: a second worktree or clone starts cold unless ccache's `base_dir` is set to a directory above both.
+The first configure clones mip-heuristics, HiGHS (depth 1) and Catch2, and the first build compiles the whole HiGHS tree: about 85 s configure plus build on 32 threads (Ryzen 3950X, under other load) with no cache, about 15 s for a clean rebuild with a warm ccache, most of it the clones. Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CONCURRENT_CCACHE` (ON) routes every target, HiGHS's included, through it when it is on PATH. ccache hashes the absolute include paths, so it only hits for the same checkout path: a second worktree or clone starts cold unless ccache's `base_dir` is set to a directory above both. The push gate builds in a new worktree outside the checkout every time, so it starts cold too unless `base_dir` covers both (e.g. `ccache --set-config base_dir=$HOME`).
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
 

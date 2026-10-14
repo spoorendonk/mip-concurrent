@@ -4,8 +4,12 @@ __pycache__/
 .venv/
 *.pyc
 Highs.log
+# `uv run` in the pre-commit hook writes one; this is not a Python package.
+uv.lock
 bench/results/
 
 # Local agent tooling
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/statusline.sh
 .codex/
