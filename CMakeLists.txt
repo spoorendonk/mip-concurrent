@@ -70,10 +70,12 @@ endif()
 
 # --- mip-heuristics: HiGHS with the heuristics compiled in ---
 # Pinned to a full commit SHA, never a branch: a moving ref would change the
-# engine under every benchmark without a diff here.  Bump it by replacing the
-# SHA with a newer commit on mip-heuristics' main (`git rev-parse <commit>`
-# there) in a commit of its own.  No GIT_SHALLOW: a shallow fetch needs a
-# branch or tag name, and the repository is small.
+# engine under every benchmark without a diff here.  Fetched shallowly, which
+# needs a tag, so the pin is a tag on that commit plus the SHA it must peel to;
+# configure fails if the tag has moved.  Bump it by tagging a newer commit on
+# mip-heuristics' main there and replacing both here, in a commit of its own.
+set(MIP_HEURISTICS_TAG v0.1.1)
+set(MIP_HEURISTICS_SHA 13439ef18666e191f64cfc316ea7bdcf66884835)
 #
 # As a subproject mip-heuristics registers no tests, lint gates or hooks and
 # provides two targets: `highs` (alias `highs::highs`), HiGHS v1.15.1 with the
@@ -85,7 +87,8 @@ endif()
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
-    GIT_TAG 13439ef18666e191f64cfc316ea7bdcf66884835
+    GIT_TAG ${MIP_HEURISTICS_TAG}
+    GIT_SHALLOW ON
 )
 # A normal variable, which its option() honours (CMP0077) without touching
 # the cache.
@@ -97,6 +100,19 @@ set(MIP_HEURISTICS_CCACHE ${MIP_CONCURRENT_CCACHE})
 set(MIP_CONCURRENT_HIGHS_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/highs_patch/apply_patch.cmake")
 set(MIP_HEURISTICS_EXTRA_HIGHS_PATCHES "${MIP_CONCURRENT_HIGHS_PATCH}")
 FetchContent_MakeAvailable(mip_heuristics)
+
+find_package(Git REQUIRED)
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+    WORKING_DIRECTORY "${mip_heuristics_SOURCE_DIR}"
+    OUTPUT_VARIABLE _mip_heuristics_head
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _mip_heuristics_head STREQUAL MIP_HEURISTICS_SHA)
+    message(FATAL_ERROR
+        "mip-heuristics tag ${MIP_HEURISTICS_TAG} is at '${_mip_heuristics_head}', "
+        "not the pinned ${MIP_HEURISTICS_SHA}: the tag has moved. Pin a tag on that "
+        "commit, or remove ${mip_heuristics_SOURCE_DIR} if it is a stale checkout.")
+endif()
 
 # A pin older than mip-heuristics' split into core and adapter configures
 # fine and then fails deep in the HiGHS compile; say so before building.
