@@ -950,7 +950,10 @@ endif()
 #     the target column is integral.  The map is exact on an integer
 #     column (integral scales and constants far below 2^53) and under the
 #     power-of-two scaling; the implied-integer scale 1 / |a * intScale|
-#     carries one rounding, far inside the continuous relaxation below.  A
+#     carries rounding, once for the scale and again for the constant of
+#     any shift composed after it (column presolve shifts an implied
+#     integer as it does an integer), far inside the continuous relaxation
+#     below.  A
 #     duplicate column merged into a column leaves both unmapped: the kept
 #     one's bounds are then on a sum, and neither is shared.  Upstream's
 #     `linearlyTransformable` does not say this: only a merge clears it, and
