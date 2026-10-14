@@ -350,8 +350,8 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
     LnsController controller(params, static_cast<std::uint64_t>(config.seed));
     std::mt19937_64& rng = controller.rng();
     const OriginalModel& original = pool.model();
-    std::vector<double> a;
-    std::vector<double> b;
+    SharedSolution a;
+    SharedSolution b;
     std::vector<Fixing> fixings;
     while (!stop.stop_requested() && Clock::now() < deadline) {
         // The paper's LNS starts, while the pool is empty, from the local
@@ -368,14 +368,14 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         }();
         const LnsOperator op = controller.choose(paired);
         if (op == LnsOperator::kCrossover) {
-            crossover_fixings(original, a, b, controller.fixing_rate(), rng, fixings,
+            crossover_fixings(original, *a, *b, controller.fixing_rate(), rng, fixings,
                               params.fix_tolerance, params.unfix_tolerance);
         } else {
             {
                 const ExchangeTimer timer(result.exchange.pool_read_s);
-                static_cast<void>(pool.copy_best(a));
+                a = pool.best_solution();  // non-null: the version is past 0
             }
-            mutation_fixings(original, a, controller.fixing_rate(), rng, fixings);
+            mutation_fixings(original, *a, controller.fixing_rate(), rng, fixings);
         }
         const double rate = controller.fixing_rate();
         const double p_mutation = controller.probability(LnsOperator::kMutation);

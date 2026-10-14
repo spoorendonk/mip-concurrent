@@ -257,11 +257,11 @@ void choose_solution(RaceResult& result, ExchangePool* pool, const OriginalModel
     std::optional<ExchangePool::PooledEntry> best =
         pool != nullptr ? pool->best_entry() : std::nullopt;
     // The pool's on a tie: it is what the workers shared.
-    if (best && model.checked_objective(best->solution) &&
+    if (best && model.checked_objective(*best->solution) &&
         (!result.winner || sense * best->objective <= sense * result.objective)) {
         result.objective = best->objective;
         result.winner = static_cast<std::size_t>(best->worker);
-        result.solution = std::move(best->solution);
+        result.solution = *best->solution;
         return;
     }
     if (result.winner) {

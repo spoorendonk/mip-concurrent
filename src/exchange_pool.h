@@ -43,6 +43,12 @@ inline double tightened(double key) {
     return std::isfinite(key) ? key - (kImportMargin * std::max(1.0, std::abs(key))) : key;
 }
 
+// A pooled solution: immutable once published, shared by the pool and
+// every reader holding it, so a reader copies a pointer under the pool lock
+// and reads the vector outside it, and an evicted entry stays valid for as
+// long as a reader holds it.
+using SharedSolution = std::shared_ptr<const std::vector<double>>;
+
 // What one publish did.
 enum class PublishResult {
     kInvalid,      // failed the publisher-side check; the pool is untouched
@@ -77,11 +83,15 @@ inline bool lower_to(std::atomic<double>& target, double value) {
 //
 // - `pool_`, mip-heuristics' `SolutionPool`: top-K entries, diversity-aware
 //   admission and the `get_restart` crossovers.  Its own spin lock covers
-//   its entries, taken only for the insertion or copy itself; nothing here
-//   holds it across the feasibility check or the vector's construction.
+//   its entries, taken here only for a pointer insert or a pointer
+//   snapshot; nothing here holds it across the feasibility check, the
+//   vector's construction or a read of a pooled vector.
 //   It ranks lower as better, so it is keyed on `key()`, the minimisation
 //   form of the objective, and each entry's `source` is the publishing
-//   worker's id rather than a HiGHS solution-source tag.
+//   worker's id rather than a HiGHS solution-source tag.  Its entries are
+//   `SharedSolution`s: the publisher builds one outside the lock and the
+//   lock covers a pointer insert; a reader copies pointers under the lock
+//   (`entry_refs`) and reads the vectors outside it.
 // - `best_key_`, the fast lane: the lowest key ever admitted, +inf until
 //   the first.  Written by every publisher through `lower_to`, which only
 //   ever lowers it, so it is monotone whatever order concurrent publishes
@@ -163,11 +173,11 @@ public:
     [[nodiscard]] const std::atomic<std::uint64_t>& version_atomic() const { return version_; }
 
     // A pooled entry: its objective (model sense), the worker that published
-    // it, and the solution.
+    // it, and the solution, shared rather than copied.
     struct PooledEntry {
         double objective = 0.0;
         int worker = 0;
-        std::vector<double> solution;
+        SharedSolution solution;
     };
     // A pooled entry a consumer refused, by its publisher and objective (model
     // sense), which an entry keeps while pooled.  Entries of one worker with
@@ -185,7 +195,8 @@ public:
     // `worker` did not publish, that are not in `refused` and whose objective
     // strictly beats `primal_bound` (model sense), and returns true.  The
     // pool lock is not taken when the fast lane does not beat
-    // `primal_bound`.
+    // `primal_bound`; otherwise it covers a pointer snapshot of the
+    // entries, and no solution is copied: the caller reads the one it takes.
     //
     // `refused` is the caller's: entries it took and could not use.  Those no
     // longer pooled are dropped from it, so it never outgrows the pool; all
@@ -200,10 +211,12 @@ public:
     bool pull(int worker, std::uint64_t& seen, double primal_bound,
               std::vector<RefusedEntry>& refused, std::size_t max, std::vector<PooledEntry>& out);
 
+    // The best entry's solution, by pointer; null while the pool is empty.
+    [[nodiscard]] SharedSolution best_solution() const;
+
     // Restart material, as `SolutionPool`'s: the best entry, or a crossover
     // of pooled entries.  False, with `out` untouched, while the pool is
     // empty.
-    bool copy_best(std::vector<double>& out);
     bool get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out);
 
     // Crossover parents for the LNS worker: two pooled entries published by
@@ -217,16 +230,14 @@ public:
     // different workers: `b` is drawn from the ranks that have an entry of
     // another worker above them, `a` from those entries.
     //
-    // It copies every entry under the pool lock (`sorted_entries`, as
-    // `best_entry`), which is fine once per neighbourhood, not on a hot path.
-    bool crossover_pair(std::mt19937_64& rng, std::vector<double>& a, std::vector<double>& b);
+    // It copies the entries' pointers under the pool lock, draws on their
+    // ranks and sources, and copies no solution: the caller reads the two
+    // it gets.
+    bool crossover_pair(std::mt19937_64& rng, SharedSolution& a, SharedSolution& b) const;
 
     // The best entry with its objective (model sense) and the worker that
-    // published it; nullopt while the pool is empty.  For the race's result
-    // once the workers are done: it copies every entry under the pool lock
-    // (`SolutionPool` has no single-entry accessor with its source, see
-    // `pull`), which is fine once, not on a worker's path.
-    [[nodiscard]] std::optional<PooledEntry> best_entry();
+    // published it; nullopt while the pool is empty.
+    [[nodiscard]] std::optional<PooledEntry> best_entry() const;
 
 private:
     // Minimisation form of an original-space objective, and back.

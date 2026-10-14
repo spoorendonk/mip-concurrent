@@ -198,10 +198,10 @@ TEST_CASE("published solutions honour the fixings and are feasible for the model
     REQUIRE(is_feasible(model, result.solution));
     REQUIRE(honours(fixings, result.solution));
     REQUIRE(result.objective == pool.best_objective());
-    std::vector<double> best;
-    REQUIRE(pool.copy_best(best));
-    REQUIRE(is_feasible(model, best));
-    REQUIRE(honours(fixings, best));
+    const mip_concurrent::SharedSolution best = pool.best_solution();
+    REQUIRE(best != nullptr);
+    REQUIRE(is_feasible(model, *best));
+    REQUIRE(honours(fixings, *best));
 }
 
 TEST_CASE("the cutoff bounds a sub-solve in either sense, with an offset", "[highs][lns]") {
@@ -347,7 +347,7 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
     CHECK(result.lns[0].tried >= 1);
     CHECK(pool.best_objective() < before);
     CHECK(pool.best_entry().transform([&model](const ExchangePool::PooledEntry& best) {
-        return best.worker == kWorker && is_feasible(model, best.solution);
+        return best.worker == kWorker && is_feasible(model, *best.solution);
     }) == std::optional<bool>(true));
 }
 

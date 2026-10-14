@@ -36,6 +36,60 @@ std::unique_ptr<SolutionPool> make_pool(const OriginalModel& model, int capacity
     return pool;
 }
 
+// `f` applied to a pointer snapshot of `pool`'s entries, sorted best first:
+// the pool lock covers the pointer copies alone, and `f` reads the vectors
+// outside it.  The buffer is per thread, so a worker's reads allocate once,
+// and cleared when `f` returns, so it holds no entry alive between reads.
+template <typename F>
+decltype(auto) read_entries(SolutionPool& pool, F&& f) {
+    thread_local std::vector<SolutionPool::EntryRef> entries;
+    struct ClearOnExit {
+        std::vector<SolutionPool::EntryRef>& entries;
+        ~ClearOnExit() { entries.clear(); }
+    };
+    pool.entry_refs(entries);
+    const ClearOnExit clear{entries};
+    return std::forward<F>(f)(std::as_const(entries));
+}
+
+// `crossover_pair`'s draw, on `entries`, sorted best first.
+bool draw_pair(const std::vector<SolutionPool::EntryRef>& entries, std::mt19937_64& rng,
+               SharedSolution& a, SharedSolution& b) {
+    const std::size_t n = entries.size();
+    // The first rank whose worker differs from the best entry's.  Every rank
+    // from there on has an entry of another worker above it: rank 0 if its
+    // own worker is not the best entry's, this one otherwise.  No rank
+    // before it has.
+    std::size_t first_other = 1;
+    while (first_other < n && entries[first_other].source == entries[0].source) {
+        ++first_other;
+    }
+    if (first_other >= n) {
+        return false;
+    }
+    std::uniform_int_distribution<std::size_t> pick_b(first_other, n - 1);
+    const std::size_t j = pick_b(rng);
+    const int other = entries[j].source;
+    std::size_t candidates = 0;
+    for (std::size_t i = 0; i < j; ++i) {
+        candidates += entries[i].source != other ? 1 : 0;
+    }
+    std::uniform_int_distribution<std::size_t> pick_a(0, candidates - 1);
+    std::size_t skip = pick_a(rng);
+    for (std::size_t i = 0; i < j; ++i) {
+        if (entries[i].source == other) {
+            continue;
+        }
+        if (skip == 0) {
+            a = entries[i].solution;
+            b = entries[j].solution;
+            return true;
+        }
+        --skip;
+    }
+    return false;  // unreachable: `candidates` counted at least one
+}
+
 }  // namespace
 
 ExchangePool::ExchangePool(const OriginalModel& model, int capacity, IncumbentTrace* trace)
@@ -64,10 +118,10 @@ PublishResult ExchangePool::publish(int worker, const std::vector<double>& x, do
 
 PublishResult ExchangePool::insert(int worker, double objective, const std::vector<double>& x) {
     const double k = key(objective);
-    // `try_add` holds the pool lock for the insertion alone, which copies `x`
-    // into the new entry (a move overload is requested in mip-heuristics
-    // #177); `x` was built and checked before, unlocked.
-    const SolutionPool::AddResult added = pool_->try_add(k, x, worker);
+    // The entry is built here, unlocked, so `try_add` holds the pool lock
+    // for a pointer insert; `x` was checked before, unlocked too.
+    const SolutionPool::AddResult added =
+        pool_->try_add(k, std::make_shared<const std::vector<double>>(x), worker);
     if (!added.accepted) {
         return PublishResult::kNotAdmitted;
     }
@@ -107,85 +161,55 @@ bool ExchangePool::pull(int worker, std::uint64_t& seen, double primal_bound,
         refused.clear();
         return true;
     }
-    // `SolutionPool` has no accessor for one entry together with its
-    // source, so this copies every entry, under its lock; it runs only when
-    // the fast lane says an importable solution exists.  A filtered copy is
-    // requested upstream: https://github.com/spoorendonk/mip-heuristics/issues/177
-    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
-    const auto is = [this](const RefusedEntry& r, const SolutionPool::Entry& entry) {
-        return r.worker == entry.source && key(r.objective) == entry.objective;
-    };
-    std::erase_if(refused, [&](const RefusedEntry& r) {
-        return std::ranges::none_of(entries,
-                                    [&](const SolutionPool::Entry& entry) { return is(r, entry); });
+    read_entries(*pool_, [&](const std::vector<SolutionPool::EntryRef>& entries) {
+        const auto is = [this](const RefusedEntry& r, const SolutionPool::EntryRef& entry) {
+            return r.worker == entry.source && key(r.objective) == entry.objective;
+        };
+        std::erase_if(refused, [&](const RefusedEntry& r) {
+            return std::ranges::none_of(
+                entries, [&](const SolutionPool::EntryRef& entry) { return is(r, entry); });
+        });
+        // Entries are sorted best first, so the first one not beating the
+        // bound ends the search.
+        for (const SolutionPool::EntryRef& entry : entries) {
+            if (out.size() == max || !(entry.objective < bound)) {
+                break;
+            }
+            if (entry.source != worker && std::ranges::none_of(refused, [&](const RefusedEntry& r) {
+                    return is(r, entry);
+                })) {
+                out.push_back({.objective = from_key(entry.objective),
+                               .worker = entry.source,
+                               .solution = entry.solution});
+            }
+        }
     });
-    // Entries are sorted best first, so the first one not beating the bound
-    // ends the search.
-    for (SolutionPool::Entry& entry : entries) {
-        if (out.size() == max || !(entry.objective < bound)) {
-            break;
-        }
-        if (entry.source != worker &&
-            std::ranges::none_of(refused, [&](const RefusedEntry& r) { return is(r, entry); })) {
-            out.push_back({.objective = from_key(entry.objective),
-                           .worker = entry.source,
-                           .solution = std::move(entry.solution)});
-        }
-    }
     return true;
 }
 
-bool ExchangePool::copy_best(std::vector<double>& out) {
-    return pool_->copy_best(out);
+SharedSolution ExchangePool::best_solution() const {
+    return read_entries(*pool_, [](const std::vector<SolutionPool::EntryRef>& entries) {
+        return entries.empty() ? nullptr : entries.front().solution;
+    });
 }
 
-std::optional<ExchangePool::PooledEntry> ExchangePool::best_entry() {
-    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
-    if (entries.empty()) {
-        return std::nullopt;
-    }
-    SolutionPool::Entry& best = entries.front();
-    return PooledEntry{.objective = from_key(best.objective),
-                       .worker = best.source,
-                       .solution = std::move(best.solution)};
+std::optional<ExchangePool::PooledEntry> ExchangePool::best_entry() const {
+    return read_entries(*pool_, [this](const std::vector<SolutionPool::EntryRef>& entries) {
+        if (entries.empty()) {
+            return std::optional<PooledEntry>();
+        }
+        const SolutionPool::EntryRef& best = entries.front();
+        return std::optional<PooledEntry>(PooledEntry{.objective = from_key(best.objective),
+                                                      .worker = best.source,
+                                                      .solution = best.solution});
+    });
 }
 
-bool ExchangePool::crossover_pair(std::mt19937_64& rng, std::vector<double>& a,
-                                  std::vector<double>& b) {
-    std::vector<SolutionPool::Entry> entries = pool_->sorted_entries();
-    const std::size_t n = entries.size();
-    // The first rank whose worker differs from the best entry's.  Every rank
-    // from there on has an entry of another worker above it: rank 0 if its
-    // own worker is not the best entry's, this one otherwise.  No rank
-    // before it has.
-    std::size_t first_other = 1;
-    while (first_other < n && entries[first_other].source == entries[0].source) {
-        ++first_other;
-    }
-    if (first_other >= n) {
-        return false;
-    }
-    std::uniform_int_distribution<std::size_t> pick_b(first_other, n - 1);
-    const std::size_t j = pick_b(rng);
-    const int other = entries[j].source;
-    std::size_t candidates = 0;
-    for (std::size_t i = 0; i < j; ++i) {
-        candidates += entries[i].source != other ? 1 : 0;
-    }
-    std::uniform_int_distribution<std::size_t> pick_a(0, candidates - 1);
-    std::size_t skip = pick_a(rng);
-    for (std::size_t i = 0; i < j; ++i) {
-        if (entries[i].source == other) {
-            continue;
-        }
-        if (skip == 0) {
-            a = std::move(entries[i].solution);
-            b = std::move(entries[j].solution);
-            return true;
-        }
-        --skip;
-    }
-    return false;  // unreachable: `candidates` counted at least one
+bool ExchangePool::crossover_pair(std::mt19937_64& rng, SharedSolution& a,
+                                  SharedSolution& b) const {
+    return read_entries(*pool_, [&](const std::vector<SolutionPool::EntryRef>& entries) {
+        return draw_pair(entries, rng, a, b);
+    });
 }
 
 bool ExchangePool::get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out) {

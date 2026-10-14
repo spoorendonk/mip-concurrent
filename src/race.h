@@ -154,11 +154,12 @@ struct ExchangeCounts {
     // pass) and its insert, the wait for the pool's lock included.  Every
     // worker kind publishes.
     double publish_s = 0.0;
-    // Seconds a LocalMIP, FJ or LNS worker spent copying pool entries
-    // (restart material, the LNS worker's best entry and crossover parents),
-    // the wait for the pool's lock included.  A HiGHS worker reads the pool
-    // only through its import, timed in `import_s`.  Reads of the fast lane
-    // or the version alone, one atomic load each, are not timed.
+    // Seconds a LocalMIP, FJ or LNS worker spent reading pool entries
+    // (restart material, the LNS worker's best entry and crossover parents,
+    // the last two by pointer), the wait for the pool's lock included.  A
+    // HiGHS worker reads the pool only through its import, timed in
+    // `import_s`.  Reads of the fast lane or the version alone, one atomic
+    // load each, are not timed.
     double pool_read_s = 0.0;
 
     // The worker's whole exchange time: every timed part above.  None of

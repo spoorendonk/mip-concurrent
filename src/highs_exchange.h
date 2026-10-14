@@ -113,6 +113,8 @@ private:
     const double sense_;
     std::uint64_t seen_ = 0;
     // The current offers, the next one to hand out, and what HiGHS refused.
+    // The offers share their solutions with the pool, so up to
+    // `kImportTries` evicted ones stay alive until the next pull replaces them.
     std::vector<ExchangePool::PooledEntry> offers_;
     std::size_t next_offer_ = 0;
     std::vector<ExchangePool::RefusedEntry> refused_;

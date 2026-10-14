@@ -105,7 +105,7 @@ bool ExchangeSide::pull(double primal_key, std::vector<double>& x, double& objec
     while (next_offer_ < offers_.size()) {
         ExchangePool::PooledEntry& offer = offers_[next_offer_++];
         if (sense_ * offer.objective < bound) {
-            x = std::move(offer.solution);
+            x = *offer.solution;  // the one copy, outside the pool lock
             objective = offer.objective;
             return true;
         }

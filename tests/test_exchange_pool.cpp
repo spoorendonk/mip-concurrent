@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <latch>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -31,6 +32,7 @@ using mip_concurrent::ExchangePool;
 using mip_concurrent::IncumbentTrace;
 using mip_concurrent::OriginalModel;
 using mip_concurrent::PublishResult;
+using mip_concurrent::SharedSolution;
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
@@ -76,7 +78,7 @@ std::optional<double> pull_best(ExchangePool& pool, int worker, std::uint64_t& s
     if (!pool.pull(worker, seen, primal_bound, refused, 1, offers) || offers.empty()) {
         return std::nullopt;
     }
-    out = std::move(offers.front().solution);
+    out = *offers.front().solution;
     return offers.front().objective;
 }
 
@@ -112,16 +114,15 @@ TEST_CASE("the publisher-side check rejects infeasible vectors", "[pool]") {
     REQUIRE(pool.publish(0, at(3.0), -3.0) == PublishResult::kInvalid);
 
     // None of them reached the pool.
-    std::vector<double> out;
     REQUIRE(pool.version() == 0);
     REQUIRE(pool.best_objective() == kInf);
-    REQUIRE_FALSE(pool.copy_best(out));
+    REQUIRE(pool.best_solution() == nullptr);
 
     REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kNewBest);
     REQUIRE(pool.version() == 1);
     REQUIRE(pool.best_objective() == 3.0);
-    REQUIRE(pool.copy_best(out));
-    REQUIRE(out == at(3.0));
+    REQUIRE(pool.best_solution() != nullptr);
+    REQUIRE(*pool.best_solution() == at(3.0));
 }
 
 TEST_CASE("an inconsistent model or capacity is refused at construction", "[pool]") {
@@ -261,7 +262,7 @@ TEST_CASE("pull offers several entries best first, skipping refused ones", "[poo
     REQUIRE(pool.pull(0, seen, kInf, refused, 2, offers));
     REQUIRE(objectives_of(offers) == std::vector<double>{2.0, 4.0});
     REQUIRE(offers[0].worker == 1);
-    REQUIRE(offers[0].solution == at(2.0));
+    REQUIRE(*offers[0].solution == at(2.0));
     REQUIRE(offers[1].worker == 2);
     // Unchanged version: false, the offers untouched.
     REQUIRE_FALSE(pool.pull(0, seen, kInf, refused, 2, offers));
@@ -306,8 +307,9 @@ TEST_CASE("crossover parents come from two different workers", "[pool]") {
     const OriginalModel model = line_model();
     ExchangePool pool(model, 8);
     std::mt19937_64 rng = seeded(11);
-    std::vector<double> a{-1.0};
-    std::vector<double> b{-1.0};
+    const SharedSolution untouched = std::make_shared<const std::vector<double>>(at(-1.0));
+    SharedSolution a = untouched;
+    SharedSolution b = untouched;
 
     // Empty, then one worker's entries only: no pair, outputs untouched.
     REQUIRE_FALSE(pool.crossover_pair(rng, a, b));
@@ -315,8 +317,8 @@ TEST_CASE("crossover parents come from two different workers", "[pool]") {
     REQUIRE(pool.publish(0, at(3.0)) == PublishResult::kAccepted);
     REQUIRE(pool.publish(0, at(5.0)) == PublishResult::kAccepted);
     REQUIRE_FALSE(pool.crossover_pair(rng, a, b));
-    REQUIRE(a == at(-1.0));
-    REQUIRE(b == at(-1.0));
+    REQUIRE(a == untouched);
+    REQUIRE(b == untouched);
 
     // A second worker's entries, below the first's and in between: every
     // pair drawn spans the two workers, `a` ranked better, and each of them
@@ -328,12 +330,12 @@ TEST_CASE("crossover parents come from two different workers", "[pool]") {
     std::vector<bool> seen_b(7, false);
     for (int draw = 0; draw < 256; ++draw) {
         REQUIRE(pool.crossover_pair(rng, a, b));
-        REQUIRE(a.size() == 1);
-        REQUIRE(b.size() == 1);
-        REQUIRE(worker_of(a[0]) != worker_of(b[0]));
-        REQUIRE(a[0] < b[0]);
-        seen_a[static_cast<std::size_t>(a[0])] = true;
-        seen_b[static_cast<std::size_t>(b[0])] = true;
+        REQUIRE(a->size() == 1);
+        REQUIRE(b->size() == 1);
+        REQUIRE(worker_of((*a)[0]) != worker_of((*b)[0]));
+        REQUIRE((*a)[0] < (*b)[0]);
+        seen_a[static_cast<std::size_t>((*a)[0])] = true;
+        seen_b[static_cast<std::size_t>((*b)[0])] = true;
     }
     // Ranks 2, 3, 4, 5, 6.  `b` is any rank with another worker's entry
     // above it: 4, 5, 6 (3 has only worker 0's 2 above).  `a` is any entry
@@ -475,9 +477,10 @@ TEST_CASE("concurrent publishers give a monotone best objective", "[pool][race]"
     // Each kNewBest lowered the fast lane once on its way from +inf down.
     REQUIRE(new_best >= 1);
     REQUIRE(new_best <= admitted);
-    std::vector<double> out;
-    REQUIRE(pool.copy_best(out));
-    REQUIRE(out == at(lowest));
+    REQUIRE(*pool.best_solution() == at(lowest));
+    REQUIRE(pool.best_entry().transform([](const ExchangePool::PooledEntry& best) {
+        return *best.solution;
+    }) == at(lowest));
 }
 
 TEST_CASE("a version seen makes the publishes it counts visible", "[pool][race]") {
@@ -523,4 +526,91 @@ TEST_CASE("a version seen makes the publishes it counts visible", "[pool][race]"
     REQUIRE(stale_fast_lane == 0);
     REQUIRE(stale_pull == 0);
     REQUIRE(pool.version() == static_cast<std::uint64_t>(kPublishes));
+}
+
+TEST_CASE("pull and crossover read pooled solutions while publishers evict them", "[pool][race]") {
+    // Publishers keep a small pool churning, so the entries a reader holds
+    // are evicted under it; pullers and crossover readers read them outside
+    // the pool lock throughout.  Publisher w's n-th value is kStart -
+    // n * kPublishers + w, so a value names its publisher (value mod
+    // kPublishers, as kStart is a multiple of it) and is its own objective.
+    // Every solution read must be one some publisher wrote, whole: its
+    // objective as reported, from the publisher the call promises.  Under
+    // ThreadSanitizer a read of a vector freed or written while read fails
+    // the run.
+    constexpr int kPublishers = 4;
+    constexpr int kReaders = 4;
+    constexpr int kPublishesEach = 20000;
+    constexpr double kStart = (kPublishesEach + 1.0) * kPublishers;
+    const OriginalModel model = line_model();
+    ExchangePool pool(model, 4);
+    const auto publisher_of = [](double x) { return static_cast<int>(std::fmod(x, kPublishers)); };
+
+    struct Tally {
+        int reads = 0;
+        int wrong = 0;
+    };
+    std::vector<Tally> tallies(kReaders);
+    std::atomic<int> running{kPublishers};
+    std::latch start(kPublishers + kReaders);
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kPublishers + kReaders);
+        for (int w = 0; w < kPublishers; ++w) {
+            threads.emplace_back([&, w] {
+                std::vector<double> x(1);
+                start.arrive_and_wait();
+                for (int n = 0; n < kPublishesEach; ++n) {
+                    x[0] = kStart - static_cast<double>((n * kPublishers) - w);
+                    static_cast<void>(pool.publish(w, x));
+                }
+                running.fetch_sub(1, std::memory_order_release);
+            });
+        }
+        // Even readers pull as worker r % kPublishers, so the best entry is
+        // sometimes their own and is skipped; odd ones draw crossover pairs
+        // and keep the last pair across evictions.
+        for (int r = 0; r < kReaders; ++r) {
+            threads.emplace_back([&, r] {
+                Tally& tally = tallies[r];
+                std::mt19937_64 rng = seeded(static_cast<std::uint64_t>(r));
+                std::vector<double> out;
+                SharedSolution a;
+                SharedSolution b;
+                double held_a = 0.0;
+                start.arrive_and_wait();
+                do {
+                    if (r % 2 == 0) {
+                        std::uint64_t seen = 0;
+                        const int worker = r % kPublishers;
+                        const std::optional<double> pulled =
+                            pull_best(pool, worker, seen, kInf, out);
+                        if (pulled) {
+                            ++tally.reads;
+                            tally.wrong += static_cast<int>(out.size() != 1 || out[0] != *pulled ||
+                                                            publisher_of(out[0]) == worker);
+                        }
+                    } else {
+                        tally.wrong += static_cast<int>(a != nullptr && (*a)[0] != held_a);
+                        if (pool.crossover_pair(rng, a, b)) {
+                            ++tally.reads;
+                            held_a = (*a)[0];
+                            tally.wrong += static_cast<int>(
+                                a->size() != 1 || b->size() != 1 || !((*a)[0] < (*b)[0]) ||
+                                publisher_of((*a)[0]) == publisher_of((*b)[0]));
+                        }
+                    }
+                } while (running.load(std::memory_order_acquire) > 0);
+            });
+        }
+    }  // join
+
+    int reads = 0;
+    for (const Tally& tally : tallies) {
+        REQUIRE(tally.wrong == 0);
+        reads += tally.reads;
+    }
+    REQUIRE(reads > 0);
+    REQUIRE(pool.best_objective() ==
+            kStart - static_cast<double>((kPublishesEach - 1) * kPublishers));
 }
