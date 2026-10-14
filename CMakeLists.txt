@@ -101,24 +101,31 @@ set(MIP_CONCURRENT_HIGHS_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/highs_patch/ap
 set(MIP_HEURISTICS_EXTRA_HIGHS_PATCHES "${MIP_CONCURRENT_HIGHS_PATCH}")
 FetchContent_MakeAvailable(mip_heuristics)
 
-find_package(Git REQUIRED)
-execute_process(
-    COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
-    WORKING_DIRECTORY "${mip_heuristics_SOURCE_DIR}"
-    OUTPUT_VARIABLE _mip_heuristics_head
-    OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT _mip_heuristics_head STREQUAL MIP_HEURISTICS_SHA)
-    message(FATAL_ERROR
-        "mip-heuristics tag ${MIP_HEURISTICS_TAG} is at '${_mip_heuristics_head}', "
-        "not the pinned ${MIP_HEURISTICS_SHA}: the tag has moved. Pin a tag on that "
-        "commit, or remove ${mip_heuristics_SOURCE_DIR} if it is a stale checkout.")
+# Only for the fetched tree: a local override (FETCHCONTENT_SOURCE_DIR_*) may
+# be any commit, a candidate bump before it is tagged.
+if(NOT FETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS)
+    find_package(Git REQUIRED)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+        WORKING_DIRECTORY "${mip_heuristics_SOURCE_DIR}"
+        RESULT_VARIABLE _mip_heuristics_rc
+        OUTPUT_VARIABLE _mip_heuristics_head
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _mip_heuristics_rc EQUAL 0 OR NOT _mip_heuristics_head STREQUAL MIP_HEURISTICS_SHA)
+        message(FATAL_ERROR
+            "mip-heuristics tag ${MIP_HEURISTICS_TAG} is at '${_mip_heuristics_head}', "
+            "not the pinned ${MIP_HEURISTICS_SHA}: the tag has moved, or the fetched "
+            "tree is stale. Pin a tag on that commit, or rebuild from a clean build "
+            "directory (rm -rf ${CMAKE_BINARY_DIR}).")
+    endif()
 endif()
 
 # A pin older than mip-heuristics' split into core and adapter configures
 # fine and then fails deep in the HiGHS compile; say so before building.
 if(NOT TARGET mip_heuristics_core)
     message(FATAL_ERROR
-        "mip-heuristics at the pinned GIT_TAG provides no mip_heuristics_core target: "
+        "mip-heuristics at the pinned commit provides no mip_heuristics_core target: "
         "the pin predates the core library. Pin a commit that has it (abfd338 or later).")
 endif()
 

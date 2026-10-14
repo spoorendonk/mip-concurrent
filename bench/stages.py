@@ -179,9 +179,7 @@ SUITES = {
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
 # HiGHS tag file `run_benchmark.py` checks the vanilla binary's version against.
 HARNESS_PATHS = ("bench", "cmake/FetchHiGHS.cmake")
-PIN_RE = re.compile(
-    r"FetchContent_Declare\(\s*mip_heuristics\b[^)]*?GIT_TAG\s+([0-9a-f]{40})\b"
-)
+PIN_RE = re.compile(r"^set\(MIP_HEURISTICS_SHA\s+([0-9a-f]{40})\)", re.MULTILINE)
 # The race's output lines this driver reads (src/cli.h documents them).
 RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
 # A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
@@ -256,7 +254,7 @@ def pinned_sha() -> str:
     with open(os.path.join(REPO, "CMakeLists.txt")) as f:
         m = PIN_RE.search(f.read())
     if not m:
-        die("no 40-character GIT_TAG for mip_heuristics in CMakeLists.txt")
+        die("no 40-character MIP_HEURISTICS_SHA in CMakeLists.txt")
     return m.group(1)
 
 
