@@ -214,9 +214,9 @@ public:
     // The best entry's solution, by pointer; null while the pool is empty.
     [[nodiscard]] SharedSolution best_solution() const;
 
-    // Restart material, as `SolutionPool`'s: the best entry, or a crossover
-    // of pooled entries.  False, with `out` untouched, while the pool is
-    // empty.
+    // Restart material, as `SolutionPool`'s: a crossover of pooled entries,
+    // or a copy of one drawn towards the better ones.  False, with `out`
+    // untouched, while the pool is empty.
     bool get_restart(Xoshiro256PlusPlus& rng, std::vector<double>& out);
 
     // Crossover parents for the LNS worker: two pooled entries published by

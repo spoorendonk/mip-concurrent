@@ -38,8 +38,9 @@ std::unique_ptr<SolutionPool> make_pool(const OriginalModel& model, int capacity
 
 // `f` applied to a pointer snapshot of `pool`'s entries, sorted best first:
 // the pool lock covers the pointer copies alone, and `f` reads the vectors
-// outside it.  The buffer is per thread, so a worker's reads allocate once,
-// and cleared when `f` returns, so it holds no entry alive between reads.
+// outside it.  The buffer is per thread and per caller (one per `F`), so a
+// worker's reads allocate once each, and cleared when `f` returns, so it
+// holds no entry alive between reads.
 template <typename F>
 decltype(auto) read_entries(SolutionPool& pool, F&& f) {
     thread_local std::vector<SolutionPool::EntryRef> entries;
