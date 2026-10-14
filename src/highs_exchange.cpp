@@ -14,12 +14,13 @@
 namespace mip_concurrent {
 
 ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds,
-                           bool export_bounds)
+                           bool export_bounds, bool continuous_bounds)
     : pool_(pool),
       worker_(worker),
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),
       bounds_(bounds),
-      export_bounds_(export_bounds && bounds != nullptr) {
+      export_bounds_(export_bounds && bounds != nullptr),
+      continuous_bounds_(continuous_bounds) {
     offers_.reserve(kImportTries);
     if (bounds_ != nullptr) {
         changes_.reserve(bounds_->num_cols());
@@ -53,6 +54,7 @@ HighsExternalExchange ExchangeSide::hook() {
             hook.export_bounds =
                 [this](const std::vector<HighsInt>& cols, const std::vector<double>& lower,
                        const std::vector<double>& upper) { export_bounds(cols, lower, upper); };
+            hook.continuous_bound_slack = continuous_bounds_ ? kContinuousBoundSlack : 0.0;
         }
     }
     return hook;

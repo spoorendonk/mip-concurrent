@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -33,6 +34,12 @@ struct GapLimits {
     double relative = 1e-4;
     double absolute = 1e-6;
 };
+
+// Which variable bounds the HiGHS workers share through the race's bound
+// pool: none (Stage 4's ablation), the integer columns' (the default), or
+// the continuous columns' too, each relaxed outward by a multiple of the
+// feasibility tolerance (mip-concurrent #43; unmeasured, so off by default).
+enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
 // sets them.  The defaults were not tuned on held-out instances: the LNS

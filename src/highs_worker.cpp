@@ -258,7 +258,8 @@ void confine_dual_reductions(std::span<WorkerConfig> configs) {
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
-                              bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds) {
+                              bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds,
+                              bool continuous_bounds) {
     // HiGHS reports both bounds in the model's own sense; the infinities
     // standing in for missing ones, on an early return too, match it.
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -287,7 +288,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         // the first's reductions may cut off optima the others keep, the
         // second's propagation cuts off what is feasible at the race's.
         exchange.emplace(*pool, worker, model.sense_, bounds,
-                         !config.dual_worker && at_race_tolerance);
+                         !config.dual_worker && at_race_tolerance, continuous_bounds);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);
@@ -451,7 +452,7 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
-                      bool bound_sharing, const HeuristicSettings& settings) {
+                      BoundSharing bound_sharing, const HeuristicSettings& settings) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -461,7 +462,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         limited ? start + std::chrono::duration_cast<Clock::duration>(
                               std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
                 : Clock::time_point::max();
-    const bool share_bounds = exchange && bound_sharing;
+    const bool share_bounds = exchange && bound_sharing != BoundSharing::kOff;
     const std::vector<WorkerConfig> confined = race_configs(configs, share_bounds);
     configs = confined;
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
@@ -550,7 +551,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                 }
                 return run_highs_worker(model, config, std::move(token), deadline, shared,
                                         static_cast<int>(worker), &board,
-                                        tolerances[worker] == loosest, &trace, bounds);
+                                        tolerances[worker] == loosest, &trace, bounds,
+                                        bound_sharing == BoundSharing::kAll);
             });
         });
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);

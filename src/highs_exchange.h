@@ -43,7 +43,9 @@ namespace mip_concurrent {
 //
 // Bounds (Stage 4), with a bound pool: the same hook carries the pool's
 // version counter and two calls, all in the original model's columns.
-// HiGHS hands its tightened integer bounds to `export_bounds` after setup,
+// HiGHS hands its tightened integer bounds, and with `continuous_bounds` its
+// continuous ones relaxed by `kContinuousBoundSlack` (mip-concurrent #43),
+// to `export_bounds` after setup,
 // on entering its main loop and whenever its global domain changes there,
 // and polls the version after setup and after each sync of its global
 // domain, pulling and applying what changed (mip-concurrent #28, #29).  The
@@ -63,9 +65,15 @@ namespace mip_concurrent {
 class ExchangeSide {
 public:
     // With `bounds`, the worker shares bounds through it, exporting only if
-    // `export_bounds`; `bounds` must outlive the run.
+    // `export_bounds`, and continuous columns' only if `continuous_bounds`;
+    // `bounds` must outlive the run.
     ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds = nullptr,
-                 bool export_bounds = false);
+                 bool export_bounds = false, bool continuous_bounds = false);
+
+    // The relaxation of an exported continuous bound b, in units of HiGHS's
+    // feasibility tolerance times max(1, |b|) (the hook's
+    // `continuous_bound_slack`): the issue's kappa of about 10, untuned.
+    static constexpr double kContinuousBoundSlack = 10.0;
 
     // kCallbackMipImprovingSolution: a new incumbent, postsolved to the
     // original space, with HiGHS's own objective for it.  That objective is
@@ -121,6 +129,7 @@ private:
     ExchangeCounts counts_;
     BoundPool* const bounds_;
     const bool export_bounds_;
+    const bool continuous_bounds_;
     // This worker's reader state, and the one buffer both bound calls fill.
     BoundCursor cursor_;
     std::vector<BoundChange> changes_;

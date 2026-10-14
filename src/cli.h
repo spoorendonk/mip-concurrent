@@ -17,7 +17,7 @@ inline constexpr std::string_view kUsage =
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
-    "                      [--no-exchange] [--no-bound-sharing]\n"
+    "                      [--no-exchange] [--no-bound-sharing] [--continuous-bounds]\n"
     "                      [--lns-time-limit s] [--fj-effort e] [--fj-patience p]\n"
     "                      [--local-mip-effort e] [--local-mip-patience p]\n"
     "\n"
@@ -50,6 +50,10 @@ inline constexpr std::string_view kUsage =
     "                  the ablation of Stage 4: the HiGHS workers share no variable\n"
     "                  bounds, and every one keeps its dual presolve reductions and\n"
     "                  symmetry handling; implied by --no-exchange\n"
+    "  --continuous-bounds\n"
+    "                  share the continuous columns' bounds too, each relaxed\n"
+    "                  outward by 10 x feastol x max(1, |bound|); a usage error\n"
+    "                  without bound sharing\n"
     "\n"
     "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
     "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
@@ -130,9 +134,9 @@ struct CliArgs {
     // Whether the workers share solutions; off only without LNS and
     // heuristic workers.
     bool exchange = true;
-    // Whether the HiGHS workers share variable bounds; never without the
+    // Which variable bounds the HiGHS workers share; none without the
     // exchange.
-    bool bound_sharing = true;
+    BoundSharing bound_sharing = BoundSharing::kIntegers;
     bool help = false;
 };
 

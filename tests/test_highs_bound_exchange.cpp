@@ -1,4 +1,5 @@
-// HiGHS's bound exchange, this repository's HiGHS patch (#25, #28, #29, #34),
+// HiGHS's bound exchange, this repository's HiGHS patch (#25, #28, #29, #34,
+// #43),
 // driven directly: the test owns the hook's version counter and plain
 // vectors in place of a bound pool, and changes them from HiGHS's own
 // callbacks, on the solver's thread, so when a change lands is fixed by the
@@ -15,6 +16,7 @@
 
 #include "feasibility.h"
 #include "Highs.h"
+#include "highs_exchange.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "presolve/HighsPostsolveStack.h"
@@ -45,6 +47,10 @@ HighsLp read(const std::string& name) {
     auto model = mip_concurrent::read_model(kInstancesDir + "/" + name);
     REQUIRE(model.has_value());
     return *model;
+}
+
+bool is_integer(const HighsLp& model, HighsInt col) {
+    return model.integrality_[col] != HighsVarType::kContinuous;
 }
 
 // ── Hand-built models, one presolve transform each ──
@@ -123,13 +129,13 @@ HighsLp padded(std::vector<Col> cols, std::vector<Row> rows, const std::vector<d
     return make_mip(cols, rows);
 }
 
-// A model and the original column presolve should transform; for a shift
-// or a negation, the map x = scale * x' + constant it should compose.
+// A model, the original column presolve should transform, and the map x =
+// scale * x' + constant it should compose; a merged column is unmapped.
 struct Transform {
     const char* name;
     HighsLp model;
     HighsInt col;
-    bool mapped = false;
+    bool mapped = true;
     double scale = 1.0;
     double constant = 0.0;
 };
@@ -145,16 +151,17 @@ std::vector<Transform> transforms() {
                   {{-kInf, 5.0, {1.0, 0.0, 0.25, 1.0}},
                    {1.0, kInf, {0.0, 1.0, 0.25, 1.0}},
                    {-kInf, 3.0, {1.0, 1.0, 0.25, -1.0}}}),
-         2},
+         2, true, 4.0},
         // An equation over integers with one continuous column of
         // coefficient 0.5: y = 2 y', y' implied integer.
         {"continuous to implied integer",
          make_mip({integer, {0.0, 10.0, -2.0, true}, continuous},
                   {{7.0, 7.0, {2.0, 3.0, 0.5}}, {-kInf, 8.0, {1.0, 1.0, 1.0}}}),
-         2},
+         2, true, 2.0},
         // 2a + 4b + 3c = 12: c = 2 c'.
         {"integer substitution",
-         padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2},
+         padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2,
+         true, 2.0},
         // x in [2, 10]: x = x' + 2.
         {"integer shift",
          padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 9.0, {1.0, 1.0}}}, {2.0, 1.0}), 0,
@@ -167,7 +174,7 @@ std::vector<Transform> transforms() {
         {"duplicate columns",
          padded({{0.0, 5.0, -1.0, true}, {0.0, 5.0, -1.0, true}, {0.0, 5.0, 2.0, true}},
                 {{2.0, kInf, {1.0, 1.0, 1.0}}, {-kInf, 3.0, {1.0, 1.0, -1.0}}}, {1.0, 1.0, 3.0}),
-         0},
+         0, false},
     };
 }
 
@@ -200,13 +207,15 @@ Presolved presolve_model(const HighsLp& model, bool confined = false) {
 
 // Checks the record of every kept column against the postsolve stack's own
 // mapping of points into the reduced space: a mapped column's map x = s * x'
-// + c takes every point's value x to its image x' = s * (x - c) exactly; an
-// unmapped one changes the value for some point (two generic points
-// suffice: x' = (x - c) / s with s != 1 or x' = x + s * x_dup equal x on at
-// most one value of x, or of x_dup, positive in one point and nonpositive
-// in the other).  The points are multiples of 1/16 well below 2^10, so any
-// composition of integral shifts reaches them exactly.  Checks the inverse
-// map against origColIndex.  Returns the original columns presolve moved.
+// + c takes every point's value x to its image x' = (x - c) / s, exactly
+// under a +-1 scale or a power of two (the points are multiples of 1/16 well
+// below 2^10, so any composition of integral shifts reaches them exactly),
+// else to within a relative 1e-12 (the composed map against the postsolve
+// stack's one transform at a time); an unmapped one changes the value for
+// some point (two generic points suffice: x' = x + s * x_dup equals x on at
+// most one value of x_dup, positive in one point and nonpositive in the
+// other).  Checks the inverse map against origColIndex.  Returns the
+// original columns presolve moved.
 std::vector<HighsInt> check_record(const HighsLp& model, Presolved& presolved) {
     const HighsInt num_col = model.num_col_;
     std::vector<std::vector<double>> points(2, std::vector<double>(num_col));
@@ -238,10 +247,19 @@ std::vector<HighsInt> check_record(const HighsLp& model, Presolved& presolved) {
         } else {
             const double scale = presolved.stack.getOrigColScale(orig);
             const double constant = presolved.stack.getOrigColConstant(orig);
-            REQUIRE(std::abs(scale) == 1.0);
-            REQUIRE(constant == std::round(constant));
+            int exponent = 0;
+            const bool exact = std::frexp(std::abs(scale), &exponent) == 0.5;
+            if (is_integer(model, orig)) {
+                REQUIRE(scale == std::round(scale));
+                REQUIRE(constant == std::round(constant));
+            }
             for (std::size_t p = 0; p < points.size(); ++p) {
-                REQUIRE(images[p][col] == scale * (points[p][orig] - constant));
+                const double image = (points[p][orig] - constant) / scale;
+                if (exact) {
+                    REQUIRE(images[p][col] == image);
+                } else {
+                    REQUIRE(images[p][col] == Catch::Approx(image).epsilon(1e-12));
+                }
             }
         }
         if (moved) {
@@ -259,6 +277,8 @@ using PullBounds =
 struct Setup {
     bool presolve = true;
     bool export_bounds = true;
+    // Continuous columns' bounds exported too, at the race's slack (#43).
+    bool continuous = false;
     // Off for the dual worker, which keeps its dual reductions.
     bool confined = true;
     const std::atomic<std::uint64_t>* version = nullptr;
@@ -346,6 +366,8 @@ Run solve(const HighsLp& model, const Setup& setup) {
                 run.exports.push_back({key, cols, lower, upper});
                 run.log.push_back(Event::kExport);
             };
+            hook.continuous_bound_slack =
+                setup.continuous ? mip_concurrent::ExchangeSide::kContinuousBoundSlack : 0.0;
         }
         hook.bound_version = setup.version;
         if (setup.pull) {
@@ -376,15 +398,12 @@ Run idle_run(const HighsLp& model, bool presolve) {
     return solve(model, setup);
 }
 
-bool is_integer(const HighsLp& model, HighsInt col) {
-    return model.integrality_[col] != HighsVarType::kContinuous;
-}
-
 // Every bound of `exported` on the original model: on an integer column,
-// integral, within the column's bounds, each column once; and holding for
-// each of `solutions` better than the incumbent then.
+// integral, on a continuous one only if `continuous`, within the column's
+// bounds and tighter than them, each column once; and holding for each of
+// `solutions` better than the incumbent then.
 void check_valid(const HighsLp& model, const Export& exported,
-                 const std::vector<const Found*>& solutions) {
+                 const std::vector<const Found*>& solutions, bool continuous) {
     REQUIRE(exported.cols.size() == exported.lower.size());
     REQUIRE(exported.cols.size() == exported.upper.size());
     std::vector<HighsInt> cols = exported.cols;
@@ -398,12 +417,15 @@ void check_valid(const HighsLp& model, const Export& exported,
         INFO("column " << col << " [" << lower << ", " << upper << "]");
         REQUIRE(col >= 0);
         REQUIRE(col < model.num_col_);
-        REQUIRE(is_integer(model, col));
+        REQUIRE((continuous || is_integer(model, col)));
         REQUIRE(lower <= upper);
         REQUIRE(lower >= model.col_lower_[col]);
         REQUIRE(upper <= model.col_upper_[col]);
-        REQUIRE((!std::isfinite(lower) || lower == std::round(lower)));
-        REQUIRE((!std::isfinite(upper) || upper == std::round(upper)));
+        REQUIRE((lower > model.col_lower_[col] || upper < model.col_upper_[col]));
+        if (is_integer(model, col)) {
+            REQUIRE((!std::isfinite(lower) || lower == std::round(lower)));
+            REQUIRE((!std::isfinite(upper) || upper == std::round(upper)));
+        }
         for (const Found* solution : solutions) {
             if (solution->key < exported.incumbent_key - margin) {
                 INFO("solution key " << solution->key << ", incumbent then "
@@ -444,8 +466,9 @@ struct Checked {
 // optimum and every solution found after it.  Each setting's optimum is
 // solved for once and serves both runs: a run is checked against its own
 // setting's optimum and the other's, an optimum its own reductions did not
-// choose, which may be another of several.
-Checked check_exports(const HighsLp& model) {
+// choose, which may be another of several.  With `continuous`, the runs
+// export continuous columns' bounds too.
+Checked check_exports(const HighsLp& model, bool continuous = false) {
     std::vector<Run> idle;  // indexed by the presolve setting
     std::vector<Found> optima;
     idle.reserve(2);
@@ -465,6 +488,7 @@ Checked check_exports(const HighsLp& model) {
         const Run& own = idle[static_cast<std::size_t>(presolve)];
         Setup setup;
         setup.presolve = presolve;
+        setup.continuous = continuous;
         Run run = solve(model, setup);
         // Exporting leaves the search as it was.
         REQUIRE(run.nodes == own.nodes);
@@ -488,7 +512,7 @@ Checked check_exports(const HighsLp& model) {
                 later.push_back(&run.found[run.found.size() - found]);
             } else if (*event == Event::kExport) {
                 ++exports;
-                check_valid(model, run.exports[run.exports.size() - exports], later);
+                check_valid(model, run.exports[run.exports.size() - exports], later, continuous);
             }
         }
         REQUIRE(exports == run.exports.size());
@@ -528,15 +552,118 @@ TEST_CASE("presolve records the columns it transforms, and the inverse map",
 
 // Two cases, so ctest runs gesa2, which takes most of the time, beside the
 // rest: as one case of 18 s, the set ran past ctest's 120 s timeout under
-// two parallel ctest runs and a build.
+// two parallel ctest runs and a build.  Continuous columns' bounds are
+// exported too (#43), so both kinds are checked.
 TEST_CASE("exported bounds are valid on the original model", "[highs][bounds][export]") {
-    const std::string name = GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps");
+    const std::string name =
+        GENERATE("flugpl.mps", "bell5.mps", "lseu.mps", "gt2.mps", "rgn.mps", "egout.mps");
     INFO(name);
-    check_exports(read(name));
+    check_exports(read(name), true);
 }
 
 TEST_CASE("exported bounds are valid on the original model of gesa2", "[highs][bounds][export]") {
-    check_exports(read("gesa2.mps"));
+    check_exports(read("gesa2.mps"), true);
+}
+
+TEST_CASE("bounds travel through scaling and substitution", "[highs][bounds]") {
+    // Column t.col of each model presolve scales (and, for the implied
+    // integer, makes integral), or substitutes x = 2 x'.  Exports, the
+    // continuous ones included, are valid on the original model.  Bounds
+    // pulled on it half a unit either side of the optimum's value reach the
+    // reduced column through the map and, rounded where it is integral
+    // there, keep the optimum.
+    const std::string name =
+        GENERATE("continuous scaling", "continuous to implied integer", "integer substitution");
+    INFO(name);
+    const std::vector<Transform> all = transforms();
+    const Transform& t = *std::ranges::find(all, name, &Transform::name);
+    const HighsLp& model = t.model;
+    const Checked checked = check_exports(model, true);
+    REQUIRE(checked.idle.status == HighsModelStatus::kOptimal);
+
+    const double value = checked.idle.solution[t.col];
+    const std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.export_bounds = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        cols = {t.col};
+        lower = {value - 0.5};
+        upper = {value + 0.5};
+    };
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    REQUIRE(run.stats.bounds_imported >= 1);
+    REQUIRE(run.stats.bound_import_infeasible == 0);
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(is_feasible(model, run.solution));
+    REQUIRE(run.solution[t.col] >= value - 0.5 - kTol);
+    REQUIRE(run.solution[t.col] <= value + 0.5 + kTol);
+    REQUIRE(run.objective == Catch::Approx(checked.idle.objective));
+}
+
+TEST_CASE("a known optimum survives the import of every bound exported before it",
+          "[highs][bounds][import]") {
+    // Every bound a run exported, continuous ones included, while its
+    // incumbent was worse than the optimum holds for the optimum; imported
+    // all at once, tightest per column, into a solve with presolve and one
+    // without, they leave the optimum's objective reachable.
+    const std::string name = GENERATE("egout.mps", "bell5.mps");
+    INFO(name);
+    const HighsLp model = read(name);
+    const Run idle = idle_run(model, true);
+    REQUIRE(idle.status == HighsModelStatus::kOptimal);
+    const double optimum = key_of(model, idle.objective);
+    Setup exporting;
+    exporting.continuous = true;
+    const Run run = solve(model, exporting);
+    std::vector<double> lower = model.col_lower_;
+    std::vector<double> upper = model.col_upper_;
+    std::size_t continuous = 0;
+    for (const Export& e : run.exports) {
+        if (!(e.incumbent_key > optimum + (kTol * std::max(1.0, std::abs(optimum))))) {
+            continue;
+        }
+        for (std::size_t k = 0; k < e.cols.size(); ++k) {
+            const HighsInt col = e.cols[k];
+            continuous += static_cast<std::size_t>(!is_integer(model, col));
+            lower[col] = std::max(lower[col], e.lower[k]);
+            upper[col] = std::min(upper[col], e.upper[k]);
+        }
+    }
+    REQUIRE(continuous > 0);
+    std::vector<HighsInt> cols;
+    for (HighsInt col = 0; col < model.num_col_; ++col) {
+        INFO("column " << col);
+        REQUIRE(idle.solution[col] >= lower[col] - kTol);
+        REQUIRE(idle.solution[col] <= upper[col] + kTol);
+        if (lower[col] > model.col_lower_[col] || upper[col] < model.col_upper_[col]) {
+            cols.push_back(col);
+        }
+    }
+    for (const bool presolve : {false, true}) {
+        INFO((presolve ? "with presolve" : "without presolve"));
+        const std::atomic<std::uint64_t> version{1};
+        Setup setup;
+        setup.presolve = presolve;
+        setup.export_bounds = false;
+        setup.version = &version;
+        setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& pulled_lower,
+                         std::vector<double>& pulled_upper) {
+            for (const HighsInt col : cols) {
+                pulled.push_back(col);
+                pulled_lower.push_back(lower[col]);
+                pulled_upper.push_back(upper[col]);
+            }
+        };
+        const Run imported = solve(model, setup);
+        REQUIRE(imported.stats.bound_pulls == 1);
+        REQUIRE(imported.stats.bound_import_infeasible == 0);
+        REQUIRE(imported.status == HighsModelStatus::kOptimal);
+        REQUIRE(is_feasible(model, imported.solution));
+        REQUIRE(imported.objective == Catch::Approx(idle.objective));
+    }
 }
 
 TEST_CASE("bounds travel through a shift and a negation", "[highs][bounds]") {
@@ -717,32 +844,32 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     REQUIRE(run.objective == Catch::Approx(idle.objective));
 }
 
-TEST_CASE("continuous columns take bounds unless presolve made them integral",
+TEST_CASE("continuous columns take bounds, rounded where presolve made them integral",
           "[highs][bounds][import]") {
     // Bounds a quarter either side of an optimum's value on the original
-    // continuous columns presolve kept untransformed, pulled in setup.  On
-    // flugpl those are implied integers, where the fractional bounds would be
-    // rounded: none is applied.  Its implied integrality is a dual argument,
-    // so flugpl runs as the dual worker, unconfined, which imports too.  The
-    // scaling model keeps one continuous.
+    // continuous columns presolve kept, pulled in setup.  On flugpl those are
+    // implied integers, where the bounds are rounded onto the optimum's
+    // integral value (#43).  Its implied integrality is a dual argument, so
+    // flugpl runs as the dual worker, unconfined, which imports too.  The
+    // scaling model keeps them continuous.
     struct Case {
         const char* name;
         HighsLp model;
-        bool applied;
+        bool integral;
     };
-    const auto c = GENERATE_COPY(Case{"flugpl", read("flugpl.mps"), false},
-                                 Case{"continuous scaling", transforms().front().model, true});
+    const auto c = GENERATE_COPY(Case{"flugpl", read("flugpl.mps"), true},
+                                 Case{"continuous scaling", transforms().front().model, false});
     INFO(c.name);
     const HighsLp& model = c.model;
     // As the solve below presolves.
-    const bool confined = c.applied;
+    const bool confined = !c.integral;
     Presolved presolved = presolve_model(model, confined);
     check_record(model, presolved);
     std::vector<HighsInt> cols;
     for (HighsInt col = 0; col < presolved.reduced.num_col_; ++col) {
         const HighsInt orig = presolved.stack.getOrigColIndex(col);
         if (!is_integer(model, orig) && !presolved.stack.isOrigColUnmapped(orig) &&
-            is_integer(presolved.reduced, col) != c.applied) {
+            is_integer(presolved.reduced, col) == c.integral) {
             cols.push_back(orig);
         }
     }
@@ -774,11 +901,10 @@ TEST_CASE("continuous columns take bounds unless presolve made them integral",
     REQUIRE(run.stats.bound_pulls == 1);
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     REQUIRE(run.objective == Catch::Approx(idle.objective));
-    if (c.applied) {
-        REQUIRE(run.stats.bounds_imported > 0);
-    } else {
-        REQUIRE(run.stats.bounds_imported == 0);
-        REQUIRE(run.nodes == idle.nodes);
+    REQUIRE(run.stats.bounds_imported > 0);
+    for (std::size_t k = 0; k < cols.size(); ++k) {
+        REQUIRE(run.solution[cols[k]] >= lower[k] - kTol);
+        REQUIRE(run.solution[cols[k]] <= upper[k] + kTol);
     }
 }
 

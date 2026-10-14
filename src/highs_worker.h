@@ -134,13 +134,15 @@ void confine_dual_reductions(std::span<WorkerConfig> configs);
 // `worker`; with a pool, the pool records improvements itself.
 // With a `pool` and `bounds`, it also shares variable bounds through
 // `bounds` (see `ExchangeSide`), exporting its own unless `config` is the
-// dual worker or it runs below the race's tolerance.
+// dual worker or it runs below the race's tolerance, its continuous columns'
+// only with `continuous_bounds`.
 // All must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool = nullptr, int worker = 0,
                               RaceBoard* board = nullptr, bool at_race_tolerance = true,
-                              IncumbentTrace* trace = nullptr, BoundPool* bounds = nullptr);
+                              IncumbentTrace* trace = nullptr, BoundPool* bounds = nullptr,
+                              bool continuous_bounds = false);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any HiGHS worker of `configs` runs
@@ -170,12 +172,13 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // from the same point.  With `exchange`, the workers share solutions through
 // one pool the race owns, worker i publishing as i; without it, which is the
 // ablation, each races alone.
-// With `exchange` and `bound_sharing`, the HiGHS workers also share
-// variable bounds through a bound pool over the original columns the race
-// owns, and every one but the dual worker runs with its dual reductions and
-// symmetry handling off (`confine_dual_reductions`), so that no bound shared
-// cuts off a solution better than the pool's best; without it, which is
-// Stage 4's ablation, every worker keeps them.
+// With `exchange` and `bound_sharing` not `kOff`, the HiGHS workers also
+// share variable bounds (of the columns `bound_sharing` names) through a
+// bound pool over the original columns the race owns, and every one but the
+// dual worker runs with its dual reductions and symmetry handling off
+// (`confine_dual_reductions`), so that no bound shared cuts off a solution
+// better than the pool's best; without it, which is Stage 4's ablation,
+// every worker keeps them.
 // The race stops when a worker proves optimality, infeasibility or
 // unboundedness, when the pool's best objective and the best dual bound meet
 // `gaps`, at the time limit, or when every worker has returned.  The race
@@ -204,7 +207,7 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // tunables.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
-                      GapLimits gaps = {}, bool bound_sharing = true,
+                      GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kIntegers,
                       const HeuristicSettings& settings = {});
 
 }  // namespace mip_concurrent

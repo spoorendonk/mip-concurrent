@@ -146,52 +146,27 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 
 // Sets what switch `arg`, an option without a value, names, and says whether
 // it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
-// count, wherever it stands on the command line.
-bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics) {
+// count, wherever it stands on the command line; `--continuous-bounds` only
+// sets `continuous`, checked against bound sharing once all are read.
+bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& continuous) {
     if (arg == "--no-heuristics") {
         no_heuristics = true;
     } else if (arg == "--no-exchange") {
         cli.exchange = false;
     } else if (arg == "--no-bound-sharing") {
-        cli.bound_sharing = false;
+        cli.bound_sharing = BoundSharing::kOff;
+    } else if (arg == "--continuous-bounds") {
+        continuous = true;
     } else {
         return false;
     }
     return true;
 }
 
-}  // namespace
-
-std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
-    CliArgs cli;
-    // Wins over any count, wherever it stands on the command line.
-    bool no_heuristics = false;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const std::string_view arg = args[i];
-        if (arg == "-h" || arg == "--help") {
-            cli.help = true;
-            return cli;
-        }
-        if (!arg.starts_with("-")) {
-            if (!cli.model_path.empty()) {
-                return std::unexpected(std::format("more than one model: '{}'", arg));
-            }
-            cli.model_path = arg;
-            continue;
-        }
-        if (set_switch(cli, arg, no_heuristics)) {
-            continue;
-        }
-        if (i + 1 == args.size()) {
-            return std::unexpected(std::format("{} needs a value", arg));
-        }
-        if (auto set = set_option(cli, arg, args[++i]); !set) {
-            return std::unexpected(std::move(set.error()));
-        }
-    }
-    if (cli.model_path.empty()) {
-        return std::unexpected("no model given");
-    }
+// Reconciles the switches once every argument is read: `no_heuristics` and
+// the exchange imply what they turn off, and combinations the race cannot
+// run are refused.
+std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, bool continuous) {
     if (no_heuristics) {
         cli.local_mip = 0;
         cli.fj = 0;
@@ -200,7 +175,16 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     // share them through; implied rather than refused, since no other
     // variable of the ablation changes with it.
     if (!cli.exchange) {
-        cli.bound_sharing = false;
+        cli.bound_sharing = BoundSharing::kOff;
+    }
+    // Refused: asked for bounds the race does not share.
+    if (continuous) {
+        if (cli.bound_sharing == BoundSharing::kOff) {
+            return std::unexpected(
+                "--continuous-bounds shares bounds, which --no-bound-sharing and --no-exchange "
+                "turn off");
+        }
+        cli.bound_sharing = BoundSharing::kAll;
     }
     // Refused, not implied: dropping the heuristic workers silently would
     // change a second variable of the ablation behind the caller's back.
@@ -215,6 +199,45 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
         return std::unexpected(
             "--no-exchange races the HiGHS workers alone, and LNS workers only work through the "
             "exchange: drop --lns (or give --lns 0)");
+    }
+    return {};
+}
+
+}  // namespace
+
+std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
+    CliArgs cli;
+    // Wins over any count, wherever it stands on the command line.
+    bool no_heuristics = false;
+    bool continuous = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
+        if (arg == "-h" || arg == "--help") {
+            cli.help = true;
+            return cli;
+        }
+        if (!arg.starts_with("-")) {
+            if (!cli.model_path.empty()) {
+                return std::unexpected(std::format("more than one model: '{}'", arg));
+            }
+            cli.model_path = arg;
+            continue;
+        }
+        if (set_switch(cli, arg, no_heuristics, continuous)) {
+            continue;
+        }
+        if (i + 1 == args.size()) {
+            return std::unexpected(std::format("{} needs a value", arg));
+        }
+        if (auto set = set_option(cli, arg, args[++i]); !set) {
+            return std::unexpected(std::move(set.error()));
+        }
+    }
+    if (cli.model_path.empty()) {
+        return std::unexpected("no model given");
+    }
+    if (auto reconciled = reconcile(cli, no_heuristics, continuous); !reconciled) {
+        return std::unexpected(std::move(reconciled.error()));
     }
     return cli;
 }

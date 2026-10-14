@@ -151,12 +151,25 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
     }
 }
 
+// The `bound sharing` line's word for `sharing`.
+std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
+    switch (sharing) {
+        case mip_concurrent::BoundSharing::kOff:
+            return "off";
+        case mip_concurrent::BoundSharing::kIntegers:
+            return "on";
+        case mip_concurrent::BoundSharing::kAll:
+            return "on, continuous too";
+    }
+    return "?";
+}
+
 // The worker table (`print_workers`), then the race's result and whether its
 // workers shared solutions and bounds, then each worker's statistics
 // (`print_worker_stats`), then the race's incumbent trace (the formats are in
 // `kUsage`).
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
-                  bool exchange, bool bound_sharing) {
+                  bool exchange, mip_concurrent::BoundSharing bound_sharing) {
     print_workers(race.workers, configs);
     std::println("");
     std::println("status      {} ({})", mip_concurrent::to_string(race.status),
@@ -172,7 +185,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("setup       {:.17g}", race.setup_time_s);
     // Off, every worker's exchange counts above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
-    std::println("bound sharing {}", bound_sharing ? "on" : "off");
+    std::println("bound sharing {}", bound_sharing_name(bound_sharing));
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
     } else {

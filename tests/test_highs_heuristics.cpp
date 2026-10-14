@@ -285,7 +285,9 @@ TEST_CASE("race_highs hands its heuristic settings to the LNS and heuristic work
     settings.lns_time_limit_s = 7.25;
     settings.local_mip_effort = 1e-12;
     const std::vector<WorkerResult> results =
-        mip_concurrent::race_highs(lp, configs, kInf, {}, true, {}, true, settings).workers;
+        mip_concurrent::race_highs(lp, configs, kInf, {}, true, {},
+                                   mip_concurrent::BoundSharing::kIntegers, settings)
+            .workers;
     REQUIRE(results.size() == 3);
     std::ifstream in(log);
     std::string first;
@@ -529,10 +531,9 @@ TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuris
     configs[2].kind = WorkerKind::kFj;
 
     SECTION("on a proof") {
-        const mip_concurrent::RaceResult race =
-            mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs,
-                                       mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
-                                       /*bound_sharing=*/false);
+        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+            read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {},
+            /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
         CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
         CHECK(race.workers[0].status == WorkerStatus::kOptimal);
         CHECK(race.workers[1].status == WorkerStatus::kStopped);
@@ -540,10 +541,9 @@ TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuris
     }
     SECTION("without one, when the last MIP worker returns") {
         configs[0].options = {{.name = "mip_max_nodes", .value = "0"}};
-        const mip_concurrent::RaceResult race =
-            mip_concurrent::race_highs(read(kInstancesDir + "/bell5.mps"), configs,
-                                       mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
-                                       /*bound_sharing=*/false);
+        const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+            read(kInstancesDir + "/bell5.mps"), configs, mip_concurrent::kNoTimeLimit, {},
+            /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
         CHECK(race.reason == mip_concurrent::StopReason::kWorkersDone);
         CHECK(race.workers[0].status == WorkerStatus::kOtherLimit);
         CHECK(race.workers[1].status == WorkerStatus::kStopped);
@@ -580,10 +580,9 @@ TEST_CASE("a race at a tighter tolerance than the default proves beside heuristi
     std::vector<WorkerConfig> configs(2);
     configs[0].options = {{.name = "mip_feasibility_tolerance", .value = "1e-7"}};
     configs[1].kind = WorkerKind::kLocalMip;
-    const mip_concurrent::RaceResult race =
-        mip_concurrent::race_highs(read(kInstancesDir + "/flugpl.mps"), configs,
-                                   mip_concurrent::kNoTimeLimit, {}, /*exchange=*/true, {},
-                                   /*bound_sharing=*/false);
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {},
+        /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
     INFO(race.workers[0].detail);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
     CHECK(race.reason == mip_concurrent::StopReason::kOptimal);

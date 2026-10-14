@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+using mip_concurrent::BoundSharing;
 using mip_concurrent::parse_args;
 
 namespace {
@@ -184,17 +185,30 @@ TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli
 TEST_CASE("parse_args turns bound sharing off on request and without the exchange", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->bound_sharing);
+    CHECK(defaults->bound_sharing == BoundSharing::kIntegers);
 
     const auto off = parse({"--no-bound-sharing", "m.mps"});
     REQUIRE(off.has_value());
-    CHECK_FALSE(off->bound_sharing);
+    CHECK(off->bound_sharing == BoundSharing::kOff);
     CHECK(off->exchange);
 
     // Bounds travel through the exchange: implied off, not refused.
     const auto alone = parse({"m.mps", "--no-exchange", "--no-heuristics"});
     REQUIRE(alone.has_value());
-    CHECK_FALSE(alone->bound_sharing);
+    CHECK(alone->bound_sharing == BoundSharing::kOff);
+}
+
+TEST_CASE("parse_args shares continuous bounds on request, never without bound sharing", "[cli]") {
+    const auto all = parse({"--continuous-bounds", "m.mps"});
+    REQUIRE(all.has_value());
+    CHECK(all->bound_sharing == BoundSharing::kAll);
+
+    const auto unshared = parse({"m.mps", "--continuous-bounds", "--no-bound-sharing"});
+    REQUIRE_FALSE(unshared.has_value());
+    CHECK(unshared.error().contains("--continuous-bounds"));
+    const auto alone = parse({"--continuous-bounds", "m.mps", "--no-exchange", "--no-heuristics"});
+    REQUIRE_FALSE(alone.has_value());
+    CHECK(alone.error().contains("--continuous-bounds"));
 }
 
 TEST_CASE("parse_args answers --help without a model", "[cli]") {
