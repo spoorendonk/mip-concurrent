@@ -286,7 +286,7 @@ struct Setup {
     PullBounds pull;
     // Called at the first plunge's user-solution query, with its output.
     std::function<void(const HighsCallbackOutput&)> at_first_plunge;
-    // Called at the root node's first query point (#45), with its output.
+    // Called at each of the root node's query points (#45), with its output.
     std::function<void(const HighsCallbackOutput&)> at_root;
 };
 
@@ -342,17 +342,17 @@ Run solve(const HighsLp& model, const Setup& setup) {
             return;
         }
         bool plunged = false;
-        bool rooted = false;
         highs.setCallback([&](int type, const std::string& /*message*/,
                               const HighsCallbackOutput* out, HighsCallbackInput* /*in*/,
                               void* /*data*/) {
             if (type == kCallbackMipImprovingSolution) {
                 run.found.push_back({sense * out->objective_function_value, out->mip_solution});
                 run.log.push_back(Event::kFound);
-            } else if (type == kCallbackMipUserSolution && !rooted &&
-                       out->external_solution_query_origin ==
-                           kExternalMipSolutionQueryOriginEvaluateRootNode0) {
-                rooted = true;
+            } else if (type == kCallbackMipUserSolution &&
+                       out->external_solution_query_origin >=
+                           kExternalMipSolutionQueryOriginEvaluateRootNode0 &&
+                       out->external_solution_query_origin <=
+                           kExternalMipSolutionQueryOriginEvaluateRootNode4) {
                 run.log.push_back(Event::kRoot);
                 if (setup.at_root) {
                     setup.at_root(*out);
@@ -781,17 +781,19 @@ TEST_CASE("a column presolve shifted or negated and then fixed exports its origi
 TEST_CASE("the root node exports what it tightens before the first plunge",
           "[highs][bounds][export]") {
     // On lseu the root's own propagation and reduced-cost fixing tighten
-    // bounds; they leave at the root's query points (#45), and every root
-    // export precedes the first plunge.  check_exports validates them with
-    // the rest.
+    // bounds; they leave at the root's query points (#45).  An export at a
+    // later point is logged before that point's callback, so it lies between
+    // the first and the last root event; the export after the root (#28)
+    // follows the last.  check_exports validates them with the rest.
     const HighsLp model = read("lseu.mps");
     const Run run = solve(model, Setup{});
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     REQUIRE(run.stats.root_bounds_exported > 0);
     REQUIRE(run.stats.root_bounds_exported <= run.stats.bounds_exported);
-    const auto root = std::ranges::find(run.log, Event::kRoot);
-    const auto plunge = std::ranges::find(run.log, Event::kFirstPlunge);
-    REQUIRE(std::find(root, plunge, Event::kExport) != plunge);
+    const auto first_root = std::ranges::find(run.log, Event::kRoot);
+    const auto last_root = std::ranges::find_last(run.log, Event::kRoot).begin();
+    REQUIRE(first_root < last_root);
+    REQUIRE(std::find(first_root, last_root, Event::kExport) != last_root);
 }
 
 TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][export]") {
@@ -907,8 +909,11 @@ TEST_CASE("a bound published during the root node is imported before the root en
         lower = values;
         upper = values;
     };
-    setup.at_root = [&](const HighsCallbackOutput& /*out*/) {
-        version.fetch_add(1, std::memory_order_release);
+    setup.at_root = [&](const HighsCallbackOutput& out) {
+        if (out.external_solution_query_origin ==
+            kExternalMipSolutionQueryOriginEvaluateRootNode0) {
+            version.fetch_add(1, std::memory_order_release);
+        }
     };
     const Run run = solve(model, setup);
     REQUIRE(run.stats.bound_pulls == 1);
@@ -1043,6 +1048,34 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         REQUIRE(run.objective <= primal_at_plunge);
         REQUIRE(run.objective > idle.objective + kTol);
         REQUIRE(run.nodes < idle.nodes);
+    }
+    SECTION("at the root's last query point: no node is searched") {
+        // Published at the third root point; flugpl without presolve runs no
+        // further separation round, so the last point (#45) pulls it, after
+        // which no root LP runs: the root node must not be queued.
+        std::vector<int> origins;
+        setup.at_root = [&](const HighsCallbackOutput& out) {
+            origins.push_back(out.external_solution_query_origin);
+            if (out.external_solution_query_origin ==
+                kExternalMipSolutionQueryOriginEvaluateRootNode2) {
+                version.fetch_add(1, std::memory_order_release);
+            }
+        };
+        const Run run = solve(model, setup);
+        REQUIRE(run.stats.bound_pulls == 1);
+        // Pulled just before the last point's callback.
+        REQUIRE(origins.size() >= 2);
+        REQUIRE(origins.back() == kExternalMipSolutionQueryOriginEvaluateRootNode4);
+        REQUIRE(origins[origins.size() - 2] == kExternalMipSolutionQueryOriginEvaluateRootNode2);
+        const auto pull = std::ranges::find(run.log, Event::kPull);
+        REQUIRE(pull != run.log.end());
+        REQUIRE(std::next(pull) == std::ranges::find_last(run.log, Event::kRoot).begin());
+        REQUIRE(run.stats.root_bounds_imported == 1);
+        REQUIRE(run.stats.bound_import_infeasible == 1);
+        REQUIRE(std::ranges::find(run.log, Event::kFirstPlunge) == run.log.end());
+        REQUIRE(run.nodes == 0);
+        REQUIRE(run.status ==
+                (run.found.empty() ? HighsModelStatus::kInfeasible : HighsModelStatus::kOptimal));
     }
 }
 

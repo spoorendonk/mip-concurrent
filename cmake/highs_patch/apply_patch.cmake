@@ -1471,8 +1471,12 @@ endif()
 #     round, the root node emplaced at the end) is propagated; the changed
 #     columns stay marked, so the next evaluateRootLp or separation round
 #     flushes them into the LP.  An infeasible domain is handled as the
-#     cutoff's is (tree weight 1, queue cleared), after which the root's
-#     next evaluateRootLp, or the main loop, ends the solve.
+#     cutoff's is (tree weight 1, queue cleared) and as the main loop's
+#     (lower bound raised to the incumbent's), after which the root's next
+#     evaluateRootLp ends it.  After the last point no evaluateRootLp may
+#     follow, so the root's tail (restart test, root node emplaced) is
+#     guarded on a feasible domain: with no node queued the solve ends
+#     after the root.  The guard covers a cutoff there too.
 #   - The export scans every column against the snapshot, not the changed
 #     list: the root flushes changed columns into its LP (and clears them)
 #     between query points.  One O(columns) pass per point, as the root's
@@ -1511,6 +1515,7 @@ void HighsMipSolverData::exchangeRootBounds() {
     if (getDomain().infeasible()) {
       pruned_treeweight = 1.0;
       nodequeue.clear();
+      updateLowerBound(std::min(kHighsInf, upper_bound));
       return;
     }
   }
@@ -1528,8 +1533,15 @@ void HighsMipSolverData::exchangeRootBounds() {
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
         "  // mip-concurrent #45: bounds at the root's query points.\n  if (external_solution_query_origin >=\n          kExternalMipSolutionQueryOriginEvaluateRootNode0 &&\n      external_solution_query_origin <=\n          kExternalMipSolutionQueryOriginEvaluateRootNode4)\n    exchangeRootBounds();\n${_anchor}"
         "the root's bound exchange in queryExternalSolution")
+    # Upstream text: the root's tail, after its last query point.
+    mc_replace_once(MIP_DATA_CONTENT
+        "  if (lower_bound <= upper_limit) {\n    if (!mipsolver.submip && mipsolver.options_mip_->mip_allow_restart &&\n"
+        "  // mip-concurrent #45: not on a domain emptied at the last query point.\n  if (lower_bound <= upper_limit && !getDomain().infeasible()) {\n    if (!mipsolver.submip && mipsolver.options_mip_->mip_allow_restart &&\n"
+        "the root's tail guarded on a feasible domain")
     mc_expect("${MIP_DATA_CONTENT}" "exchangeRootBounds()" 2 "HighsMipSolverData.cpp"
         "the root's bound exchange (#45)")
+    mc_expect("${MIP_DATA_CONTENT}" "lower_bound <= upper_limit && !getDomain().infeasible()" 1
+        "HighsMipSolverData.cpp" "the root's tail guard (#45)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
     message(STATUS "Applied the root's bound exchange (#45) to HighsMipSolverData.cpp")
 else()
