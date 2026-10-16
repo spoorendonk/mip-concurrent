@@ -215,7 +215,7 @@ TEST_CASE("a refused solution is followed by the next and never offered again", 
     REQUIRE(drain(hook, false) == std::vector<double>{5.0});
 
     // With `import_tries` 3, the best three, best first.
-    ExchangeSide capped(pool, 0, ObjSense::kMinimize, nullptr, false, false, 3);
+    ExchangeSide capped(pool, 0, ObjSense::kMinimize, {.import_tries = 3});
     const HighsExternalExchange capped_hook = capped.hook();
     REQUIRE(drain(capped_hook, true) == std::vector<double>{1.0, 2.0, 3.0});
     // A new version offers what was not refused, 4, 5, and the new 6.

@@ -158,29 +158,36 @@ TEST_CASE("parse_args takes the LNS time limit and the heuristic budgets", "[cli
     CHECK_FALSE(parse({"m.mps", "--fj-effort"}).has_value());
 }
 
-TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli]") {
+TEST_CASE("parse_args takes the paper's exchange ablations at equal threads", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->exchange);
+    CHECK(defaults->solution_exchange);
+    CHECK(defaults->bound_sharing == BoundSharing::kAll);
 
-    // Wherever either switch stands, and with the counts set to zero by hand.
-    for (const auto& alone : {parse({"m.mps", "--no-exchange", "--no-heuristics"}),
-                              parse({"--no-heuristics", "m.mps", "--fj", "2", "--no-exchange"}),
-                              parse({"m.mps", "--no-exchange", "--local-mip", "0", "--fj", "0"})}) {
-        REQUIRE(alone.has_value());
-        CHECK_FALSE(alone->exchange);
-        CHECK(alone->local_mip == 0);
-        CHECK(alone->fj == 0);
+    // Without solution exchange the heuristic workers stay, bounds too.
+    const auto no_solutions = parse({"m.mps", "--no-solution-exchange"});
+    REQUIRE(no_solutions.has_value());
+    CHECK_FALSE(no_solutions->solution_exchange);
+    CHECK(no_solutions->bound_sharing == BoundSharing::kAll);
+    CHECK(no_solutions->local_mip == 1);
+    CHECK(no_solutions->fj == 1);
+    // Without bound exchange, under either name, solutions stay.
+    for (const char* const flag : {"--no-bound-sharing", "--no-bound-exchange"}) {
+        const auto no_bounds = parse({"m.mps", flag});
+        REQUIRE(no_bounds.has_value());
+        CHECK(no_bounds->solution_exchange);
+        CHECK(no_bounds->bound_sharing == BoundSharing::kOff);
     }
-
-    // Heuristic workers only work through the exchange: refused, not
-    // dropped, and the error says how to race without them.
-    for (const auto& refused :
-         {parse({"m.mps", "--no-exchange"}), parse({"m.mps", "--no-exchange", "--fj", "0"}),
-          parse({"m.mps", "--no-exchange", "--local-mip", "0"})}) {
-        REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().contains("--no-heuristics"));
-    }
+    // Both, the heuristic workers kept unless dropped by hand.
+    const auto neither = parse({"--no-exchange", "m.mps"});
+    REQUIRE(neither.has_value());
+    CHECK_FALSE(neither->solution_exchange);
+    CHECK(neither->bound_sharing == BoundSharing::kOff);
+    CHECK(neither->local_mip == 1);
+    const auto alone = parse({"m.mps", "--no-exchange", "--no-heuristics"});
+    REQUIRE(alone.has_value());
+    CHECK(alone->local_mip == 0);
+    CHECK(alone->fj == 0);
 }
 
 TEST_CASE("parse_args turns bound sharing off on request and without the exchange", "[cli]") {
@@ -192,12 +199,7 @@ TEST_CASE("parse_args turns bound sharing off on request and without the exchang
     const auto off = parse({"--no-bound-sharing", "m.mps"});
     REQUIRE(off.has_value());
     CHECK(off->bound_sharing == BoundSharing::kOff);
-    CHECK(off->exchange);
-
-    // Bounds travel through the exchange: implied off, not refused.
-    const auto alone = parse({"m.mps", "--no-exchange", "--no-heuristics"});
-    REQUIRE(alone.has_value());
-    CHECK(alone->bound_sharing == BoundSharing::kOff);
+    CHECK(off->solution_exchange);
 }
 
 TEST_CASE("parse_args shares integer bounds only, or every tightening, on request", "[cli]") {
@@ -319,12 +321,22 @@ TEST_CASE("resolve_counts defaults the workers and the LNS seat", "[cli]") {
     CHECK(resolve({"m.mps"}, 3)->workers == 2);
     CHECK(resolve({"m.mps"}, 0)->workers == 1);
 
-    // One seat stays a HiGHS worker, and without the exchange LNS has no
-    // pool to work through.
+    // One seat stays a HiGHS worker, and without solution exchange the LNS
+    // seat is a default seat: the paper's ablation at equal threads.
     CHECK(resolve({"m.mps", "--workers", "1"})->lns == 0);
     CHECK(resolve({"m.mps"}, 1)->lns == 0);
     CHECK(resolve({"m.mps", "--workers", "2"})->lns == 1);
-    CHECK(resolve({"m.mps", "--no-exchange", "--no-heuristics"})->lns == 0);
+    CHECK(resolve({"m.mps", "--workers", "2"})->default_seats == 0);
+    for (const char* const flag : {"--no-solution-exchange", "--no-exchange"}) {
+        INFO(flag);
+        const auto ablation = resolve({"m.mps", flag});
+        REQUIRE(ablation.has_value());
+        CHECK(ablation->lns == 0);
+        CHECK(ablation->default_seats == 1);
+        CHECK(resolve({"m.mps", flag, "--workers", "1"})->default_seats == 0);
+        // An explicit --lns 0 leaves the last seat as the portfolio has it.
+        CHECK(resolve({"m.mps", flag, "--lns", "0"})->default_seats == 0);
+    }
     // LNS is its own switch: --no-heuristics drops LocalMIP and FJ only.
     CHECK(resolve({"m.mps", "--no-heuristics"})->lns == 1);
 }
@@ -344,8 +356,10 @@ TEST_CASE("LNS workers take seats and leave at least one HiGHS worker", "[cli]")
 
     CHECK_FALSE(parse({"m.mps", "--lns", "-1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--lns"}).has_value());
-    // Refused, not dropped, as the heuristic workers are.
-    const auto refused = parse({"m.mps", "--no-exchange", "--no-heuristics", "--lns", "1"});
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().contains("--lns"));
+    // Refused, not dropped: LNS works on the pool's solutions.
+    for (const char* const flag : {"--no-solution-exchange", "--no-exchange"}) {
+        const auto refused = parse({"m.mps", flag, "--lns", "1"});
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().contains("--lns"));
+    }
 }

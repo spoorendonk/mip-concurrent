@@ -165,8 +165,11 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& i
     if (arg == "--no-heuristics") {
         no_heuristics = true;
     } else if (arg == "--no-exchange") {
-        cli.exchange = false;
-    } else if (arg == "--no-bound-sharing") {
+        cli.solution_exchange = false;
+        cli.bound_sharing = BoundSharing::kOff;
+    } else if (arg == "--no-solution-exchange") {
+        cli.solution_exchange = false;
+    } else if (arg == "--no-bound-sharing" || arg == "--no-bound-exchange") {
         cli.bound_sharing = BoundSharing::kOff;
     } else if (arg == "--integer-bounds-only") {
         integers_only = true;
@@ -189,18 +192,12 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& i
 }
 
 // Reconciles the switches once every argument is read: `no_heuristics` and
-// the exchange imply what they turn off, and combinations the race cannot
-// run are refused.
+// `integers_only` imply what they set, and combinations the race cannot run
+// are refused.
 std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, bool integers_only) {
     if (no_heuristics) {
         cli.local_mip = 0;
         cli.fj = 0;
-    }
-    // Bounds travel through the exchange, so without it there is nothing to
-    // share them through; implied rather than refused, since no other
-    // variable of the ablation changes with it.
-    if (!cli.exchange) {
-        cli.bound_sharing = BoundSharing::kOff;
     }
     // Refused: asked for bounds the race does not share.
     if (integers_only) {
@@ -228,19 +225,12 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
             "--dual-worker-import-only changes who shares bounds, which --no-bound-sharing and "
             "--no-exchange turn off");
     }
-    // Refused, not implied: dropping the heuristic workers silently would
-    // change a second variable of the ablation behind the caller's back.
-    if (!cli.exchange && (cli.local_mip > 0 || cli.fj > 0)) {
+    // Without solution exchange the default is 0, so only an explicit count
+    // can ask for LNS workers there.
+    if (!cli.solution_exchange && cli.lns.value_or(0) > 0) {
         return std::unexpected(
-            "--no-exchange races the HiGHS workers alone, and LocalMIP and FJ workers only "
-            "work through the exchange: add --no-heuristics (or --local-mip 0 --fj 0)");
-    }
-    // Without the exchange the default is 0, so only an explicit count can
-    // ask for LNS workers there.
-    if (!cli.exchange && cli.lns.value_or(0) > 0) {
-        return std::unexpected(
-            "--no-exchange races the HiGHS workers alone, and LNS workers only work through the "
-            "exchange: drop --lns (or give --lns 0)");
+            "LNS workers only work on the pool's solutions, which --no-solution-exchange and "
+            "--no-exchange keep from every worker: drop --lns (or give --lns 0)");
     }
     return {};
 }
@@ -289,7 +279,9 @@ std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_
         cli.workers = std::max<std::size_t>(1, (std::size_t{hardware_threads} + 1) / 2);
     }
     if (!cli.lns) {
-        cli.lns = cli.workers >= 2 && cli.exchange ? 1 : 0;
+        const std::size_t slot = cli.workers >= 2 ? 1 : 0;
+        cli.lns = cli.solution_exchange ? slot : 0;
+        cli.default_seats = cli.solution_exchange ? 0 : slot;
     }
     if (*cli.lns >= cli.workers) {
         return std::unexpected(std::format(

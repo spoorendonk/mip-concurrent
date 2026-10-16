@@ -86,7 +86,9 @@ RestartSource pool_restart_source(ExchangePool& pool, double& seconds);
 // `on_new_best`, on this thread.  A
 // stalled search restarts from `pool.get_restart`: the pool's best or a
 // crossover of pooled solutions, falling back to the heuristic's own pool
-// and a fresh construction while the pool is empty.
+// and a fresh construction while the pool is empty.  Without
+// `config.reads_pool` it never restarts from the pool, and the FJ worker
+// turns to LocalMIP once FJ has found a solution itself (#68).
 //
 // `stop` is polled on the heuristic's own cadence (mip-heuristics'
 // `run_until_stopped`): LocalMIP every fixed amount of counted work, FJ in

@@ -186,7 +186,8 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
     std::println("time        {:.3f}", race.run_time_s);
     std::println("setup       {:.17g}", race.setup_time_s);
-    // Off, every worker's exchange counts above are zero by construction.
+    // Off, the workers only published to the pool: their import counts
+    // above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
     // `reconcile` refuses kAll without bound sharing.
     std::println("bound sharing {}{}", bound_sharing_name(bound_sharing),
@@ -255,6 +256,7 @@ int run(std::span<const std::string_view> args) {
     }
     // Always set by `resolve_counts` above.
     mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
+    mip_concurrent::add_default_seats(configs, cli->default_seats);
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
     for (WorkerConfig& config : configs) {
         config.import_tries = cli->import_tries;
@@ -262,14 +264,15 @@ int run(std::span<const std::string_view> args) {
             config.row_permutation = 0;
         }
         config.exports_bounds = cli->dual_worker_exports || !config.dual_worker;
+        config.reads_pool = cli->solution_exchange;
         if (cli->bound_import_any) {
             config.bound_strengthening = 0.0;
         }
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps,
+        *model, configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps,
         cli->bound_sharing, cli->heuristics, cli->dual_confinement);
-    print_result(race, configs, cli->exchange, cli->bound_sharing, cli->dual_confinement);
+    print_result(race, configs, cli->solution_exchange, cli->bound_sharing, cli->dual_confinement);
     return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }
 

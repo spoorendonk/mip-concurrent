@@ -233,6 +233,20 @@ void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns) {
     }
 }
 
+void add_default_seats(std::vector<WorkerConfig>& configs, std::size_t seats) {
+    if (configs.empty()) {
+        return;
+    }
+    const WorkerConfig& first = configs.front();
+    for (WorkerConfig& config :
+         std::span(configs).subspan(1).last(std::min(seats, configs.size() - 1))) {
+        config.name = first.name;
+        config.kind = first.kind;
+        config.options = first.options;
+        config.dual_worker = false;
+    }
+}
+
 void add_heuristic_workers(std::vector<WorkerConfig>& configs, std::size_t local_mip,
                            std::size_t fj, int base_seed) {
     configs.reserve(configs.size() + local_mip + fj);

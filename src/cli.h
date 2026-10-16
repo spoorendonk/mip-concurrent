@@ -17,7 +17,8 @@ inline constexpr std::string_view kUsage =
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
-    "                      [--no-exchange] [--no-bound-sharing] [--integer-bounds-only]\n"
+    "                      [--no-exchange] [--no-solution-exchange] [--no-bound-sharing]\n"
+    "                      [--integer-bounds-only]\n"
     "                      [--bound-import-any]\n"
     "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
     "                      [--import-tries n]\n"
@@ -41,20 +42,25 @@ inline constexpr std::string_view kUsage =
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
     "  --lns n         LNS workers in place of the last n of the k seats, so at least\n"
     "                  one HiGHS worker remains (default: 1 when k is 2 or more and\n"
-    "                  the exchange is on, else 0)\n"
+    "                  solutions are exchanged, else 0)\n"
     "  --local-mip n   LocalMIP worker threads beside the k workers (default: 1)\n"
     "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
     "                  (default: 1)\n"
     "  --no-heuristics neither LocalMIP nor FJ, whatever --local-mip and --fj say;\n"
     "                  LNS workers stay (--lns 0 drops them)\n"
-    "  --no-exchange   the ablation: each HiGHS worker races alone, sharing no\n"
-    "                  solutions; LNS, LocalMIP and FJ workers only work through the\n"
-    "                  exchange, so it is a usage error with --lns above 0, or without\n"
-    "                  --no-heuristics (or --local-mip 0 --fj 0)\n"
-    "  --no-bound-sharing\n"
-    "                  the ablation of Stage 4: the HiGHS workers share no variable\n"
-    "                  bounds, and every one keeps its dual presolve reductions and\n"
-    "                  symmetry handling; implied by --no-exchange\n"
+    "  --no-solution-exchange\n"
+    "                  the paper's ablation without solution exchange: every worker\n"
+    "                  still publishes to the pool, the race's record, but none reads\n"
+    "                  it (HiGHS imports no solution and no cutoff, LocalMIP and FJ\n"
+    "                  restart from their own best); the LNS seat a default HiGHS seat\n"
+    "                  instead, so the thread count stays; a usage error with --lns\n"
+    "                  above 0\n"
+    "  --no-bound-sharing, --no-bound-exchange\n"
+    "                  the paper's ablation without bound exchange: the HiGHS workers\n"
+    "                  share no variable bounds, and every one keeps its dual presolve\n"
+    "                  reductions and symmetry handling\n"
+    "  --no-exchange   both ablations at once (with --no-heuristics, the HiGHS\n"
+    "                  workers race alone)\n"
     "  --integer-bounds-only\n"
     "                  share the integer columns' bounds only (default: every\n"
     "                  column's, exactly, as SCIP shares them); a usage error\n"
@@ -176,11 +182,13 @@ struct CliArgs {
     // Heuristic worker threads beside the HiGHS workers.
     std::size_t local_mip = 1;
     std::size_t fj = 1;
-    // Whether the workers share solutions; off only without LNS and
-    // heuristic workers.
-    bool exchange = true;
-    // Which variable bounds the HiGHS workers share; none without the
-    // exchange.
+    // Whether the workers read the pool's solutions
+    // (`WorkerConfig::reads_pool`); every worker publishes to it either way.
+    bool solution_exchange = true;
+    // Of the k seats, those that take the first seat's settings in place of
+    // an LNS worker's (`add_default_seats`); set by `resolve_counts`.
+    std::size_t default_seats = 0;
+    // Which variable bounds the HiGHS workers share.
     BoundSharing bound_sharing = BoundSharing::kAll;
     // Which dual reductions bound sharing confines to the dual worker.
     DualConfinement dual_confinement = DualConfinement::kStrong;
@@ -202,8 +210,10 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
 
 // Resolves what `parse_args` leaves to the machine: `workers`, when not
 // given, to half of `hardware_threads` (at least 1), and `lns`, when not
-// given, to 1 when there are two workers or more and the exchange is on, else
-// to 0.  Refuses an `lns` that leaves no HiGHS worker.
+// given, to 1 when there are two workers or more and solutions are
+// exchanged, else to 0; without solution exchange that seat is a default
+// seat (`default_seats` 1) instead.  Refuses an `lns` that leaves no HiGHS
+// worker.
 std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_threads);
 
 }  // namespace mip_concurrent

@@ -14,17 +14,17 @@
 
 namespace mip_concurrent {
 
-ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds,
-                           bool export_bounds, bool continuous_bounds, std::size_t import_tries,
-                           double bound_strengthening)
+ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, const Options& options)
     : pool_(pool),
       worker_(worker),
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),
-      import_tries_(import_tries == 0 ? std::numeric_limits<std::size_t>::max() : import_tries),
-      bounds_(bounds),
-      export_bounds_(export_bounds && bounds != nullptr),
-      continuous_bounds_(continuous_bounds),
-      bound_strengthening_(bound_strengthening) {
+      import_tries_(options.import_tries == 0 ? std::numeric_limits<std::size_t>::max()
+                                              : options.import_tries),
+      bounds_(options.bounds),
+      export_bounds_(options.export_bounds && options.bounds != nullptr),
+      continuous_bounds_(options.continuous_bounds),
+      bound_strengthening_(options.bound_strengthening),
+      reads_pool_(options.reads_pool) {
     // A pull offers at most the pool's entries, so this is the most `offers_`
     // ever holds and HiGHS's poll never grows it.
     offers_.reserve(std::min(import_tries_, static_cast<std::size_t>(pool_.capacity())));
@@ -46,12 +46,14 @@ void ExchangeSide::publish(const HighsCallbackOutput& out) {
 
 HighsExternalExchange ExchangeSide::hook() {
     HighsExternalExchange hook;
-    hook.cutoff = &pool_.best_key_atomic();
-    hook.version = &pool_.version_atomic();
-    hook.pull = [this](double primal_key, std::vector<double>& x, double& objective) {
-        return pull(primal_key, x, objective);
-    };
-    hook.rejected = [this] { reject(); };
+    if (reads_pool_) {
+        hook.cutoff = &pool_.best_key_atomic();
+        hook.version = &pool_.version_atomic();
+        hook.pull = [this](double primal_key, std::vector<double>& x, double& objective) {
+            return pull(primal_key, x, objective);
+        };
+        hook.rejected = [this] { reject(); };
+    }
     if (bounds_ != nullptr) {
         hook.bound_version = &bounds_->version_atomic();
         hook.pull_bounds = [this](std::vector<HighsInt>& cols, std::vector<double>& lower,

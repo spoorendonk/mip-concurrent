@@ -282,6 +282,37 @@ TEST_CASE("heuristic workers follow the HiGHS workers", "[portfolio]") {
     CHECK(none.empty());
 }
 
+TEST_CASE("default seats take the last seats' places, never the first", "[portfolio]") {
+    // mip-concurrent #68: without solution exchange the LNS seat becomes a
+    // default branch-and-bound seat, as in the paper's Table 2.
+    // Seats a and b; b's options are a's less `presolve`.
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 2, 100);
+    configs[1].log_file = "worker_1.log";
+    const std::vector<WorkerConfig> seats = configs;
+    REQUIRE(names(seats[1].options) != names(seats[0].options));
+    mip_concurrent::add_default_seats(configs, 1);
+    CHECK(configs[0].name == seats[0].name);
+    CHECK(configs[1].name == seats[0].name);
+    CHECK(configs[1].kind == mip_concurrent::WorkerKind::kMip);
+    CHECK(names(configs[1].options) == names(seats[0].options));
+    CHECK(configs[1].seed == seats[1].seed);
+    CHECK(configs[1].row_permutation == seats[1].row_permutation);
+    CHECK(configs[1].log_file == "worker_1.log");
+    CHECK(configs.front().dual_worker);
+    CHECK_FALSE(configs[1].dual_worker);
+
+    std::vector<WorkerConfig> all = seats;
+    mip_concurrent::add_default_seats(all, 5);
+    CHECK(all.front().dual_worker);
+    for (std::size_t i = 1; i < all.size(); ++i) {
+        CHECK(all[i].name == seats[0].name);
+        CHECK_FALSE(all[i].dual_worker);
+    }
+    std::vector<WorkerConfig> none;
+    mip_concurrent::add_default_seats(none, 1);
+    CHECK(none.empty());
+}
+
 TEST_CASE("LNS workers take the last seats' places", "[portfolio]") {
     std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 3, 100);
     configs[2].log_file = "worker_2.log";

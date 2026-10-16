@@ -350,9 +350,15 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         // bound of its sits further inside what is feasible at the race's
         // tolerance (every worker's may cut off a point feasible only at
         // tolerance; see the patch's export notes).
-        exchange.emplace(*pool, worker, model.sense_, bounds,
-                         config.exports_bounds && at_race_tolerance, continuous_bounds,
-                         config.import_tries, config.bound_strengthening);
+        exchange.emplace(*pool, worker, model.sense_,
+                         ExchangeSide::Options{
+                             .bounds = bounds,
+                             .export_bounds = config.exports_bounds && at_race_tolerance,
+                             .continuous_bounds = continuous_bounds,
+                             .bound_strengthening = config.bound_strengthening,
+                             .import_tries = config.import_tries,
+                             .reads_pool = config.reads_pool,
+                         });
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);

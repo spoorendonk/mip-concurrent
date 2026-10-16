@@ -79,6 +79,13 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
 // dual worker if it was: that one is a MIP worker or none.
 void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns);
 
+// Gives the last `seats` of `configs`, never the first, the first's name and
+// options, as the paper's ablation without solution exchange turns its LNS
+// seat into a default branch-and-bound seat (Table 2, mip-concurrent #68):
+// each keeps its seed, row permutation and log file, and is not the dual
+// worker.
+void add_default_seats(std::vector<WorkerConfig>& configs, std::size_t seats);
+
 // Appends `local_mip` LocalMIP and `fj` FJ worker configs to `configs`,
 // after its HiGHS workers, named "local-mip" and "fj".  Worker i of the
 // whole list is seeded `base_seed` + i, wrapped to [0, 2^31).  A heuristic

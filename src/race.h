@@ -145,6 +145,12 @@ struct WorkerConfig {
     // max(min(upper - lower, |b|), 1e-3), as SCIP's SCIPsetIsLbBetter with
     // its numerics/boundstreps default (#63); 0 applies any tightening.
     double bound_strengthening = 0.05;
+    // Whether the worker reads the race's solution pool: a MIP worker its
+    // solutions and best objective (`ExchangeSide`), a LocalMIP or FJ
+    // worker its restarts (`run_heuristic_worker`).  Off, it only publishes
+    // to it, the pool then the race's record alone: the paper's ablation
+    // without solution exchange (mip-concurrent #68).
+    bool reads_pool = true;
 };
 
 enum class WorkerStatus {

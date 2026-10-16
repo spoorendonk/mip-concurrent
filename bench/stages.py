@@ -10,7 +10,7 @@ dependency (never copied into this repository):
 
 Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, at the
 default race's thread count (`--workers` + 2), run by the harness's own
-`run_benchmark.py`.  The race arms (`stage1` ... `stage4-importany`, see
+`run_benchmark.py`.  The race arms (`stage1` ... `stage4-noexchange`, see
 RACE_ARMS) run `mip-concurrent`, whose incumbent trace this driver turns into
 the harness's own `SolveResult`, so every arm is scored by the same harness
 functions.  `<stage>-aa` repeats a stage's main arm from the same binary
@@ -101,6 +101,8 @@ STAGE_ARMS = {
     "stage4-dualimport": ("--dual-worker-import-only",),
     "stage4-intbounds": ("--integer-bounds-only",),
     "stage4-importany": ("--bound-import-any",),
+    "stage4-nosolx": ("--no-solution-exchange",),
+    "stage4-noexchange": ("--no-exchange",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -133,6 +135,8 @@ COMPARISONS = (
     ("stage4", "stage4-dualimport"),
     ("stage4", "stage4-intbounds"),
     ("stage4", "stage4-importany"),
+    ("stage4", "stage4-nosolx"),
+    ("stage4", "stage4-noexchange"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes

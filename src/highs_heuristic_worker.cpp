@@ -56,10 +56,13 @@ public:
     // Its publishes, counted as a HiGHS worker's are; a heuristic imports
     // nothing, it restarts from the pool instead.
     [[nodiscard]] const ExchangeCounts& counts() const { return counts_; }
+    // Whether the heuristic's own pool has accepted any solution.
+    [[nodiscard]] bool found() const { return found_; }
 
 protected:
     void on_accept(double objective, const std::vector<double>& solution, int /*source*/,
                    const WorkerTrace& /*trace*/, size_t /*effort_at*/) override {
+        found_ = true;
         // Only a solution better than the pool's best is published, as the
         // paper's perpetual local search publishes (section 2.3: "better than
         // the current best one in the pool").  The pool has something better
@@ -96,6 +99,7 @@ private:
     const int worker_;
     const std::function<void()>& on_new_best_;
     double best_objective_ = std::numeric_limits<double>::infinity();
+    bool found_ = false;
     std::vector<double> best_;
     ExchangeCounts counts_;
 };
@@ -171,7 +175,11 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     // Both run on this thread: mip-heuristics runs the one slot on its
     // caller's thread.
     double pool_read_s = 0.0;
-    const RestartSource from_pool = pool_restart_source(pool, pool_read_s);
+    // Without solution exchange (#68) the worker restarts as with an empty
+    // pool: from its heuristic's own pool, its own best solutions.
+    const RestartSource from_pool =
+        config.reads_pool ? pool_restart_source(pool, pool_read_s)
+                          : [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
     const uint32_t base_seed = heuristic_base_seed(config.seed);
     // A model without nonzeros gives every effort a budget of no work: no
     // effort is at fault, so the worker ends as one that cannot search the
@@ -198,14 +206,18 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
 
     bool ran_fj = false;
     if (fj_first) {
-        // FJ until the pool holds a solution, from any worker: the
-        // terminator is polled between attempts.
-        const ExecutionContext fj_exec{.num_workers = 1,
-                                       .base_seed = base_seed,
-                                       .deadline = {},
-                                       .log_options = options.log_options,
-                                       .terminator = [&pool] { return pool.version() > 0; },
-                                       .stop = &stopped};
+        // FJ until the pool holds a solution, from any worker, or without
+        // solution exchange until FJ found one itself: the terminator is
+        // polled between attempts.
+        const bool reads_pool = config.reads_pool;
+        const ExecutionContext fj_exec{
+            .num_workers = 1,
+            .base_seed = base_seed,
+            .deadline = {},
+            .log_options = options.log_options,
+            .terminator = [&pool, &sink,
+                           reads_pool] { return reads_pool ? pool.version() > 0 : sink.found(); },
+            .stop = &stopped};
         static_cast<void>(
             fj::run_until_stopped(view, *fj_budget, fj_exec, /*worker=*/0, from_pool, sink));
         ran_fj = true;

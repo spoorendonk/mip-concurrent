@@ -546,6 +546,33 @@ TEST_CASE("a race sharing bounds keeps bell5's optimum", "[highs][race][bounds]"
     }
 }
 
+TEST_CASE("a race without solution exchange only records the workers' solutions", "[highs][race]") {
+    // mip-concurrent #68, the paper's ablation: every worker publishes to the
+    // pool, so the race still reports its best and stops on its gap, but no
+    // HiGHS worker imports a solution or a cutoff, and the heuristic workers
+    // restart from their own best.
+    const std::string name = GENERATE("flugpl", "egout");
+    INFO(name);
+    const HighsLp model = read(kInstancesDir + "/" + name + ".mps");
+    std::vector<WorkerConfig> configs = seeded_configs(3);
+    mip_concurrent::add_heuristic_workers(configs, 1, 1, 0);
+    for (WorkerConfig& config : configs) {
+        config.reads_pool = false;
+    }
+    const RaceResult race = mip_concurrent::race_highs(model, configs, 30.0, {});
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(is_feasible(model, race.solution));
+    CHECK_FALSE(race.trace.empty());
+    for (const WorkerResult& result : race.workers) {
+        INFO(result.detail);
+        CHECK(result.exchange.imported == 0);
+        CHECK(result.exchange.import_rejected == 0);
+        CHECK(result.exchange.cutoffs == 0);
+        CHECK(result.exchange.polls == 0);
+        CHECK(result.exchange.pool_read_s == 0.0);
+    }
+}
+
 TEST_CASE("a race without exchange shares no bounds", "[highs][race][bounds]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     const RaceResult race =
