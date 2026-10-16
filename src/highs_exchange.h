@@ -15,6 +15,27 @@
 
 namespace mip_concurrent {
 
+// How an `ExchangeSide` exchanges (outside the class, so it can be a
+// default argument of its constructor).
+struct ExchangeOptions {
+    // With `bounds`, the worker shares bounds through it, exporting only
+    // if `export_bounds`, and continuous columns' only if
+    // `continuous_bounds`; `bounds` must outlive the run.
+    // `bound_strengthening` is the hook's
+    // (`WorkerConfig::bound_strengthening`).
+    BoundPool* bounds = nullptr;
+    bool export_bounds = false;
+    bool continuous_bounds = false;
+    double bound_strengthening = 0.0;
+    // Caps the pooled solutions one change of the pool's version offers;
+    // 0 is no cap.
+    std::size_t import_tries = 0;
+    // Off, the hook carries neither the pool's version nor its best as a
+    // cutoff, so HiGHS never polls the pool: the worker only publishes
+    // to it, the record of a race without solution exchange (#68).
+    bool reads_pool = true;
+};
+
 // One worker's side of the solution exchange.
 //
 // Out of the worker: HiGHS's improving-solution callback hands each new
@@ -78,26 +99,8 @@ namespace mip_concurrent {
 // lock.  Nothing here is shared; the pool is.
 class ExchangeSide {
 public:
-    struct Options {
-        // With `bounds`, the worker shares bounds through it, exporting only
-        // if `export_bounds`, and continuous columns' only if
-        // `continuous_bounds`; `bounds` must outlive the run.
-        // `bound_strengthening` is the hook's
-        // (`WorkerConfig::bound_strengthening`).
-        BoundPool* bounds = nullptr;
-        bool export_bounds = false;
-        bool continuous_bounds = false;
-        double bound_strengthening = 0.0;
-        // Caps the pooled solutions one change of the pool's version offers;
-        // 0 is no cap.
-        std::size_t import_tries = 0;
-        // Off, the hook carries neither the pool's version nor its best as a
-        // cutoff, so HiGHS never polls the pool: the worker only publishes
-        // to it, the record of a race without solution exchange (#68).
-        bool reads_pool = true;
-    };
-
-    ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, const Options& options = {});
+    ExchangeSide(ExchangePool& pool, int worker, ObjSense sense,
+                 const ExchangeOptions& options = {});
 
     // kCallbackMipImprovingSolution: a new incumbent, postsolved to the
     // original space, with HiGHS's own objective for it.  That objective is

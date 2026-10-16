@@ -14,7 +14,8 @@
 
 namespace mip_concurrent {
 
-ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, const Options& options)
+ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense,
+                           const ExchangeOptions& options)
     : pool_(pool),
       worker_(worker),
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),

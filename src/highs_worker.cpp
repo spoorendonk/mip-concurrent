@@ -351,7 +351,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         // tolerance (every worker's may cut off a point feasible only at
         // tolerance; see the patch's export notes).
         exchange.emplace(*pool, worker, model.sense_,
-                         ExchangeSide::Options{
+                         ExchangeOptions{
                              .bounds = bounds,
                              .export_bounds = config.exports_bounds && at_race_tolerance,
                              .continuous_bounds = continuous_bounds,

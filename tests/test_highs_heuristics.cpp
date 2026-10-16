@@ -180,6 +180,33 @@ TEST_CASE("an FJ worker hands over to LocalMIP once the pool has a solution",
     CHECK(race.pool.best_objective() < first_objective);
 }
 
+TEST_CASE("an FJ worker that does not read the pool hands over on its own solution",
+          "[heuristics][race]") {
+    // mip-concurrent #68's ablation: the FJ phase ends on FJ's own first
+    // solution, not on the pool's, and LocalMIP restarts from the worker's
+    // own best.  The stop comes from the worker's second new best, which only
+    // LocalMIP can publish: FJ ends at its first.
+    Race race(read(kInstancesDir + "/egout.mps"));
+    WorkerConfig config = heuristic(WorkerKind::kFj);
+    config.reads_pool = false;
+    std::stop_source stop;
+    int new_bests = 0;
+    WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_heuristic_worker(race.heuristics, config, stop.get_token(),
+                                                      race.pool, /*worker=*/0, [&] {
+                                                          if (++new_bests == 2) {
+                                                              stop.request_stop();
+                                                          }
+                                                      });
+    }).join();
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kStopped);
+    CHECK(result.detail == "fj, then local-mip");
+    CHECK(result.exchange.pool_read_s == 0.0);
+    CHECK(is_feasible(race.lp, result.solution));
+}
+
 TEST_CASE("a stop requested before the start ends a heuristic worker at once",
           "[heuristics][race]") {
     Race race(read(kInstancesDir + "/egout.mps"));
