@@ -1,0 +1,89 @@
+#pragma once
+
+// FJ and LocalMIP inside a HiGHS worker's own search (mip-concurrent #66), as
+// the B&B seats of Race, Exchange, Improve (Mexi & Rehfeldt, section 2.1) and
+// of SCIP 11's concurrent solver run feasibility jump and local search.
+// Worker adapter, like highs_worker.h: it includes HiGHS and mip-heuristics'
+// core.
+
+#include "heuristic_context.h"
+#include "lp_data/HighsCallback.h"
+#include "lp_data/HighsLp.h"
+#include "lp_data/HighsOptions.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace mip_concurrent {
+
+// This repository's HiGHS patch calls the hook (`HighsLocalSearchHook`)
+// before every run's root node, the first and each restart's, and, by
+// `mip_local_search_freq`, at nodes in the tree (see the patch script).  Each
+// call runs FJ, then LocalMIP, one mip-heuristics slot each on the worker's
+// own thread, over the presolved model within the bounds HiGHS hands over,
+// and offers what they find to HiGHS as its own heuristics' solutions; its
+// improving-solution callback then publishes them to the race like any other
+// incumbent.  Following SCIP's feasjump and localsearch (heur_feasjump.c,
+// heur_localsearch.c), each stops at its first solution or after an effort
+// without progress:
+// - FJ starts afresh (SCIP's `useinitialsol` is false for it) and stops at
+//   its first feasible solution, whether HiGHS takes it or not (`maxsols`
+//   1; SCIP also stops on a rejection), or after `kFjPatience` x nnz of its
+//   effort without improving.
+// - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
+//   solutions better than it (SCIP's objective target, the cutoff); it stops
+//   at the first, or after `kLocalMipPatience` x (nnz + the objective's
+//   nonzeros) of its effort without improving.
+// Our readings where the two differ:
+// - mip-heuristics' effort units (FJ steps, LocalMIP coefficient accesses)
+//   stand in for SCIP's.
+// - Patience restarts on a better solution of the call's own, not on a 10%
+//   drop in violated rows.  For LocalMIP, which starts from the incumbent
+//   and searches below it, that is SCIP's rule (the cutoff is its one
+//   violated row).  For FJ, which starts afresh, it is far stricter: before
+//   its first solution the patience is its whole run, and FJ rarely finds
+//   one in 128 x nnz.  mip-heuristics' core has no gate on FJ's violations
+//   alone yet (its worker also retires on effort without a better
+//   solution); github.com/spoorendonk/mip-heuristics/issues/191 adds one.
+// - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
+// - LocalMIP never restarts from where the previous call ended (SCIP's
+//   `useterminalsol`): the core does not hand that point back.
+// HiGHS's terminator and time limit are polled between the core's attempts,
+// a tenth of a patience each.
+//
+// Not thread-safe: one per worker, used on its thread.  `hook` holds this
+// by reference, so it must outlive the run.
+class SeatLocalSearch {
+public:
+    // SCIP's `maxeffortfac` for feasjump and localsearch.
+    static constexpr std::size_t kFjPatience = 128;
+    static constexpr std::size_t kLocalMipPatience = 256;
+
+    // `seed` is the worker's; `feastol` its `mip_feasibility_tolerance`,
+    // `epsilon` HiGHS's `small_matrix_value`.
+    SeatLocalSearch(int seed, double feastol, double epsilon);
+
+    [[nodiscard]] HighsLocalSearchHook hook();
+
+    // The hook's `run` (see `HighsLocalSearchHook`); `depth` is not read.
+    void run(const HighsLp& model, const std::vector<double>& col_lower,
+             const std::vector<double>& col_upper, const std::vector<double>& incumbent,
+             const std::function<bool()>& stopped,
+             const std::function<bool(const std::vector<double>&, bool)>& submit);
+
+private:
+    // A log sink with output off, for the core's solvers.
+    HighsOptions quiet_;
+    // The model with the call's bounds, and the view's storage over it,
+    // reused from call to call.
+    HighsLp model_;
+    ProblemStorage storage_;
+    std::uint32_t seed_;
+    std::uint32_t calls_ = 0;
+    double feastol_;
+    double epsilon_;
+};
+
+}  // namespace mip_concurrent

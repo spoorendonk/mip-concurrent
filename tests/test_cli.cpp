@@ -363,3 +363,13 @@ TEST_CASE("LNS workers take seats and leave at least one HiGHS worker", "[cli]")
         CHECK(refused.error().contains("--lns"));
     }
 }
+
+TEST_CASE("parse_args turns the seats' own local search off on request", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->seat_local_search);
+    const auto off = parse({"--no-seat-local-search", "m.mps"});
+    REQUIRE(off.has_value());
+    CHECK_FALSE(off->seat_local_search);
+    CHECK(std::string_view(mip_concurrent::kUsage).contains("--no-seat-local-search"));
+}

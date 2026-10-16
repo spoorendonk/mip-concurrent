@@ -57,7 +57,11 @@ bool runs_chain(const WorkerConfig& seat) {
 
 TEST_CASE("the built-in portfolio's eight seats are valid HiGHS options", "[portfolio][highs]") {
     const Portfolio portfolio = built_in();
-    CHECK(portfolio.common.empty());
+    // FJ and LocalMIP at every seat's roots (#66).
+    REQUIRE(portfolio.common.size() == 1);
+    CHECK(portfolio.common[0].name == "mip_local_search_freq");
+    CHECK(portfolio.common[0].value == "0");
+    CHECK(mip_concurrent::check_options(portfolio.common).has_value());
     std::vector<std::string> names;
     for (const WorkerConfig& seat : portfolio.seats) {
         INFO(seat.name);
@@ -82,7 +86,8 @@ TEST_CASE("the built-in seats set exactly their documented options", "[portfolio
     };
     const Options feasibility = {{"mip_heuristic_effort", "0.2"},
                                  {"mip_allow_cut_separation_at_nodes", "false"},
-                                 {"mip_pscost_minreliable", "0"}};
+                                 {"mip_pscost_minreliable", "0"},
+                                 {"mip_local_search_freq", "20"}};
     const std::vector<std::pair<std::string, Options>> expected = {
         {"default", {}},
         {"feasibility", feasibility},

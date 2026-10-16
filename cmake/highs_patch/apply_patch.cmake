@@ -60,7 +60,8 @@ endif()
 # Version 13: strong dual reductions switchable apart from weak ones (#46).
 # Version 14: continuous bounds shared exactly, and SCIP's
 #            bound-strengthening filter on imports (#63).
-set(PATCH_VERSION "14")
+# Version 15: the local search hook at the root and in the tree (#66).
+set(PATCH_VERSION "15")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -1953,4 +1954,226 @@ if(_found EQUAL -1)
     message(STATUS "Applied implied-bound probing's poll of the stop (#65) to HighsImplications.cpp")
 else()
     message(STATUS "Implied-bound probing's poll of the stop (#65) already in HighsImplications.cpp, skipping")
+endif()
+
+# ── Local search at the root and in the tree (#66) ──
+# SCIP 11 runs feasjump and localsearch (heur_feasjump.c, heur_localsearch.c:
+# frequency 0, timing BEFORENODE) before the root node of every run, so again
+# after each restart, and its aggressive heuristic emphasis, the two
+# feasibility seats of concurrent SCIP, at every node whose depth is a
+# multiple of 20 (paramset.c).  Here the top-level MIP solver calls an
+# outside hook (HighsLocalSearchHook, set with Highs::setLocalSearchHook) at
+# the same points, by the option mip_local_search_freq with SCIP's `freq`
+# reading: -1 never, 0 the root only, k > 0 also every node at a positive
+# multiple of k below it.  Unset, nothing runs, so plain HiGHS is unchanged.
+# The hook gets the presolved model, the domain's bounds, the incumbent and
+# hands solutions back through trySolution, tagged FJ or LocalMIP.
+#
+# Where: at the top of evaluateRootNode's restart label, after its
+# external-solution query, which every run's root passes (the first, a root
+# restart's goto, and a tree restart through HighsMipSolver::run's restart
+# label); in HighsSearch::dive once a node is evaluated and still open, not in
+# a heuristic's dive.  SCIP's BEFORENODE is before the node's propagation and
+# LP; after evaluation the node's bounds are propagated and a pruned node
+# costs nothing, which is our reading.  Never in a sub-MIP (SCIP runs them in
+# sub-SCIPs too) or under the parallel lock, as the exchange poll.
+set(_key "mip-concurrent #66")
+file(READ "${HOPTIONS_H}" HOPTIONS_CONTENT)
+string(FIND "${HOPTIONS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HOPTIONS_CONTENT
+      "  HighsInt mip_pscost_minreliable;\n"
+      "  HighsInt mip_pscost_minreliable;\n  HighsInt mip_local_search_freq;  // ${_key}\n"
+      "the local search option's member (#66)")
+    mc_replace_once(HOPTIONS_CONTENT
+      "        mip_pscost_minreliable(0),\n"
+      "        mip_pscost_minreliable(0),\n        mip_local_search_freq(-1),\n"
+      "the local search option's initialiser (#66)")
+    set(_anchor "        advanced, &mip_pscost_minreliable, 0, 8, kHighsIInf);\n    records.push_back(record_int);\n")
+    mc_replace_once(HOPTIONS_CONTENT "${_anchor}"
+      "${_anchor}\n    // ${_key}\n    record_int = new OptionRecordInt(\n        \"mip_local_search_freq\",\n        \"Depth frequency of the local search hook: -1 never, 0 at the root \"\n        \"only, k > 0 also at every node whose depth is a multiple of k\",\n        advanced, &mip_local_search_freq, -1, -1, kHighsIInf);\n    records.push_back(record_int);\n"
+      "the local search option's record (#66)")
+    mc_expect("${HOPTIONS_CONTENT}" "mip_local_search_freq" 4 "HighsOptions.h"
+        "the local search option (#66)")
+    file(WRITE "${HOPTIONS_H}" "${HOPTIONS_CONTENT}")
+    message(STATUS "Applied the local search option (#66) to HighsOptions.h")
+else()
+    message(STATUS "Local search option (#66) already in HighsOptions.h, skipping")
+endif()
+
+file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
+string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_struct [=[
+class HighsLp;
+
+// mip-concurrent #66: local search the top-level MIP solver runs before each
+// run's root node and, by mip_local_search_freq, at nodes in the tree, set
+// with Highs::setLocalSearchHook; an empty `run` turns it off.  Everything is
+// the solver thread's: it calls `run` and writes the statistics, which the
+// owner reads once the run has returned.
+struct HighsLocalSearchHook {
+  // Called with the presolved model, the column bounds to search within (the
+  // global domain's at the root, the node's in the tree), the incumbent in
+  // the presolved space (empty for none), the node's depth below the root (0
+  // for the root), `stopped`, the solver's terminator and time limit, to be
+  // polled, and `submit`, which offers a solution of the presolved model as
+  // found by FJ (`local_mip` false) or LocalMIP, and returns whether it
+  // became the incumbent.
+  std::function<void(
+      const HighsLp& model, const std::vector<double>& col_lower,
+      const std::vector<double>& col_upper,
+      const std::vector<double>& incumbent, HighsInt depth,
+      const std::function<bool()>& stopped,
+      const std::function<bool(const std::vector<double>& x, bool local_mip)>&
+          submit)>
+      run;
+  // Calls at a root and in the tree, solutions that became the incumbent,
+  // and the seconds spent in `run`.
+  int64_t root_calls = 0;
+  int64_t tree_calls = 0;
+  int64_t solutions = 0;
+  double time = 0.0;
+};
+
+struct HighsCallback {
+]=])
+    mc_replace_once(CALLBACK_H_CONTENT "struct HighsCallback {\n" "${_struct}"
+        "HighsLocalSearchHook")
+    mc_replace_once(CALLBACK_H_CONTENT "  HighsCallbackInput data_in;\n"
+        "  HighsCallbackInput data_in;\n  // ${_key}: see HighsLocalSearchHook.\n  HighsLocalSearchHook local_search;\n"
+        "HighsCallback::local_search")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 2 "HighsCallback.h"
+        "the local search hook (#66)")
+    file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
+    message(STATUS "Applied the local search hook (#66) to HighsCallback.h")
+else()
+    message(STATUS "Local search hook (#66) already in HighsCallback.h, skipping")
+endif()
+
+file(READ "${HIGHS_H}" HIGHS_H_CONTENT)
+string(FIND "${HIGHS_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  HighsStatus stopCallback(const HighsCallbackType callback_type);\n")
+    set(_methods [=[
+
+  /**
+   * @brief mip-concurrent #66: set the local search hook the MIP solver calls
+   * (see HighsLocalSearchHook), and read it back, statistics included, once
+   * the run has returned
+   */
+  void setLocalSearchHook(HighsLocalSearchHook hook) {
+    callback_.local_search = std::move(hook);
+  }
+  const HighsLocalSearchHook& getLocalSearchHook() const {
+    return callback_.local_search;
+  }
+]=])
+    mc_replace_once(HIGHS_H_CONTENT "${_anchor}" "${_anchor}${_methods}" "Highs::setLocalSearchHook")
+    mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the local search hook's setter (#66)")
+    file(WRITE "${HIGHS_H}" "${HIGHS_H_CONTENT}")
+    message(STATUS "Applied the local search hook's setter (#66) to Highs.h")
+else()
+    message(STATUS "Local search hook's setter (#66) already in Highs.h, skipping")
+endif()
+
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+string(FIND "${MIP_DATA_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      const ExternalMipSolutionQueryOrigin external_solution_query_origin);\n")
+    mc_replace_once(MIP_DATA_H_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the local search hook at `depth` below the root (0: the\n  // root) within `domain`; true when it found a new incumbent.\n  bool runLocalSearchHook(const HighsDomain& domain, HighsInt depth);\n"
+        "HighsMipSolverData::runLocalSearchHook")
+    mc_expect("${MIP_DATA_H_CONTENT}" "${_key}" 1 "HighsMipSolverData.h"
+        "the local search hook's declaration (#66)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the local search hook's declaration (#66) to HighsMipSolverData.h")
+else()
+    message(STATUS "Local search hook's declaration (#66) already in HighsMipSolverData.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #66: SCIP's heuristic frequency: every root at a frequency
+// of 0 or more, a node at a positive multiple of a positive one.  The
+// <chrono> include is the #15/#16 block's.
+bool HighsMipSolverData::runLocalSearchHook(const HighsDomain& domain,
+                                            HighsInt depth) {
+  HighsLocalSearchHook& hook = mipsolver.callback_->local_search;
+  const HighsInt freq = mipsolver.options_mip_->mip_local_search_freq;
+  if (!hook.run || mipsolver.submip || parallelLockActive() || freq < 0 ||
+      (depth > 0 && (freq == 0 || depth % freq != 0)) ||
+      domain.infeasible() || terminatorTerminated())
+    return false;
+  const auto start = std::chrono::steady_clock::now();
+  ++(depth == 0 ? hook.root_calls : hook.tree_calls);
+  const double upper_before = upper_limit;
+  const std::function<bool()> stopped = [this] {
+    return terminatorTerminated() ||
+           mipsolver.timer_.read() >= mipsolver.options_mip_->time_limit;
+  };
+  const std::function<bool(const std::vector<double>&, bool)> submit =
+      [this, &hook](const std::vector<double>& x, bool local_mip) {
+        const bool taken = trySolution(
+            x, local_mip ? kSolutionSourceLocalMIP : kSolutionSourceFJ);
+        hook.solutions += taken;
+        return taken;
+      };
+  hook.run(*mipsolver.model_, domain.col_lower_, domain.col_upper_, incumbent,
+           depth, stopped, submit);
+  hook.time += std::chrono::duration<double>(
+                   std::chrono::steady_clock::now() - start)
+                   .count();
+  return upper_limit < upper_before;
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "HighsMipSolverData::runLocalSearchHook's definition")
+    set(_anchor "        kExternalMipSolutionQueryOriginEvaluateRootNode0);\n")
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
+        "${_anchor}\n  // ${_key}: FJ and LocalMIP before every run's root node.\n  runLocalSearchHook(getDomain(), 0);\n"
+        "the root's local search (#66)")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 2 "HighsMipSolverData.cpp"
+        "the local search hook's definition and root call (#66)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the local search hook (#66) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Local search hook (#66) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# A new incumbent from the hook can prune the node, as the #15/#16 poll's
+# cutoff does just above it, with the same checks.
+file(READ "${MIP_DIR}/HighsSearch.cpp" SEARCH_CONTENT)
+string(FIND "${SEARCH_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "    if (checkLimits(nnodes)) return result;\n")
+    set(_call [=[
+    // mip-concurrent #66: FJ and LocalMIP at this node's depth.
+    if (result == NodeResult::kOpen && !inheuristic &&
+        mipsolver.mipdata_->runLocalSearchHook(localdom,
+                                               getCurrentDepth() - 1)) {
+      NodeData& currnode = nodestack.back();
+      if (currnode.lower_bound > getCutoffBound()) {
+        addBoundExceedingConflict();
+        mipsolver.mipdata_->debugSolution.nodePruned(localdom);
+        treeweight += std::ldexp(1.0, 1 - getCurrentDepth());
+        currnode.opensubtrees = 0;
+        result = NodeResult::kBoundExceeding;
+      } else if (currnode.lower_bound > getOptimalityLimit()) {
+        addBoundExceedingConflict();
+        result = NodeResult::kSubOptimal;
+      }
+    }
+
+]=])
+    mc_replace_once(SEARCH_CONTENT "${_anchor}" "${_call}${_anchor}" "the local search in HighsSearch::dive")
+    mc_expect("${SEARCH_CONTENT}" "${_key}" 1 "HighsSearch.cpp" "the dive's local search (#66)")
+    file(WRITE "${MIP_DIR}/HighsSearch.cpp" "${SEARCH_CONTENT}")
+    message(STATUS "Applied the dive's local search (#66) to HighsSearch.cpp")
+else()
+    message(STATUS "Dive's local search (#66) already in HighsSearch.cpp, skipping")
 endif()

@@ -246,6 +246,9 @@ int run(std::span<const std::string_view> args) {
 
     std::vector<WorkerConfig> configs =
         mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
+    if (!cli->seat_local_search) {
+        mip_concurrent::drop_seat_local_search(configs);
+    }
     if (!cli->log_dir.empty()) {
         // The k seats only, LNS included: a LocalMIP or FJ worker writes no
         // log.

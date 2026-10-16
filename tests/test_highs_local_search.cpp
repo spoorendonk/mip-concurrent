@@ -1,0 +1,247 @@
+// FJ and LocalMIP inside HiGHS's own search (#66): the patch's hook and its
+// option, driven with a counting hook, and `SeatLocalSearch`, the adapter
+// behind it.  Every run is bounded by nodes or by the heuristics' effort,
+// never by the clock.
+
+#include "feasibility.h"
+#include "Highs.h"
+#include "highs_local_search.h"
+#include "highs_worker.h"
+#include "instances.h"
+#include "race.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using mip_concurrent::SeatLocalSearch;
+using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerKind;
+
+namespace {
+
+const std::string kInstancesDir = kInstancesPath;
+constexpr double kSmallMatrixValue = 1e-9;
+
+HighsLp read(const std::string& name) {
+    auto model = mip_concurrent::read_model(kInstancesDir + "/" + name);
+    REQUIRE(model.has_value());
+    return *model;
+}
+
+// What one call of the hook saw.
+struct Call {
+    HighsInt depth = 0;
+    bool sizes_match = false;
+};
+
+// Solves `model` single-threaded on a thread of its own (HiGHS's scheduler
+// is thread-local) with `freq` and `hook`, presolve off so the hook's model
+// is `model` itself, the mip-heuristics presolve chain off, and at most
+// `max_nodes` nodes; returns the hook as the run left it.
+HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearchHook hook,
+                           HighsInt max_nodes) {
+    HighsLocalSearchHook after;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("random_seed", HighsInt{0});
+        highs.setOptionValue("presolve", "off");
+        highs.setOptionValue("mip_heuristic_fj_effort", 0.0);
+        highs.setOptionValue("mip_heuristic_fpr_effort", 0.0);
+        highs.setOptionValue("mip_heuristic_local_mip_effort", 0.0);
+        highs.setOptionValue("mip_max_nodes", max_nodes);
+        REQUIRE(highs.setOptionValue("mip_local_search_freq", freq) == HighsStatus::kOk);
+        REQUIRE(highs.passModel(model) != HighsStatus::kError);
+        highs.setLocalSearchHook(std::move(hook));
+        REQUIRE(highs.run() != HighsStatus::kError);
+        after = highs.getLocalSearchHook();
+    }).join();
+    return after;
+}
+
+// A hook that records its calls and finds nothing.
+HighsLocalSearchHook counting(std::vector<Call>& calls) {
+    HighsLocalSearchHook hook;
+    hook.run = [&calls](const HighsLp& model, const std::vector<double>& lower,
+                        const std::vector<double>& upper, const std::vector<double>& incumbent,
+                        HighsInt depth, const std::function<bool()>& /*stopped*/,
+                        const std::function<bool(const std::vector<double>&, bool)>& /*submit*/) {
+        const auto ncol = static_cast<std::size_t>(model.num_col_);
+        calls.push_back({.depth = depth,
+                         .sizes_match = lower.size() == ncol && upper.size() == ncol &&
+                                        (incumbent.empty() || incumbent.size() == ncol)});
+    };
+    return hook;
+}
+
+// What `SeatLocalSearch` handed to `submit`.
+struct Submitted {
+    std::vector<double> x;
+    bool local_mip = false;
+    // The incumbent's objective when it was offered; +inf for none.
+    double incumbent_objective = 0.0;
+};
+
+double objective(const HighsLp& model, const std::vector<double>& x) {
+    double value = model.offset_;
+    for (HighsInt j = 0; j < model.num_col_; ++j) {
+        value += model.col_cost_[j] * x[j];
+    }
+    return value;
+}
+
+}  // namespace
+
+TEST_CASE("the local search hook runs at the root and at depth multiples of its frequency",
+          "[highs][local-search]") {
+    const HighsLp model = read("flugpl.mps");
+    std::vector<Call> calls;
+    const HighsLocalSearchHook after = solve(model, 3, counting(calls), 2000);
+    REQUIRE_FALSE(calls.empty());
+    CHECK(calls.front().depth == 0);
+    std::int64_t roots = 0;
+    std::int64_t tree = 0;
+    for (const Call& call : calls) {
+        INFO(call.depth);
+        CHECK(call.sizes_match);
+        CHECK(call.depth % 3 == 0);
+        ++(call.depth == 0 ? roots : tree);
+    }
+    CHECK(tree > 0);
+    CHECK(after.root_calls == roots);
+    CHECK(after.tree_calls == tree);
+    CHECK(after.solutions == 0);
+}
+
+TEST_CASE("the local search hook runs at the root only at frequency 0", "[highs][local-search]") {
+    std::vector<Call> calls;
+    const HighsLocalSearchHook after = solve(read("flugpl.mps"), 0, counting(calls), 2000);
+    REQUIRE_FALSE(calls.empty());
+    for (const Call& call : calls) {
+        CHECK(call.depth == 0);
+    }
+    CHECK(after.tree_calls == 0);
+    CHECK(std::cmp_equal(after.root_calls, calls.size()));
+}
+
+TEST_CASE("the local search hook never runs at HiGHS's default frequency",
+          "[highs][local-search]") {
+    std::vector<Call> calls;
+    const HighsLocalSearchHook after = solve(read("flugpl.mps"), -1, counting(calls), 2000);
+    CHECK(calls.empty());
+    CHECK(after.root_calls + after.tree_calls == 0);
+}
+
+TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only better ones",
+          "[highs][local-search]") {
+    const HighsLp model = read("p0548.mps");
+    std::vector<Submitted> submitted;
+    // Owned by the solve's thread: the hook runs there, and `run` is called
+    // through it on that thread.
+    std::unique_ptr<SeatLocalSearch> search;
+    HighsLocalSearchHook hook;
+    hook.run = [&](const HighsLp& presolved, const std::vector<double>& lower,
+                   const std::vector<double>& upper, const std::vector<double>& incumbent,
+                   HighsInt /*depth*/, const std::function<bool()>& stopped,
+                   const std::function<bool(const std::vector<double>&, bool)>& submit) {
+        if (!search) {
+            search = std::make_unique<SeatLocalSearch>(0, kFeasTol, kSmallMatrixValue);
+        }
+        const auto recording = [&](const std::vector<double>& x, bool local_mip) {
+            submitted.push_back({.x = x,
+                                 .local_mip = local_mip,
+                                 .incumbent_objective = incumbent.empty()
+                                                            ? kHighsInf
+                                                            : objective(presolved, incumbent)});
+            return submit(x, local_mip);
+        };
+        search->run(presolved, lower, upper, incumbent, stopped, recording);
+    };
+    const HighsLocalSearchHook after = solve(model, 0, std::move(hook), 1);
+    CHECK(after.root_calls >= 1);
+    REQUIRE_FALSE(submitted.empty());
+    for (const Submitted& s : submitted) {
+        CHECK(is_feasible(model, s.x));
+        if (s.local_mip) {
+            CHECK(objective(model, s.x) < s.incumbent_objective);
+        }
+    }
+    CHECK(after.solutions >= 1);
+}
+
+TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][local-search]") {
+    const HighsLp model = read("p0548.mps");
+    const auto ncol = static_cast<std::size_t>(model.num_col_);
+    std::vector<std::vector<double>> found;
+    const std::function<bool(const std::vector<double>&, bool)> keep =
+        [&](const std::vector<double>& x, bool /*local_mip*/) {
+            found.push_back(x);
+            return true;
+        };
+    const std::function<bool()> never = [] { return false; };
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, keep);
+        REQUIRE_FALSE(found.empty());
+        // A box around FJ's first solution over every other column: a node
+        // of a tree that solution lies in.
+        const std::vector<double> anchor = found.front();
+        std::vector<double> lower = model.col_lower_;
+        std::vector<double> upper = model.col_upper_;
+        for (std::size_t j = 0; j < ncol; j += 2) {
+            lower[j] = anchor[j];
+            upper[j] = anchor[j];
+        }
+        found.clear();
+        search.run(model, lower, upper, {}, never, keep);
+        REQUIRE_FALSE(found.empty());
+        for (const std::vector<double>& x : found) {
+            CHECK(is_feasible(model, x));
+            for (std::size_t j = 0; j < ncol; j += 2) {
+                CHECK(x[j] == anchor[j]);
+            }
+        }
+    }).join();
+}
+
+TEST_CASE("SeatLocalSearch skips LocalMIP once stopped", "[highs][local-search]") {
+    const HighsLp model = read("p0548.mps");
+    std::vector<bool> by_local_mip;
+    const std::function<bool(const std::vector<double>&, bool)> keep =
+        [&](const std::vector<double>& /*x*/, bool local_mip) {
+            by_local_mip.push_back(local_mip);
+            return true;
+        };
+    const std::function<bool()> always = [] { return true; };
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        search.run(model, model.col_lower_, model.col_upper_, {}, always, keep);
+    }).join();
+    CHECK(by_local_mip.size() <= 1);
+    for (const bool local_mip : by_local_mip) {
+        CHECK_FALSE(local_mip);
+    }
+}
+
+TEST_CASE("drop_seat_local_search turns the hook off in MIP workers only",
+          "[highs][local-search]") {
+    std::vector<WorkerConfig> configs(3);
+    configs[0].options.push_back({.name = "mip_local_search_freq", .value = "20"});
+    configs[1].kind = WorkerKind::kLocalMip;
+    configs[2].kind = WorkerKind::kLns;
+    mip_concurrent::drop_seat_local_search(configs);
+    REQUIRE(configs[0].options.size() == 2);
+    CHECK(configs[0].options.back().name == "mip_local_search_freq");
+    CHECK(configs[0].options.back().value == "-1");
+    CHECK(mip_concurrent::check_options(configs[0].options).has_value());
+    CHECK(configs[1].options.empty());
+    CHECK(configs[2].options.empty());
+}

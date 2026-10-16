@@ -117,6 +117,12 @@ void confine_dual_reductions(std::span<WorkerConfig> configs,
 // constraint matrix of the copy is column-wise, each column's rows sorted.
 HighsLp permute_rows(const HighsLp& model, std::uint32_t seed);
 
+// Takes FJ and LocalMIP out of every MIP worker's own search (#66, the
+// `--no-seat-local-search` ablation): appends `mip_local_search_freq = -1`,
+// so it wins over the seat's setting.  Heuristic and LNS workers, whose
+// options are not read, are left alone.
+void drop_seat_local_search(std::span<WorkerConfig> configs);
+
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
 // The copy's rows are in `config.row_permutation`'s order (`permute_rows`).
@@ -136,9 +142,11 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed);
 // With a `pool`, the worker exchanges solutions through it as `worker`: it
 // publishes each new incumbent HiGHS reports, and HiGHS polls the pool after
 // every node, importing the best pooled solution it did not publish and
-// applying the pool's best objective as a cutoff (see `ExchangeSide`).  With
-// a `board`, it runs at the board's gaps and reports its dual bound and checks
-// the race's gap at every MIP callback; without one, at HiGHS's default gaps.
+// applying the pool's best objective as a cutoff (see `ExchangeSide`).
+// It runs FJ and LocalMIP at its roots and in its tree as its option
+// `mip_local_search_freq` asks (`SeatLocalSearch`).  With a `board`, it
+// runs at the board's gaps and reports its dual bound and checks the race's
+// gap at every MIP callback; without one, at HiGHS's default gaps.
 // `at_race_tolerance` says whether its feasibility tolerance is the race's
 // loosest; below it, its dual bounds are not bounds at the race's tolerance
 // and are not reported (see `RaceBoard::report_dual`).

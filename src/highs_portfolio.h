@@ -42,6 +42,15 @@ inline constexpr std::string_view kDefaultPortfolio =
 # The periodic and perpetual feasibility jump and local search settings are
 # not HiGHS seats: the dedicated LocalMIP and FJ worker threads cover them.
 #
+# FJ and LocalMIP inside the search (mip-concurrent #66): SCIP 11's
+# concurrent seats run feasjump and localsearch before the root node of
+# every run in each seat with an LP, and its two feasibility seats also at
+# every node whose depth is a multiple of 20.  HiGHS solves an LP in every
+# seat, so every seat runs them at its roots (the common setting below), and
+# the two feasibility seats every 20 levels.  The mip-concurrent hook runs
+# them (mip_local_search_freq, this repository's HiGHS patch);
+# --no-seat-local-search turns them off in every seat.
+#
 # The mip-heuristics presolve chain (FJ, FPR, LocalMIP) runs in three seats
 # only: default, feasibility and feasibility-2, the seats that most want an
 # early incumbent.  The dedicated heuristic threads cover the rest.  "Chain
@@ -55,6 +64,8 @@ inline constexpr std::string_view kDefaultPortfolio =
 # The heuristic efforts 0.2 and 0.5 are untuned starting points (HiGHS's
 # default is 0.05).
 
+mip_local_search_freq = 0
+
 [default]
 # HiGHS's defaults with the chain: exactly the single-thread patched baseline,
 # so a race always contains it.
@@ -63,10 +74,11 @@ inline constexpr std::string_view kDefaultPortfolio =
 # SCIP's feasibility emphasis turns primal heuristics up and separation down.
 # Here: four times HiGHS's B&B heuristic budget, no cut separation below the
 # root, and pseudocost branching without strong branching, so dives start
-# sooner.  Chain on.
+# sooner.  Chain on; FJ and LocalMIP every 20 levels of the tree.
 mip_heuristic_effort = 0.2
 mip_allow_cut_separation_at_nodes = false
 mip_pscost_minreliable = 0
+mip_local_search_freq = 20
 
 [no-presolve]
 # The original model as it is: no presolve reductions, so no presolve-derived
@@ -107,10 +119,12 @@ mip_heuristic_local_mip_effort = 0
 
 [feasibility-2]
 # feasibility under another seed: the paper's second feasibility emphasis
-# differs from the first by the seed only.  Chain on.
+# differs from the first by the seed only.  Chain on; FJ and LocalMIP every
+# 20 levels of the tree.
 mip_heuristic_effort = 0.2
 mip_allow_cut_separation_at_nodes = false
 mip_pscost_minreliable = 0
+mip_local_search_freq = 20
 
 [heuristic-heavy]
 # SCIP's depth-first search with aggressive restarts and primal heuristics,

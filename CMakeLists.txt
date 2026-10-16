@@ -233,6 +233,8 @@ add_library(mip_concurrent_highs STATIC
     src/highs_heuristic_worker.h
     src/highs_lns_worker.cpp
     src/highs_lns_worker.h
+    src/highs_local_search.cpp
+    src/highs_local_search.h
     src/highs_original_model.h
     src/highs_portfolio.h
     src/highs_run.h
@@ -276,6 +278,7 @@ add_executable(mip_concurrent_tests
     tests/test_highs_weak_dual_reductions.cpp
     tests/test_highs_heuristics.cpp
     tests/test_highs_link.cpp
+    tests/test_highs_local_search.cpp
     tests/test_highs_lns.cpp
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp

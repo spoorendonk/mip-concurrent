@@ -6,6 +6,7 @@
 #include "highs_exchange.h"
 #include "highs_heuristic_worker.h"
 #include "highs_lns_worker.h"
+#include "highs_local_search.h"
 #include "highs_original_model.h"
 #include "highs_run.h"
 #include "incumbent_trace.h"
@@ -313,6 +314,14 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed) {
     return lp;
 }
 
+void drop_seat_local_search(std::span<WorkerConfig> configs) {
+    for (WorkerConfig& config : configs) {
+        if (config.kind == WorkerKind::kMip) {
+            config.options.push_back({.name = "mip_local_search_freq", .value = "-1"});
+        }
+    }
+}
+
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
@@ -362,6 +371,11 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);
+    // FJ and LocalMIP at the roots and in the tree, as the config's
+    // `mip_local_search_freq` asks (none by HiGHS's default).
+    SeatLocalSearch local_search(config.seed, highs.getOptions().mip_feasibility_tolerance,
+                                 highs.getOptions().small_matrix_value);
+    highs.setLocalSearchHook(local_search.hook());
 
     // The race's stop, as HiGHS's MIP terminator; the deadline below covers
     // what it does not reach.
@@ -394,6 +408,15 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     result.dual_bound = info.valid ? info.mip_dual_bound : -sense * kInf;
     if (solution.value_valid) {
         result.solution = solution.col_value;
+    }
+    if (const HighsLocalSearchHook& hook = highs.getLocalSearchHook();
+        hook.root_calls + hook.tree_calls > 0) {
+        highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
+                     "mip-concurrent worker %d local search: %lld at roots, %lld in the tree, "
+                     "%lld solutions, %.6f s\n",
+                     worker, static_cast<long long>(hook.root_calls),
+                     static_cast<long long>(hook.tree_calls),
+                     static_cast<long long>(hook.solutions), hook.time);
     }
     if (exchange) {
         result.exchange = exchange->finish(highs.getExternalExchange());
