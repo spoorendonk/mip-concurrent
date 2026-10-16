@@ -345,11 +345,10 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
 
     std::optional<ExchangeSide> exchange;
     if (pool != nullptr) {
-        // Neither the dual worker nor one below the race's tolerance exports:
-        // the first's reductions may cut off optima the others keep, the
-        // second's propagation cuts off what is feasible at the race's.
+        // A worker below the race's tolerance never exports: its propagation
+        // cuts off what is feasible at the race's.
         exchange.emplace(*pool, worker, model.sense_, bounds,
-                         !config.dual_worker && at_race_tolerance, continuous_bounds,
+                         config.exports_bounds && at_race_tolerance, continuous_bounds,
                          config.import_tries);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
@@ -448,9 +447,8 @@ std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
     return mip;
 }
 
-// The configs a race runs.  Shared bounds hold for every solution better
-// than the pool's best (or, under `DualConfinement::kStrong`, every optimal
-// solution) only if no two workers' strong dual reductions or symmetry
+// The configs a race runs.  Shared bounds keep an optimal solution (see
+// `ExchangeSide`) only if no two workers' strong dual reductions or symmetry
 // handling combine: with `share_bounds`, all but the dual worker run without
 // them.
 std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds,

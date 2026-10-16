@@ -45,7 +45,7 @@ enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 // handling (#46): only the strong dual reductions, which keep only some
 // optimal solutions, as SCIP's concurrent solver confines them (the
 // default; the weak ones keep every optimum, so every seat may run them and
-// its bounds still hold for every optimal solution), or every dual presolve
+// its bounds still keep every optimum the dual worker keeps), or every dual presolve
 // reduction (Stage 4's original confinement, `--confine-dual-reductions`).
 enum class DualConfinement : std::uint8_t { kAll, kStrong };
 
@@ -121,6 +121,15 @@ struct WorkerConfig {
     // worker adapter switches them off in every other MIP worker (see
     // `confine_dual_reductions`).
     bool dual_worker = false;
+    // Whether a MIP worker hands its bounds to the race's bound pool, when
+    // the race shares bounds.  Every one does by default, the dual worker
+    // included, as in SCIP's concurrent solver (mip-concurrent #44): one
+    // seat's strong dual reductions and symmetry handling keep at least one
+    // optimum, and the others' bounds keep every optimum that seat keeps
+    // (see `ExchangeSide`).  Off, the worker only imports, as the dual
+    // worker did before #44.  Below the race's tolerance, or once the pool
+    // has refused one of its incumbents, a worker never exports.
+    bool exports_bounds = true;
     // The seed of the order the engine sees the model's rows in; 0 keeps
     // the model's own.  `assign_seats` gives worker i the seed i, as SCIP's
     // concurrent solver gives solver i `permutationseed` i with its

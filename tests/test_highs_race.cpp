@@ -504,8 +504,7 @@ TEST_CASE("a race without a solution has an empty trace", "[highs][race]") {
     CHECK(race.trace.empty());
 }
 
-TEST_CASE("a race sharing bounds keeps bell5's optimum and its dual worker's bounds",
-          "[highs][race][bounds]") {
+TEST_CASE("a race sharing bounds keeps bell5's optimum", "[highs][race][bounds]") {
     // bell5's optimal objective (MIPLIB 3).
     constexpr double kBell5Optimum = 8966406.49152;
     const HighsLp model = read(kBranchingModel);
@@ -529,9 +528,7 @@ TEST_CASE("a race sharing bounds keeps bell5's optimum and its dual worker's bou
     CHECK(is_feasible(model, race.solution));
     REQUIRE(race.workers.size() == configs.size());
     CHECK(race.bound_pool.has_value() == sharing);
-    // The dual worker's reductions may cut off optima the others keep: it
-    // never exports.  Without sharing, nobody does anything with bounds.
-    CHECK(race.workers.front().exchange.bounds_exported == 0);
+    // Without sharing, nobody does anything with bounds.
     for (const WorkerResult& result : race.workers) {
         if (!sharing) {
             CHECK(result.exchange.bounds_exported == 0);

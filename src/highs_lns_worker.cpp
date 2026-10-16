@@ -193,11 +193,10 @@ struct NotRun {
 // the pool's best, which the bounds derived under it as a cutoff routinely
 // exclude, so skipping such a neighbourhood would skip most of them.
 //
-// The pooled bounds hold for every solution better than the pool's best
-// (`BoundPool`), or, when the race confines only strong dual reductions
-// (`DualConfinement::kStrong`, mip-concurrent #46), for every optimal one:
-// there the clamped neighbourhood can miss an improving solution that is not
-// optimal.
+// The pooled bounds keep an optimal solution unless the pool's best is
+// optimal (`ExchangeSide`, mip-concurrent #44), not every improving one: the
+// clamped neighbourhood can miss an improving solution that is not optimal,
+// as SCIP's ALNS, under its main SCIP's dual reductions, can.
 std::expected<HighsLp, NotRun> fixed_copy(const HighsLp& model, std::span<const Fixing> fixings,
                                           double tolerance, std::span<const double> pool_lower,
                                           std::span<const double> pool_upper) {

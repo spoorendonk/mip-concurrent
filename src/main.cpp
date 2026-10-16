@@ -245,12 +245,6 @@ int run(std::span<const std::string_view> args) {
 
     std::vector<WorkerConfig> configs =
         mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
-    for (WorkerConfig& config : configs) {
-        config.import_tries = cli->import_tries;
-        if (!cli->permute_rows) {
-            config.row_permutation = 0;
-        }
-    }
     if (!cli->log_dir.empty()) {
         // The k seats only, LNS included: a LocalMIP or FJ worker writes no
         // log.
@@ -262,6 +256,13 @@ int run(std::span<const std::string_view> args) {
     // Always set by `resolve_counts` above.
     mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
+    for (WorkerConfig& config : configs) {
+        config.import_tries = cli->import_tries;
+        if (!cli->permute_rows) {
+            config.row_permutation = 0;
+        }
+        config.exports_bounds = cli->dual_worker_exports || !config.dual_worker;
+    }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps,
         cli->bound_sharing, cli->heuristics, cli->dual_confinement);

@@ -83,9 +83,8 @@ struct SubSolveResult {
 // and a fixing outside them by more than that tolerance is dropped, as SCIP's
 // ALNS drops one a later dual reduction excluded.  A column whose clamped
 // bounds cross by more ends the call as `kNoBetter` without a run: pooled
-// bounds hold for every solution better than the pool's best (under
-// `DualConfinement::kStrong`, every optimal one), so the pool's best is as
-// good as any.  HiGHS runs at
+// bounds keep an optimal solution unless the pool's best is optimal (see
+// `ExchangeSide`), so the pool's best is as good as any.  HiGHS runs at
 // `feasibility_tolerance` (`mip_feasibility_tolerance`): the race's heuristic
 // tolerance, the tightest of its MIP workers' (`heuristic_tolerance`), so
 // every MIP worker can import what the sub-solve publishes.  The run stops

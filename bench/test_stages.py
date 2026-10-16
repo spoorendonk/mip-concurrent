@@ -63,6 +63,7 @@ RACE_ARMS = (
     "stage4-lnslive",
     "stage4-import3",
     "stage4-noperm",
+    "stage4-dualimport",
 )
 
 
@@ -288,7 +289,7 @@ class DryRun(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
             "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive"
-            " stage4-import3 stage4-noperm",
+            " stage4-import3 stage4-noperm stage4-dualimport",
             proc.stdout.splitlines(),
         )
 
@@ -324,6 +325,7 @@ class DryRun(StagesCase):
                 ("3", ["--lns-live-cutoff"]),
                 ("3", ["--import-tries", "3"]),
                 ("3", ["--no-permute-rows"]),
+                ("3", ["--dual-worker-import-only"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -582,7 +584,9 @@ class Resume(StagesCase):
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
         for arm, threads in zip(
-            RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10), strict=True
+            RACE_ARMS,
+            (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10),
+            strict=True,
         ):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)

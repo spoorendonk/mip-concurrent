@@ -164,9 +164,8 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tol
             // A tighter tolerance can empty a tree the race's would not, so
             // neither reading is a proof from such a worker.  Infeasible
             // cannot stand beside a solution in the pool.  With the pool
-            // still empty, whatever the worker imported holds for every
-            // feasible solution (under `DualConfinement::kStrong`, every
-            // optimal one: the proof assumes a feasible model has an optimum,
+            // still empty, whatever the worker imported keeps an optimal
+            // solution (the proof assumes a feasible model has an optimum,
             // see the header): a bound exported with no incumbent anywhere
             // rests on none (a worker whose incumbent the pool refused
             // exports no more), and the pool is monotone, so it was empty

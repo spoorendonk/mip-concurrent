@@ -122,11 +122,10 @@ public:
     //   incumbent as its cutoff.  Infeasible while the pool is empty is a
     //   proof of infeasibility, imports or not, from a worker at the race's
     //   tolerance whose incumbents the pool all took: with no incumbent
-    //   anywhere, every shared bound holds for every feasible solution, or,
-    //   under `DualConfinement::kStrong`, for every optimal one, which a
-    //   feasible model has unless it is unbounded (HiGHS's presolve, which
-    //   every seat runs, reports an unbounded ray as unbounded-or-infeasible
-    //   first).
+    //   anywhere, the shared bounds keep an optimal solution (see
+    //   `ExchangeSide`), which a feasible model has unless it is unbounded
+    //   (HiGHS's presolve, which every seat runs, reports an unbounded ray
+    //   as unbounded-or-infeasible first).
     // - Unbounded without an import stops it with that proof.
     // - Infeasible, or unbounded-or-infeasible, without an import stops it
     //   with that proof only from a worker at the race's tolerance, since a

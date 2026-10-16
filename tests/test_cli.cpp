@@ -237,6 +237,18 @@ TEST_CASE("parse_args confines every dual reduction on request, never without bo
     CHECK(alone.error().contains("--confine-dual-reductions"));
 }
 
+TEST_CASE("parse_args lets the dual worker export unless asked, with bound sharing only", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->dual_worker_exports);
+    const auto set = parse({"--dual-worker-import-only", "m.mps"});
+    REQUIRE(set.has_value());
+    CHECK_FALSE(set->dual_worker_exports);
+    const auto unshared = parse({"m.mps", "--dual-worker-import-only", "--no-bound-sharing"});
+    REQUIRE_FALSE(unshared.has_value());
+    CHECK(unshared.error().contains("--dual-worker-import-only"));
+}
+
 TEST_CASE("parse_args takes the import cap and row permutation at SCIP's defaults", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

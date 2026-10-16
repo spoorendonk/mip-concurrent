@@ -18,7 +18,8 @@ inline constexpr std::string_view kUsage =
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
     "                      [--no-exchange] [--no-bound-sharing] [--continuous-bounds]\n"
-    "                      [--confine-dual-reductions] [--import-tries n]\n"
+    "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
+    "                      [--import-tries n]\n"
     "                      [--no-permute-rows]\n"
     "                      [--lns-time-limit s] [--lns-min-improve r] [--lns-live-cutoff]\n"
     "                      [--no-lns-pool-bounds] [--fj-effort e] [--fj-patience p]\n"
@@ -62,6 +63,11 @@ inline constexpr std::string_view kUsage =
     "                  seat (Stage 4's confinement; default: only the strong ones,\n"
     "                  which keep only some optimal solutions, as SCIP confines\n"
     "                  them, every seat keeping the weak ones); a usage error\n"
+    "                  without bound sharing\n"
+    "  --dual-worker-import-only\n"
+    "                  the first HiGHS seat, which keeps the confined reductions,\n"
+    "                  imports bounds but exports none (default: it exports, as\n"
+    "                  SCIP's concurrent solver's first solver does); a usage error\n"
     "                  without bound sharing\n"
     "  --import-tries n\n"
     "                  offer a HiGHS worker at most n pooled solutions per change of\n"
@@ -172,6 +178,9 @@ struct CliArgs {
     BoundSharing bound_sharing = BoundSharing::kIntegers;
     // Which dual reductions bound sharing confines to the dual worker.
     DualConfinement dual_confinement = DualConfinement::kStrong;
+    // Whether the dual worker exports its bounds
+    // (`WorkerConfig::exports_bounds`).
+    bool dual_worker_exports = true;
     // Each HiGHS worker's `WorkerConfig::import_tries`, and whether its
     // rows are permuted (`WorkerConfig::row_permutation`).
     std::size_t import_tries = 0;

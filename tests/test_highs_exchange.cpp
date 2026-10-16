@@ -461,6 +461,28 @@ TEST_CASE("a race's pool admits what its loosest worker accepts", "[highs][race]
     REQUIRE(results[0].exchange.publish_refused == 0);
 }
 
+TEST_CASE("the dual worker exports its bounds unless it imports only", "[highs][bounds]") {
+    // mip-concurrent #44: the seat keeping strong dual reductions and
+    // symmetry handling shares its bounds, as SCIP's first solver does,
+    // unless `exports_bounds` is off.  One worker, one thread.
+    const HighsLp model = read(kInstancesDir + "/egout.mps");
+    const OriginalModel original = original_of(model);
+    const bool exports = GENERATE(true, false);
+    INFO("exports " << exports);
+    WorkerConfig dual;
+    dual.dual_worker = true;
+    dual.exports_bounds = exports;
+    ExchangePool pool(original, kCapacity);
+    mip_concurrent::BoundPool bounds(original.col_lower, original.col_upper);
+    WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_highs_worker(model, dual, std::stop_token{}, kNoDeadline,
+                                                  &pool, 0, nullptr, true, nullptr, &bounds);
+    }).join();
+    REQUIRE(result.status == WorkerStatus::kOptimal);
+    CHECK((result.exchange.bounds_exported > 0) == exports);
+}
+
 TEST_CASE("a worker exports continuous columns' bounds only when asked", "[highs][bounds]") {
     // The adapter's switch reaches HiGHS's hook: egout's continuous columns
     // get tighter in its presolve and propagation, and only a worker asked to

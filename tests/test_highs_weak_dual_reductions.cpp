@@ -570,3 +570,61 @@ TEST_CASE("a race confining strong or all dual reductions solves bundled MIPs to
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
     CHECK(race.objective == Catch::Approx(optimum).epsilon(1e-6));
 }
+
+namespace {
+
+// `pigeons` pigeons, each in exactly one of `hole_costs.size()` holes, each
+// hole holding at most one, a pigeon in hole j costing `hole_costs[j]`:
+// every pigeon is interchangeable, and so are holes of equal cost, so a
+// feasible instance has many optima, and the pigeonhole principle makes one
+// with more pigeons than holes infeasible.
+HighsLp pigeonhole(std::size_t pigeons, const std::vector<double>& hole_costs) {
+    const std::size_t holes = hole_costs.size();
+    std::vector<double> cost;
+    std::vector<std::vector<double>> columns;
+    for (std::size_t p = 0; p < pigeons; ++p) {
+        for (std::size_t h = 0; h < holes; ++h) {
+            cost.push_back(hole_costs[h]);
+            std::vector<double> column(pigeons + holes, 0.0);
+            column[p] = 1.0;
+            column[pigeons + h] = 1.0;
+            columns.push_back(std::move(column));
+        }
+    }
+    std::vector<double> lower(pigeons, 1.0);
+    lower.resize(pigeons + holes, -kHighsInf);
+    std::vector<double> upper(pigeons + holes, 1.0);
+    return binary_mip(cost, lower, upper, columns);
+}
+
+}  // namespace
+
+TEST_CASE("a race whose dual worker exports proves symmetric models right", "[highs][race]") {
+    // mip-concurrent #44: the dual worker's symmetry handling and strong dual
+    // reductions keep one of many optima, the other seats' keep every one, and
+    // all of them share bounds.  No seat may prove a wrong optimum or
+    // infeasibility, whichever optimum the dual worker keeps.
+    const DualConfinement confinement = GENERATE(DualConfinement::kStrong, DualConfinement::kAll);
+    const bool dual_exports = GENERATE(true, false);
+    INFO("dual worker exports " << dual_exports);
+    auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    REQUIRE(portfolio.has_value());
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 4, 0);
+    REQUIRE(configs.front().dual_worker);
+    configs.front().exports_bounds = dual_exports;
+    // Three of five holes cost 1, so the four pigeons take them and one of
+    // the two holes of cost 2: 4! x 2 optima of objective 5.
+    const HighsLp feasible = pigeonhole(4, {1, 2, 1, 2, 1});
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        feasible, configs, mip_concurrent::kNoTimeLimit, {}, true, {.relative = 0.0},
+        mip_concurrent::BoundSharing::kIntegers, {}, confinement);
+    CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(5.0));
+    CHECK(race.dual_bound <= 5.0 + 1e-9);
+
+    const HighsLp infeasible = pigeonhole(5, {1, 1, 1, 1});
+    const mip_concurrent::RaceResult none =
+        mip_concurrent::race_highs(infeasible, configs, mip_concurrent::kNoTimeLimit, {}, true, {},
+                                   mip_concurrent::BoundSharing::kIntegers, {}, confinement);
+    CHECK(none.status == mip_concurrent::RaceStatus::kInfeasible);
+}

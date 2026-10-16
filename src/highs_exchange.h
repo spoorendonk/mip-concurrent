@@ -49,14 +49,25 @@ namespace mip_concurrent {
 // to `export_bounds` after setup,
 // on entering its main loop and whenever its global domain changes there,
 // and polls the version after setup and after each sync of its global
-// domain, pulling and applying what changed (mip-concurrent #28, #29).  The
-// dual/symmetry worker imports but never exports: its dual reductions and
-// symmetry handling may cut off optima the others keep.  Nor does a worker
-// below the race's feasibility tolerance, whose propagation can cut off
-// what is feasible at the race's.  Nor does a worker
-// export once the pool has refused one of its solutions: its bounds rest on
-// its own incumbent (the objective cutoff that derives them), which the
-// race then does not hold.
+// domain, pulling and applying what changed (mip-concurrent #28, #29).
+//
+// What the pooled bounds keep (mip-concurrent #44): an optimal solution, unless the
+// pool's best is optimal.  The dual worker exports, as SCIP's worker 0
+// does: its strong dual reductions and symmetry handling keep at least one
+// optimum of its domain, every other seat's reductions keep every optimum
+// of its own (`confine_dual_reductions`), and cutoff-based ones keep every
+// solution better than an incumbent the pool holds.  So every optimum the
+// pool excludes, the dual worker's own reductions exclude too, and these
+// keep one: by induction over the exports, an optimum in the dual worker's
+// domain survives every pooled bound.  The argument needs exactly one seat
+// with strong dual reductions or symmetry handling; two would each keep a
+// different optimum.  `WorkerConfig::exports_bounds` off makes a worker
+// import only, as the dual worker did before #44.  A worker below the
+// race's feasibility tolerance never exports, since its propagation can cut
+// off what is feasible at the race's.  Nor does a worker export once the
+// pool has refused one of its solutions: its bounds rest on its own
+// incumbent (the objective cutoff that derives them), which the race then
+// does not hold.
 //
 // Thread confinement: a worker runs HiGHS with threads=1, so the callback
 // and the hook's `pull` run on the worker's own thread, the MIP heuristics

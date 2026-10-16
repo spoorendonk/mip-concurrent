@@ -145,9 +145,9 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed);
 // With a `trace` and no `pool`, it records each new incumbent there as
 // `worker`; with a pool, the pool records improvements itself.
 // With a `pool` and `bounds`, it also shares variable bounds through
-// `bounds` (see `ExchangeSide`), exporting its own unless `config` is the
-// dual worker or it runs below the race's tolerance, its continuous columns'
-// only with `continuous_bounds`.
+// `bounds` (see `ExchangeSide`), exporting its own if
+// `config.exports_bounds` and it runs at the race's tolerance, its
+// continuous columns' only with `continuous_bounds`.
 // All must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
@@ -189,9 +189,9 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // bound pool over the original columns the race owns, and every one but the
 // dual worker runs with its dual reductions (or, under
 // `DualConfinement::kStrong`, its strong ones) and symmetry handling off
-// (`confine_dual_reductions`), so that no bound shared cuts off a solution
-// better than the pool's best (under `kStrong`, an optimal solution); without
-// it, which is Stage 4's ablation, every worker keeps them.
+// (`confine_dual_reductions`), so that the shared bounds, the dual
+// worker's included, keep an optimal solution; without it, which is Stage
+// 4's ablation, every worker keeps them.
 // The race stops when a worker proves optimality, infeasibility or
 // unboundedness, when the pool's best objective and the best dual bound meet
 // `gaps`, at the time limit, or when every worker has returned.  The race
