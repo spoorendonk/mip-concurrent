@@ -1111,11 +1111,15 @@ class Scoring(unittest.TestCase):
                 self.assertEqual(float(row["solve_time"]), t, msg)
 
         # Aggregate: the harness's own mipfeas headline block.  Its #Feasible
-        # counts any incumbent, late-b's too.
+        # counts any incumbent, late-b's too.  Its #OptFound, #OptProven and
+        # SGM(Time) columns are the harness's to test: it scores them
+        # against its own resolved reference.
         headline = proc.stdout.split("## mipfeas Headline Metrics", 1)[1]
         for arm, runs in EXPECTED.items():
             m = re.search(
-                rf"^{arm}\s+([\d.]+)\s+(\d+)\s+(\d+)$", headline, re.MULTILINE
+                rf"^{arm}\s+([\d.]+)\s+(\d+)\s+\d+\s+\d+\s+[\d.]+\s+(\d+)$",
+                headline,
+                re.MULTILINE,
             )
             self.assertIsNotNone(m, headline)
             self.assertAlmostEqual(
@@ -1474,11 +1478,12 @@ PAIRED_TIMES = {
     # instance: stage4's t per seed 0, 1, 2; stage3's t factor
     "30n20b8": ((5, 10, 20), 2.0),
     "air05": ((1, 2, 4), 3.0),
-    "neos-911970": ((10, 10, 10), 1.5),
-    "p200x1188c": ((25, 5, 15), 1.2),
+    "neos-911970": ((10, 10, 10), 2.5),
+    "p200x1188c": ((25, 5, 15), 2.0),
 }
 SHIFT = 0.001
-Z975 = statistics.NormalDist().inv_cdf(0.975)
+# t_{3, 0.975}: every paired fixture here has four instances.
+T975_3 = 3.182446305284263
 
 
 def log_ratio(a: list[float], b: list[float]) -> float:
@@ -1486,12 +1491,13 @@ def log_ratio(a: list[float], b: list[float]) -> float:
     return math.log(sgm(a, SHIFT) + SHIFT) - math.log(sgm(b, SHIFT) + SHIFT)
 
 
-def normal_interval(diffs: list[float]) -> tuple[float, float, float]:
-    """exp(mean), exp(mean -+ z se): the harness's paired ratio and interval."""
+def t_interval(diffs: list[float]) -> tuple[float, float, float]:
+    """exp(mean), exp(mean -+ t se): the harness's paired ratio and interval."""
     n = len(diffs)
+    assert n == 4, "T975_3 is the quantile at four instances"
     mean = sum(diffs) / n
     se = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (n - 1)) / math.sqrt(n)
-    return math.exp(mean), math.exp(mean - Z975 * se), math.exp(mean + Z975 * se)
+    return math.exp(mean), math.exp(mean - T975_3 * se), math.exp(mean + T975_3 * se)
 
 
 def paired_rows(stdout: str) -> dict[str, list[str]]:
@@ -1547,12 +1553,12 @@ class PairedScoring(unittest.TestCase):
         self.assertEqual(list(rows), ["stage4/stage3", "stage4/stage4-aa (A/A)"])
 
         # stage4 against stage3 on the two seeds both ran: every log-ratio
-        # negative, the harness's normal interval below 1.
+        # negative, the harness's t interval below 1.
         diffs = [
             log_ratio(self.pi["stage4"][i][:2], self.pi["stage3"][i])
             for i in PAIRED_TIMES
         ]
-        ratio, lo, hi = normal_interval(diffs)
+        ratio, lo, hi = t_interval(diffs)
         self.assertLess(hi, 1.0)
         # Both keep 10 threads busy: no label.
         n, seeds, r, ci, _p, med, counts, _sign_p, verdict = rows["stage4/stage3"]
@@ -1601,7 +1607,7 @@ class PairedScoring(unittest.TestCase):
         # One seed each.  Integrals 2t / T with t (stage2, stage1) = (10, 5),
         # (4, 8), (5, 10), (20, 10): log-ratios about +log 2, -log 2,
         # -log 2, +log 2, mean 0.000925, sd 0.7946, se 0.3973, so
-        # exp(mean -+ 1.96 se) = [0.459, 2.182], p = 0.998; median ratio
+        # exp(mean -+ 3.1824 se) = [0.282, 3.546], p = 0.998; median ratio
         # exp((-0.68696 + 0.68818) / 2) = 1.001; 2 better, 2 worse, sign p 1.
         for inst, (t2, t1) in zip(
             PAIRED_TIMES, ((10, 5), (4, 8), (5, 10), (20, 10)), strict=True
@@ -1612,7 +1618,7 @@ class PairedScoring(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
             " | ".join(paired_rows(proc.stdout)["stage2/stage1"]),
-            "4 | 1 | 1.001 | [0.459, 2.182] | 0.998 | 1.001 | 2/0/2 | 1.000 | undecided",
+            "4 | 1 | 1.001 | [0.282, 3.546] | 0.998 | 1.001 | 2/0/2 | 1.000 | undecided",
         )
 
     def test_named_pairs_with_a_highs_arm(self) -> None:
@@ -1627,7 +1633,7 @@ class PairedScoring(unittest.TestCase):
         diffs = [
             log_ratio(self.pi["stage4"][i], self.pi["all"][i]) for i in PAIRED_TIMES
         ]
-        ratio, lo, hi = normal_interval(diffs)
+        ratio, lo, hi = t_interval(diffs)
         row = rows["stage4/all"]
         self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
         # Labelled: the race keeps 10 threads busy, `all` one search worker

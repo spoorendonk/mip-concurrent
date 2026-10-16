@@ -70,9 +70,11 @@ import tarfile
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timezone
 from statistics import median
 from types import ModuleType
+from typing import Any
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_VANILLA = "/usr/local/bin/highs"
@@ -1600,62 +1602,57 @@ def parse_pair(text: str) -> tuple[str, str]:
 
 def print_paired(
     ar: ModuleType,
-    pi: dict[str, dict[int, dict[str, float]]],
+    results: dict[str, dict[int, dict[str, Any]]],
+    score: Callable[[Any, str], float],
     pairs: list[tuple[str, str]],
     instances: list[str],
     busy: dict[str, str],
 ) -> None:
     """Each pair's paired per-instance log-ratio of the primal integral.
 
-    The ratio, its 95% interval, p and the sign test are the harness's
-    `paired`; a pair is decided when that interval excludes 1 (no change).
-    Two things are computed here because the harness lacks them
-    (mip-heuristics #179): per instance, each arm's integral as the shifted
-    geometric mean over the seeds both arms ran, rather than one seed-median
-    run, so the ratio is that of the arms' SGMs over every paired run; and
-    the median ratio.  A pair whose arms ran different seed sets on some
-    instance (a failed or missing run) is flagged: it is compared only on
-    the common seeds, so an arm cannot gain by losing its bad runs unseen.
+    Everything is the harness's: `seed_paired_values` gives each arm's
+    integral per instance as the shifted geometric mean over the seeds both
+    arms ran, so the ratio is that of the arms' SGMs over every paired run,
+    and names the instances whose seed sets differ (a failed or missing
+    run), which flags the pair: it is compared only on the common seeds, so
+    an arm cannot gain by losing its bad runs unseen.  `paired` gives the
+    ratio, its t_{n-1} interval and p, the median ratio and the sign test.
     A pair whose arms keep different numbers of threads busy is labelled
     with both: its difference includes the CPU each arm had.
     """
     shift = ar.MIPFEAS_SHIFT
     rows, per_instance = [], {}
     for a, b in pairs:
-        names, xs, ys, seeds, unequal = [], [], [], [], False
-        for i in instances:
-            sa = {s for s, runs in pi[a].items() if i in runs}
-            sb = {s for s, runs in pi[b].items() if i in runs}
-            unequal |= sa != sb
-            common = sorted(sa & sb)
-            if common:
-                names.append(i)
-                seeds.append(len(common))
-                # Seed-paired values: mip-heuristics #179.
-                xs.append(ar.shifted_geomean([pi[a][s][i] for s in common], shift))
-                ys.append(ar.shifted_geomean([pi[b][s][i] for s in common], shift))
+        sp = ar.seed_paired_values(results, a, b, instances, score, shift)
+        seeds = [
+            len(set(sp.differing[i][0]) & set(sp.differing[i][1]))
+            if i in sp.differing
+            else sum(1 for runs in results[a].values() if i in runs)
+            for i in sp.instances
+        ]
         label = f"{a}/{b}" + (" (A/A)" if twin_of(b) == a else "")
-        if len(names) < 2:
+        if len(sp.instances) < 2:
             rows.append(
-                f"| {label} | {len(names)} | - | - | - | - | - | - | - | too few instances |"
+                f"| {label} | {len(sp.instances)} | - | - | - | - | - | - | - | too few instances |"
             )
             continue
-        st = ar.paired(xs, ys, shift)
-        diffs = [math.log(x + shift) - math.log(y + shift) for x, y in zip(xs, ys)]
-        per_instance[label] = dict(zip(names, diffs))
+        st = ar.paired(sp.a, sp.b, shift)
+        diffs = [math.log(x + shift) - math.log(y + shift) for x, y in zip(sp.a, sp.b)]
+        per_instance[label] = dict(zip(sp.instances, diffs))
         verdict = (
             "better" if st.ci_hi < 1.0 else "worse" if st.ci_lo > 1.0 else "undecided"
         )
-        if unequal:
+        # An instance with no common seed is dropped from the pair, which
+        # loses its seeds as surely as one paired on fewer.
+        if sp.differing or sp.unpaired:
             verdict += ", unequal seeds"
         if busy[a] != busy[b]:
             verdict += f", busy threads {busy[a]}/{busy[b]}"
         span = f"{min(seeds)}" + (f"-{max(seeds)}" if max(seeds) > min(seeds) else "")
-        # The median ratio: mip-heuristics #179.
         rows.append(
             f"| {label} | {st.n} | {span} | {st.ratio:.3f} "
             f"| [{st.ci_lo:.3f}, {st.ci_hi:.3f}] | {st.p:.3f} "
-            f"| {math.exp(median(diffs)):.3f} | {st.better}/{st.tied}/{st.worse} "
+            f"| {st.median_ratio:.3f} | {st.better}/{st.tied}/{st.worse} "
             f"| {st.sign_p:.3f} | {verdict} |"
         )
     if not rows:
@@ -1665,7 +1662,9 @@ def print_paired(
         "Primal integral, numerator over denominator; lower is better.  Each"
         " instance's integral is the SGM over the seeds both arms ran (the arms"
         " table above shows one seed-median run).  Ratio, 95% CI and p: the"
-        " harness's paired log-ratio, exp(mean +- 1.96 se).  Sign p: its sign test."
+        " harness's paired log-ratio, exp(mean +- t se), t the 97.5% point of t with"
+        " n - 1 degrees of freedom, and its two-sided t p-value.  Median ratio:"
+        " exp(median log-ratio).  Sign p: the sign test."
         "  Verdict: better or worse when the interval excludes 1, else undecided;"
         " `unequal seeds`: the arms ran different seeds on some instance (a failed"
         " or missing run), compared on the common ones; `busy threads A/B`: the"
@@ -1738,27 +1737,23 @@ def cmd_report(args: argparse.Namespace) -> None:
         )
     instances = ar.get_common_instances(results, arms)
     z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
-    agg = ar.aggregate_results(results, arms)
+    agg = ar.aggregate_results(results, arms, tl)
     ref = args.reference if args.reference in arms else None
 
     def metrics(r, ref_z: float | None) -> dict[str, object]:
         # Counted at `tl`, so a tree run at a longer limit scores as if cut
-        # there.  "opt. found" is the paper's "reference objective reached":
-        # zero benchmark penalty at the limit, i.e. z* within the script's
-        # six-decimal rounding.  "opt. proven" is the solver closing its gap.
+        # there.  "opt. found", "opt. proven" and the scored solve time are
+        # the harness's.
         t1 = r.time_to_first_feasible
-        # A run without a clean finish counts at the limit: a killed run has
-        # no result, so its solve_time is left at 0.
-        finished = r.status not in ("", "Time limit reached") and not r.killed
         return {
             "feasible": t1 is not None and t1 < tl + ph.MIPFEAS_LIMIT_GRACE_S,
             "t_first": t1,
             "primal_bound": r.primal_bound,
             "reference": ref_z,
             "primal_integral": round(r.mipfeas_integral(tl, ref_z), 6),
-            "opt_found": r.mipfeas_gap_at(tl, ref_z) == 0.0,
-            "opt_proven": r.status == "Optimal" and r.solve_time <= tl,
-            "solve_time": min(r.solve_time, tl) if finished else tl,
+            "opt_found": ar.opt_found(r, tl, ref_z),
+            "opt_proven": ar.opt_proven(r, tl),
+            "solve_time": ar.scored_time(r, tl),
             "status": r.status,
             "killed": r.killed,
         }
@@ -1782,7 +1777,7 @@ def cmd_report(args: argparse.Namespace) -> None:
         if ref is None or a == ref:
             wl = ["-", "-"]
         else:
-            w = ar.count_wins(agg, [a, ref], instances)
+            w = ar.count_wins(agg, [a, ref], instances, time_limit=tl)
             wl = [str(w[a]), str(w[ref])]
         print(
             f"| {a} | {pi:.4f} | {' | '.join(map(str, counts))} | {t:.1f} "
@@ -1794,23 +1789,19 @@ def cmd_report(args: argparse.Namespace) -> None:
         " instance is its harness seed-median run here; the paired comparisons use"
         " every seed."
     )
-    pi = {
-        a: {
-            s: {
-                i: metrics(r, z.get(i))["primal_integral"]
-                for i, r in runs.items()
-                if i in instances
-            }
-            for s, runs in results[a].items()
-        }
-        for a in arms
-    }
     pairs = args.pairs or [p for p in COMPARISONS if p[0] in arms and p[1] in arms]
     manifest = read_manifest(output) or {}
     # What each arm ran, from the manifest of a tree `run` made.
     records = manifest.get("arms", {})
     busy = {a: declared_busy(records, a) for a in arms}
-    print_paired(ar, pi, pairs, instances, busy)
+    print_paired(
+        ar,
+        results,
+        lambda r, i: metrics(r, z.get(i))["primal_integral"],
+        pairs,
+        instances,
+        busy,
+    )
     if records:
         print("\n### Binaries\n")
         print("| arm | binary sha256 | built from | busy threads |\n|---|---|---|---|")
