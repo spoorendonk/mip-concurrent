@@ -52,6 +52,12 @@ constexpr SubSolveLimits kUnlimited{.nodes = 1'000'000, .time_s = kInf};
 // flugpl's optimal objective (MIPLIB 3).
 constexpr double kFlugplOptimum = 1201500.0;
 
+// The LNS worker's tunables without a minimum improvement: with no race
+// board there is no dual bound, and SCIP's fallback, 1% of the cutoff's
+// magnitude, asks more of flugpl's first incumbent than its gap to the
+// optimum, so the worker would never improve and these tests never end.
+const mip_concurrent::LnsParams kNoMinImprove{.min_improve = 0.0};
+
 HighsLp read(const std::string& path) {
     auto model = mip_concurrent::read_model(path);
     REQUIRE(model.has_value());
@@ -333,9 +339,9 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
         .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
     mip_concurrent::WorkerResult result;
     std::jthread([&] {
-        result = mip_concurrent::run_lns_worker(model, config, stop.get_token(), guard, pool,
-                                                kWorker, pool.model().feasibility_tolerance,
-                                                [&stop] { stop.request_stop(); });
+        result = mip_concurrent::run_lns_worker(
+            model, config, stop.get_token(), guard, pool, kWorker,
+            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, kNoMinImprove);
     }).join();
 
     REQUIRE(stop.stop_requested());
@@ -517,7 +523,8 @@ TEST_CASE("the LNS worker pulls the bound pool and searches within it", "[highs]
     std::jthread([&] {
         result = mip_concurrent::run_lns_worker(
             model, config, stop.get_token(), guard, pool, kWorker,
-            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, {}, &bounds);
+            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, kNoMinImprove,
+            &bounds);
     }).join();
     REQUIRE(stop.stop_requested());
     CHECK(result.exchange.bounds_imported == 1);

@@ -98,8 +98,7 @@ struct LnsParams {
     // The sub-solve's minimum improvement over the cutoff
     // (`HeuristicSettings::lns_min_improve`, see `min_improvement_bound`).
     // SCIP: `minimprove` 0.01, not adapted by default (`adjustminimprove`
-    // FALSE, lines 106-110); 0 here by default, the pool's best itself
-    // (issue #20), until a measurement decides.
+    // FALSE, lines 106-110); 0 is the pool's best itself (issue #20).
     double min_improve = HeuristicSettings{}.lns_min_improve;
     // Whether the sub-solve follows the pool's best while it runs
     // (`HeuristicSettings::lns_live_cutoff`).

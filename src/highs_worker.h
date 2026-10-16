@@ -108,7 +108,7 @@ inline constexpr int kDualPresolveRules = 32 + 128 + 2048 + 8192 + 131072 + 2621
 // solution better than the incumbent.  Heuristic and LNS workers, whose
 // options are not read, are left alone.
 void confine_dual_reductions(std::span<WorkerConfig> configs,
-                             DualConfinement confinement = DualConfinement::kAll);
+                             DualConfinement confinement = DualConfinement::kStrong);
 
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
@@ -214,6 +214,6 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kIntegers,
                       const HeuristicSettings& settings = {},
-                      DualConfinement confinement = DualConfinement::kAll);
+                      DualConfinement confinement = DualConfinement::kStrong);
 
 }  // namespace mip_concurrent

@@ -93,8 +93,8 @@ STAGE_ARMS = {
     "stage3": (),
     "stage4": (),
     "stage4-nobounds": ("--no-bound-sharing",),
-    "stage4-weakdual": ("--weak-dual-reductions",),
-    "stage4-lns": ("--lns-min-improve", "0.01", "--lns-pool-bounds"),
+    "stage4-alldual": ("--confine-dual-reductions",),
+    "stage4-lnsold": ("--lns-min-improve", "0", "--no-lns-pool-bounds"),
     "stage4-lnslive": ("--lns-live-cutoff",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
@@ -120,8 +120,8 @@ COMPARISONS = (
     ("stage3", "stage2"),
     ("stage4", "stage3"),
     ("stage4", "stage4-nobounds"),
-    ("stage4-weakdual", "stage4"),
-    ("stage4-lns", "stage4"),
+    ("stage4-alldual", "stage4"),
+    ("stage4-lnsold", "stage4"),
     ("stage4-lnslive", "stage4"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )

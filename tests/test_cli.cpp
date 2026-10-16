@@ -212,50 +212,54 @@ TEST_CASE("parse_args shares continuous bounds on request, never without bound s
     CHECK(alone.error().contains("--continuous-bounds"));
 }
 
-TEST_CASE("parse_args confines only strong dual reductions on request, never without bound sharing",
+TEST_CASE("parse_args confines every dual reduction on request, never without bound sharing",
           "[cli]") {
+    // The default confines only the strong ones, as SCIP does.
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->dual_confinement == DualConfinement::kAll);
+    CHECK(defaults->dual_confinement == DualConfinement::kStrong);
+    // Without bound sharing the default stands: nothing is confined.
+    const auto none = parse({"m.mps", "--no-bound-sharing"});
+    REQUIRE(none.has_value());
+    CHECK(none->dual_confinement == DualConfinement::kStrong);
 
-    const auto strong = parse({"--weak-dual-reductions", "m.mps"});
-    REQUIRE(strong.has_value());
-    CHECK(strong->dual_confinement == DualConfinement::kStrong);
-    CHECK(strong->bound_sharing == BoundSharing::kIntegers);
+    const auto all = parse({"--confine-dual-reductions", "m.mps"});
+    REQUIRE(all.has_value());
+    CHECK(all->dual_confinement == DualConfinement::kAll);
+    CHECK(all->bound_sharing == BoundSharing::kIntegers);
 
-    const auto unshared = parse({"m.mps", "--weak-dual-reductions", "--no-bound-sharing"});
+    const auto unshared = parse({"m.mps", "--confine-dual-reductions", "--no-bound-sharing"});
     REQUIRE_FALSE(unshared.has_value());
-    CHECK(unshared.error().contains("--weak-dual-reductions"));
+    CHECK(unshared.error().contains("--confine-dual-reductions"));
     const auto alone =
-        parse({"--weak-dual-reductions", "m.mps", "--no-exchange", "--no-heuristics"});
+        parse({"--confine-dual-reductions", "m.mps", "--no-exchange", "--no-heuristics"});
     REQUIRE_FALSE(alone.has_value());
-    CHECK(alone.error().contains("--weak-dual-reductions"));
+    CHECK(alone.error().contains("--confine-dual-reductions"));
 }
 
-TEST_CASE("parse_args takes the LNS cutoff and pool-bound options and defaults them off", "[cli]") {
+TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defaults", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->heuristics.lns_min_improve == 0.0);
+    CHECK(defaults->heuristics.lns_min_improve == 0.01);
     CHECK_FALSE(defaults->heuristics.lns_live_cutoff);
-    CHECK_FALSE(defaults->heuristics.lns_pool_bounds);
+    CHECK(defaults->heuristics.lns_pool_bounds);
     const std::string_view usage = mip_concurrent::kUsage;
     const std::size_t begin = usage.find("--lns-min-improve r\n");
     REQUIRE(begin != std::string_view::npos);
-    CHECK(usage.substr(begin, usage.find("\n  --", begin) - begin).contains("(default: 0)"));
+    CHECK(usage.substr(begin, usage.find("\n  --", begin) - begin).contains("(default: 0.01)"));
 
     const auto set =
-        parse({"--lns-live-cutoff", "m.mps", "--lns-min-improve", "0.01", "--lns-pool-bounds"});
+        parse({"--lns-live-cutoff", "m.mps", "--lns-min-improve", "0", "--no-lns-pool-bounds"});
     REQUIRE(set.has_value());
-    CHECK(set->heuristics.lns_min_improve == 0.01);
+    CHECK(set->heuristics.lns_min_improve == 0.0);
     CHECK(set->heuristics.lns_live_cutoff);
-    CHECK(set->heuristics.lns_pool_bounds);
+    CHECK_FALSE(set->heuristics.lns_pool_bounds);
 
     for (const auto* bad : {"-0.1", "1", "nan", "inf", "x"}) {
         CHECK_FALSE(parse({"m.mps", "--lns-min-improve", bad}).has_value());
     }
-    const auto unshared = parse({"m.mps", "--lns-pool-bounds", "--no-bound-sharing"});
-    REQUIRE_FALSE(unshared.has_value());
-    CHECK(unshared.error().contains("--lns-pool-bounds"));
+    // Without bound sharing the default stands, with nothing to clamp to.
+    CHECK(parse({"m.mps", "--no-bound-sharing"}).has_value());
 }
 
 TEST_CASE("parse_args answers --help without a model", "[cli]") {

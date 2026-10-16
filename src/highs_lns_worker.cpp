@@ -87,11 +87,10 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // branching and conflict analysis (lines 2223-2249), whose HiGHS switches do
 // not exist; the stall-node limit, a share of the main tree's nodes (lines
 // 2020-2024), and there is no main tree.  The cutoff's minimum improvement
-// (`minimprove` 0.01, lines 2254-2268) is an option, off by default: issue
-// #20 specified the pool's best itself as the cutoff, and #50 measures
-// SCIP's (`min_improvement_bound`).  The feasibility tolerance is the heuristic workers'
-// (the tightest MIP worker's), so what the sub-solve finds every MIP worker
-// can import, and the pool, at the loosest, admits.
+// (`minimprove` 0.01, lines 2254-2268) is SCIP's by default (#50,
+// `min_improvement_bound`); issue #20 had specified the pool's best itself.  The feasibility
+// tolerance is the heuristic workers' (the tightest MIP worker's), so what the sub-solve finds
+// every MIP worker can import, and the pool, at the loosest, admits.
 constexpr int kImprovingSolutions = 3;
 // sparsify (rule 14), probing (15) and enumeration (16) off, as the
 // light-separation seat.

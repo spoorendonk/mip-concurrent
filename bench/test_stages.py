@@ -58,8 +58,8 @@ RACE_ARMS = (
     "stage4",
     "stage4-aa",
     "stage4-nobounds",
-    "stage4-weakdual",
-    "stage4-lns",
+    "stage4-alldual",
+    "stage4-lnsold",
     "stage4-lnslive",
 )
 
@@ -285,7 +285,7 @@ class DryRun(StagesCase):
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
-            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-weakdual stage4-lns stage4-lnslive",
+            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive",
             proc.stdout.splitlines(),
         )
 
@@ -316,8 +316,8 @@ class DryRun(StagesCase):
                 ("3", []),  # stage4
                 ("1003", []),  # stage4-aa
                 ("3", ["--no-bound-sharing"]),
-                ("3", ["--weak-dual-reductions"]),
-                ("3", ["--lns-min-improve", "0.01", "--lns-pool-bounds"]),
+                ("3", ["--confine-dual-reductions"]),
+                ("3", ["--lns-min-improve", "0", "--no-lns-pool-bounds"]),
                 ("3", ["--lns-live-cutoff"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),

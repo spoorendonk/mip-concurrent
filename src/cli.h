@@ -18,9 +18,9 @@ inline constexpr std::string_view kUsage =
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
     "                      [--no-exchange] [--no-bound-sharing] [--continuous-bounds]\n"
-    "                      [--weak-dual-reductions]\n"
+    "                      [--confine-dual-reductions]\n"
     "                      [--lns-time-limit s] [--lns-min-improve r] [--lns-live-cutoff]\n"
-    "                      [--lns-pool-bounds] [--fj-effort e] [--fj-patience p]\n"
+    "                      [--no-lns-pool-bounds] [--fj-effort e] [--fj-patience p]\n"
     "                      [--local-mip-effort e] [--local-mip-patience p]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
@@ -56,11 +56,12 @@ inline constexpr std::string_view kUsage =
     "                  share the continuous columns' bounds too, each relaxed\n"
     "                  outward by 10 x feastol x max(1, |bound|); a usage error\n"
     "                  without bound sharing\n"
-    "  --weak-dual-reductions\n"
-    "                  every HiGHS seat keeps HiGHS's weak dual presolve reductions,\n"
-    "                  which keep every optimal solution, and only the strong ones\n"
-    "                  stay with the first seat (default: all of them do); a usage\n"
-    "                  error without bound sharing\n"
+    "  --confine-dual-reductions\n"
+    "                  every dual presolve reduction stays with the first HiGHS\n"
+    "                  seat (Stage 4's confinement; default: only the strong ones,\n"
+    "                  which keep only some optimal solutions, as SCIP confines\n"
+    "                  them, every seat keeping the weak ones); a usage error\n"
+    "                  without bound sharing\n"
     "\n"
     "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
     "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
@@ -74,13 +75,15 @@ inline constexpr std::string_view kUsage =
     "  --lns-min-improve r\n"
     "                  the share, in [0, 1), of the gap between the pool's best and\n"
     "                  the race's dual bound a neighbourhood must close, as SCIP's\n"
-    "                  ALNS minimprove, 0.01 there (default: 0)\n"
+    "                  ALNS minimprove; 0 searches below the pool's best itself\n"
+    "                  (default: 0.01)\n"
     "  --lns-live-cutoff\n"
     "                  a neighbourhood's sub-solve follows the pool's best as its\n"
     "                  cutoff while it runs (default: only the best at its start)\n"
-    "  --lns-pool-bounds\n"
-    "                  clamp each neighbourhood to the shared bounds, skipping one\n"
-    "                  whose fixings leave them; a usage error without bound sharing\n"
+    "  --no-lns-pool-bounds\n"
+    "                  do not clamp each LNS neighbourhood to the shared bounds\n"
+    "                  (default: clamp, dropping the fixings they exclude, as\n"
+    "                  SCIP's ALNS does; nothing to clamp to without bound sharing)\n"
     "  --fj-effort e   FJ's effort, in multiples of nnz << 10 of counted work: a tenth\n"
     "                  of it is one attempt, a quarter caps the patience\n"
     "                  (default: 0.3317)\n"
@@ -159,7 +162,7 @@ struct CliArgs {
     // exchange.
     BoundSharing bound_sharing = BoundSharing::kIntegers;
     // Which dual reductions bound sharing confines to the dual worker.
-    DualConfinement dual_confinement = DualConfinement::kAll;
+    DualConfinement dual_confinement = DualConfinement::kStrong;
     bool help = false;
 };
 

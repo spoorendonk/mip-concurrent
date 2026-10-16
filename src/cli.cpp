@@ -157,7 +157,7 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 // it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
 // count, wherever it stands on the command line; `--continuous-bounds` only
 // sets `continuous`, checked against bound sharing once all are read, as are
-// `--weak-dual-reductions` and `--lns-pool-bounds`.
+// `--confine-dual-reductions`.
 bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& continuous) {
     if (arg == "--no-heuristics") {
         no_heuristics = true;
@@ -167,12 +167,12 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& c
         cli.bound_sharing = BoundSharing::kOff;
     } else if (arg == "--continuous-bounds") {
         continuous = true;
-    } else if (arg == "--weak-dual-reductions") {
-        cli.dual_confinement = DualConfinement::kStrong;
+    } else if (arg == "--confine-dual-reductions") {
+        cli.dual_confinement = DualConfinement::kAll;
     } else if (arg == "--lns-live-cutoff") {
         cli.heuristics.lns_live_cutoff = true;
-    } else if (arg == "--lns-pool-bounds") {
-        cli.heuristics.lns_pool_bounds = true;
+    } else if (arg == "--no-lns-pool-bounds") {
+        cli.heuristics.lns_pool_bounds = false;
     } else {
         return false;
     }
@@ -203,17 +203,11 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
         cli.bound_sharing = BoundSharing::kAll;
     }
     // Refused: the confinement exists only for bound sharing.
-    if (cli.dual_confinement == DualConfinement::kStrong &&
-        cli.bound_sharing == BoundSharing::kOff) {
+    // The default is kStrong, so only the switch asks for kAll.
+    if (cli.dual_confinement == DualConfinement::kAll && cli.bound_sharing == BoundSharing::kOff) {
         return std::unexpected(
-            "--weak-dual-reductions changes what bound sharing confines, which "
+            "--confine-dual-reductions changes what bound sharing confines, which "
             "--no-bound-sharing and --no-exchange turn off");
-    }
-    // Refused: the LNS worker reads a bound pool the race does not have.
-    if (cli.heuristics.lns_pool_bounds && cli.bound_sharing == BoundSharing::kOff) {
-        return std::unexpected(
-            "--lns-pool-bounds reads the shared bounds, which --no-bound-sharing and "
-            "--no-exchange turn off");
     }
     // Refused, not implied: dropping the heuristic workers silently would
     // change a second variable of the ablation behind the caller's back.

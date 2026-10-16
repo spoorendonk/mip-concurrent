@@ -42,10 +42,11 @@ struct GapLimits {
 enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 
 // What a race sharing bounds confines to its dual worker besides symmetry
-// handling (#46): every dual presolve reduction (Stage 4's confinement, the
-// default), or only the strong ones, which keep only some optimal solutions;
-// the weak ones keep every optimum, so every seat may run them and its bounds
-// still hold for every optimal solution.  Unmeasured, so not the default.
+// handling (#46): only the strong dual reductions, which keep only some
+// optimal solutions, as SCIP's concurrent solver confines them (the
+// default; the weak ones keep every optimum, so every seat may run them and
+// its bounds still hold for every optimal solution), or every dual presolve
+// reduction (Stage 4's original confinement, `--confine-dual-reductions`).
 enum class DualConfinement : std::uint8_t { kAll, kStrong };
 
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
@@ -62,17 +63,17 @@ struct HeuristicSettings {
     // or the root LP before its node limit means anything, so one
     // neighbourhood is held to a twelfth of the 60 s smoke race.
     double lns_time_limit_s = 5.0;
-    // mip-concurrent #50, each off by default until the workstation run
-    // decides.  `lns_min_improve`: the share of the gap between the pool's
-    // best and the race's dual bound a neighbourhood must close (SCIP ALNS's
-    // `minimprove`, 0.01 there), in [0, 1).  `lns_live_cutoff`: the
-    // sub-solve follows the pool's best as its cutoff while it runs, not
-    // only at its start.  `lns_pool_bounds`: a neighbourhood's bounds are
-    // clamped to the bound pool's, and one whose fixings leave them skipped
-    // as holding nothing better; only with bound sharing.
-    double lns_min_improve = 0.0;
+    // mip-concurrent #50.  `lns_min_improve`: the share of the gap between
+    // the pool's best and the race's dual bound a neighbourhood must close,
+    // in [0, 1); SCIP ALNS's `minimprove` 0.01 by default.  `lns_pool_bounds`:
+    // a neighbourhood's bounds are clamped to the bound pool's, as SCIP's
+    // sub-SCIP starts from the main SCIP's global bounds; nothing without
+    // bound sharing.  `lns_live_cutoff`: the sub-solve follows the pool's
+    // best as its cutoff while it runs, not only at its start; not SCIP's,
+    // so off.  The workstation run decides whether the defaults stay.
+    double lns_min_improve = 0.01;
     bool lns_live_cutoff = false;
-    bool lns_pool_bounds = false;
+    bool lns_pool_bounds = true;
     // In mip-heuristics' unit, multiples of nnz << 10 of counted work.  Only
     // the race's stop ends a search, so the effort is no budget: a tenth of
     // it is one attempt, between which the stop is polled, and a quarter of

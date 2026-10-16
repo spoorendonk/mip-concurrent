@@ -535,7 +535,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     lns_params.time_limit_s = settings.lns_time_limit_s;
     lns_params.min_improve = settings.lns_min_improve;
     lns_params.live_cutoff = settings.lns_live_cutoff;
-    // The LNS worker reads the bound pool only when asked to (#50).
+    // The LNS worker reads the bound pool unless told not to (#50).
     BoundPool* lns_bounds = settings.lns_pool_bounds ? bounds : nullptr;
 
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;

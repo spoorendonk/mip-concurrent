@@ -212,7 +212,7 @@ TEST_CASE("confined workers keep their own presolve rules off and lose symmetry"
           "[portfolio][highs]") {
     std::vector<WorkerConfig> configs = built_in_race(8, 1);
     const std::vector<WorkerConfig> seats = configs;
-    mip_concurrent::confine_dual_reductions(configs);
+    mip_concurrent::confine_dual_reductions(configs, mip_concurrent::DualConfinement::kAll);
     REQUIRE(configs.size() == seats.size());
     std::size_t confined = 0;
     for (std::size_t i = 0; i < configs.size(); ++i) {
@@ -237,7 +237,7 @@ TEST_CASE("confined workers keep their own presolve rules off and lose symmetry"
     // The value a seat runs with is its last, and a common one counts too.
     std::vector<WorkerConfig> twice(2);
     twice[1].options = {{"presolve_rule_off", "1"}, {"presolve_rule_off", "4"}};
-    mip_concurrent::confine_dual_reductions(twice);
+    mip_concurrent::confine_dual_reductions(twice, mip_concurrent::DualConfinement::kAll);
     CHECK(twice[0].options.size() == 2);
     CHECK(last_value(twice[1].options, "presolve_rule_off") ==
           std::to_string(4 | kDualPresolveRules));
@@ -253,7 +253,7 @@ TEST_CASE("a confined worker solves bundled MIPs to their optimum", "[highs][pre
     const auto model = mip_concurrent::read_model(kInstancesDir + "/" + name + ".mps");
     REQUIRE(model.has_value());
     std::vector<WorkerConfig> configs(2);
-    mip_concurrent::confine_dual_reductions(configs);
+    mip_concurrent::confine_dual_reductions(configs, mip_concurrent::DualConfinement::kAll);
     // On a fresh thread: this one may have run HiGHS at another `threads`.
     mip_concurrent::WorkerResult result;
     std::jthread([&] {

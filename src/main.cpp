@@ -188,10 +188,10 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("setup       {:.17g}", race.setup_time_s);
     // Off, every worker's exchange counts above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
-    // `reconcile` refuses kStrong without bound sharing.
+    // `reconcile` refuses kAll without bound sharing.
     std::println("bound sharing {}{}", bound_sharing_name(bound_sharing),
-                 confinement == mip_concurrent::DualConfinement::kStrong
-                     ? ", only strong dual reductions confined"
+                 confinement == mip_concurrent::DualConfinement::kAll
+                     ? ", every dual reduction confined"
                      : "");
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
