@@ -212,6 +212,7 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
         const std::int64_t seed = std::int64_t{base_seed} + seat.seed + (stride * cycle);
         configs[i].name = seat.name;
         configs[i].seed = wrap_seed(seed);
+        configs[i].row_permutation = static_cast<std::uint32_t>(i);
         configs[i].options.reserve(portfolio.common.size() + seat.options.size());
         configs[i].options.assign(portfolio.common.begin(), portfolio.common.end());
         configs[i].options.insert(configs[i].options.end(), seat.options.begin(),

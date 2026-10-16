@@ -237,6 +237,18 @@ TEST_CASE("parse_args confines every dual reduction on request, never without bo
     CHECK(alone.error().contains("--confine-dual-reductions"));
 }
 
+TEST_CASE("parse_args takes the import cap and row permutation at SCIP's defaults", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->import_tries == 0);
+    CHECK(defaults->permute_rows);
+    const auto set = parse({"--no-permute-rows", "m.mps", "--import-tries", "3"});
+    REQUIRE(set.has_value());
+    CHECK(set->import_tries == 3);
+    CHECK_FALSE(set->permute_rows);
+    CHECK_FALSE(parse({"m.mps", "--import-tries", "-1"}).has_value());
+}
+
 TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defaults", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

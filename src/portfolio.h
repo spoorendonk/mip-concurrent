@@ -64,8 +64,11 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config);
 // kMaxDistinctSeedWorkers workers, since the offsets, and so the stride, stay
 // below kMaxSeedOffset and the seeds then span less than 2^31.  A portfolio
 // without seats gives every worker the common options and seed
-// `base_seed` + i.  Worker 0, the first seat (the built-in portfolio's
-// "default"), is the dual worker (`WorkerConfig::dual_worker`); no other is.
+// `base_seed` + i.  Worker i's rows are permuted with seed i
+// (`WorkerConfig::row_permutation`), whatever `base_seed`, as SCIP's
+// concurrent solver does, so worker 0 keeps the model's order.  Worker 0,
+// the first seat (the built-in portfolio's "default"), is the dual worker
+// (`WorkerConfig::dual_worker`); no other is.
 std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t workers,
                                        int base_seed);
 

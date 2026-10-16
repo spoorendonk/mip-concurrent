@@ -18,7 +18,8 @@ inline constexpr std::string_view kUsage =
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
     "                      [--no-exchange] [--no-bound-sharing] [--continuous-bounds]\n"
-    "                      [--confine-dual-reductions]\n"
+    "                      [--confine-dual-reductions] [--import-tries n]\n"
+    "                      [--no-permute-rows]\n"
     "                      [--lns-time-limit s] [--lns-min-improve r] [--lns-live-cutoff]\n"
     "                      [--no-lns-pool-bounds] [--fj-effort e] [--fj-patience p]\n"
     "                      [--local-mip-effort e] [--local-mip-patience p]\n"
@@ -62,6 +63,14 @@ inline constexpr std::string_view kUsage =
     "                  which keep only some optimal solutions, as SCIP confines\n"
     "                  them, every seat keeping the weak ones); a usage error\n"
     "                  without bound sharing\n"
+    "  --import-tries n\n"
+    "                  offer a HiGHS worker at most n pooled solutions per change of\n"
+    "                  the pool, best first; 0 offers every one that beats its\n"
+    "                  incumbent, as the paper and SCIP do (default: 0)\n"
+    "  --no-permute-rows\n"
+    "                  every HiGHS worker sees the model's rows in their order\n"
+    "                  (default: worker i's are permuted with seed i, as SCIP's\n"
+    "                  concurrent solver does; worker 0 keeps the order)\n"
     "\n"
     "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
     "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
@@ -163,6 +172,10 @@ struct CliArgs {
     BoundSharing bound_sharing = BoundSharing::kIntegers;
     // Which dual reductions bound sharing confines to the dual worker.
     DualConfinement dual_confinement = DualConfinement::kStrong;
+    // Each HiGHS worker's `WorkerConfig::import_tries`, and whether its
+    // rows are permuted (`WorkerConfig::row_permutation`).
+    std::size_t import_tries = 0;
+    bool permute_rows = true;
     bool help = false;
 };
 

@@ -33,8 +33,9 @@ namespace mip_concurrent {
 // what it dropped, and times both paths, in the hook; `finish` reads them.
 // A solution that does not map is reported through the hook's `rejected`,
 // and HiGHS pulls the next one in the same poll: each version change offers
-// up to `kImportTries` pooled solutions, best first (the paper's "next best
-// solution from the pool and so on", mip-concurrent #48).  The side
+// every pooled solution that beats the incumbent, best first (the paper's
+// "next best solution from the pool and so on", as SCIP's sync heuristic
+// tries every new one; mip-concurrent #48, #70), or up to `import_tries`.  The side
 // remembers what HiGHS refused, by publisher and objective, and never offers
 // it again while pooled, even after a restart re-presolves the model into a
 // space it might map into: a refusal is for the run, as in the paper.
@@ -66,9 +67,11 @@ class ExchangeSide {
 public:
     // With `bounds`, the worker shares bounds through it, exporting only if
     // `export_bounds`, and continuous columns' only if `continuous_bounds`;
-    // `bounds` must outlive the run.
+    // `bounds` must outlive the run.  `import_tries` caps the pooled
+    // solutions one change of the pool's version offers; 0 is no cap.
     ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds = nullptr,
-                 bool export_bounds = false, bool continuous_bounds = false);
+                 bool export_bounds = false, bool continuous_bounds = false,
+                 std::size_t import_tries = 0);
 
     // The relaxation of an exported continuous bound b, in units of HiGHS's
     // feasibility tolerance times max(1, |b|) (the hook's
@@ -84,9 +87,6 @@ public:
     // cutoff, its version counter, and `pull`, which holds this side by
     // reference, so it must outlive the run.
     [[nodiscard]] HighsExternalExchange hook();
-
-    // How many pooled solutions one change of the pool's version offers.
-    static constexpr std::size_t kImportTries = 3;
 
     // The hook's pull: copies into `x` the next pooled solution this worker
     // neither published nor refused whose objective beats `primal_key`, the
@@ -119,10 +119,11 @@ private:
     ExchangePool& pool_;
     const int worker_;
     const double sense_;
+    const std::size_t import_tries_;
     std::uint64_t seen_ = 0;
     // The current offers, the next one to hand out, and what HiGHS refused.
-    // The offers share their solutions with the pool, so up to
-    // `kImportTries` evicted ones stay alive until the next pull replaces them.
+    // The offers share their solutions with the pool, so evicted ones, at
+    // most the pool's capacity, stay alive until the next pull replaces them.
     std::vector<ExchangePool::PooledEntry> offers_;
     std::size_t next_offer_ = 0;
     std::vector<ExchangePool::RefusedEntry> refused_;

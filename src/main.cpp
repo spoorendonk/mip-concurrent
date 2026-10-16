@@ -245,6 +245,12 @@ int run(std::span<const std::string_view> args) {
 
     std::vector<WorkerConfig> configs =
         mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
+    for (WorkerConfig& config : configs) {
+        config.import_tries = cli->import_tries;
+        if (!cli->permute_rows) {
+            config.row_permutation = 0;
+        }
+    }
     if (!cli->log_dir.empty()) {
         // The k seats only, LNS included: a LocalMIP or FJ worker writes no
         // log.

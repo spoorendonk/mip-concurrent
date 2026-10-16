@@ -147,6 +147,8 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         return set_count(cli.local_mip, arg, value, 0);
     } else if (arg == "--fj") {
         return set_count(cli.fj, arg, value, 0);
+    } else if (arg == "--import-tries") {
+        return set_count(cli.import_tries, arg, value, 0);
     } else {
         return std::unexpected(std::format("unknown option '{}'", arg));
     }
@@ -169,6 +171,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& c
         continuous = true;
     } else if (arg == "--confine-dual-reductions") {
         cli.dual_confinement = DualConfinement::kAll;
+    } else if (arg == "--no-permute-rows") {
+        cli.permute_rows = false;
     } else if (arg == "--lns-live-cutoff") {
         cli.heuristics.lns_live_cutoff = true;
     } else if (arg == "--no-lns-pool-bounds") {

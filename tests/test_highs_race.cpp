@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -120,6 +121,54 @@ TEST_CASE("four HiGHS workers race flugpl to optimality", "[highs][race]") {
             CHECK(is_feasible(model, result.solution));
         }
     }
+}
+
+// Each row's activity at a fixed point, with its bounds, sorted: equal for
+// two models whose rows are the same up to their order.
+std::vector<std::tuple<double, double, double>> rows_up_to_order(const HighsLp& lp) {
+    REQUIRE(lp.a_matrix_.isColwise());
+    std::vector<double> activity(static_cast<std::size_t>(lp.num_row_), 0.0);
+    for (HighsInt j = 0; j < lp.num_col_; ++j) {
+        for (HighsInt k = lp.a_matrix_.start_[j]; k < lp.a_matrix_.start_[j + 1]; ++k) {
+            activity[lp.a_matrix_.index_[k]] += lp.a_matrix_.value_[k] * (j + 1);
+        }
+    }
+    std::vector<std::tuple<double, double, double>> rows;
+    for (HighsInt i = 0; i < lp.num_row_; ++i) {
+        rows.emplace_back(lp.row_lower_[i], lp.row_upper_[i], activity[i]);
+    }
+    std::ranges::sort(rows);
+    return rows;
+}
+
+TEST_CASE("permute_rows reorders the rows alone, by its seed", "[highs]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    CHECK(mip_concurrent::permute_rows(model, 0) == model);
+    const HighsLp permuted = mip_concurrent::permute_rows(model, 3);
+    CHECK(mip_concurrent::permute_rows(model, 3) == permuted);
+    CHECK(mip_concurrent::permute_rows(model, 4) != permuted);
+    CHECK(permuted.row_lower_ != model.row_lower_);
+    CHECK(rows_up_to_order(permuted) == rows_up_to_order(model));
+    CHECK(permuted.col_cost_ == model.col_cost_);
+    CHECK(permuted.col_lower_ == model.col_lower_);
+    CHECK(permuted.col_upper_ == model.col_upper_);
+    CHECK(permuted.integrality_ == model.integrality_);
+    for (HighsInt j = 0; j < permuted.num_col_; ++j) {
+        const auto begin = permuted.a_matrix_.index_.begin() + permuted.a_matrix_.start_[j];
+        const auto end = permuted.a_matrix_.index_.begin() + permuted.a_matrix_.start_[j + 1];
+        CHECK(std::is_sorted(begin, end));
+    }
+}
+
+TEST_CASE("a worker with permuted rows solves the model as read", "[highs]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    WorkerConfig config;
+    config.row_permutation = 5;
+    const WorkerResult result = solve_on_fresh_thread(model, {}, kNoDeadline, config);
+    INFO(result.detail);
+    CHECK(result.status == WorkerStatus::kOptimal);
+    CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
+    CHECK(is_feasible(model, result.solution));
 }
 
 TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {

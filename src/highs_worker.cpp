@@ -12,6 +12,7 @@
 #include "lns.h"
 #include "original_model.h"
 #include "race_board.h"
+#include "rng.h"
 
 #include <algorithm>
 #include <chrono>
@@ -24,12 +25,14 @@
 #include <functional>
 #include <ios>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -259,6 +262,57 @@ void confine_dual_reductions(std::span<WorkerConfig> configs, DualConfinement co
     }
 }
 
+HighsLp permute_rows(const HighsLp& model, std::uint32_t seed) {
+    HighsLp lp = model;
+    if (seed == 0) {
+        return lp;
+    }
+    lp.ensureColwise();
+    const auto rows = static_cast<std::size_t>(lp.num_row_);
+    // Fisher-Yates: `order[r]` is the model's row that becomes row r.  The
+    // modulo's bias is below 2^-40 for any model HiGHS reads.
+    std::vector<HighsInt> order(rows);
+    std::iota(order.begin(), order.end(), HighsInt{0});
+    Xoshiro256PlusPlus rng(seed);
+    for (std::size_t i = rows; i > 1; --i) {
+        std::swap(order[i - 1], order[rng() % i]);
+    }
+    std::vector<HighsInt> position(rows);
+    for (std::size_t r = 0; r < rows; ++r) {
+        position[static_cast<std::size_t>(order[r])] = static_cast<HighsInt>(r);
+    }
+    const auto reorder = [&]<typename T>(std::vector<T>& values) {
+        if (values.size() != rows) {
+            return;  // names are optional
+        }
+        std::vector<T> old = std::move(values);
+        values.clear();
+        values.reserve(rows);
+        for (const HighsInt r : order) {
+            values.push_back(std::move(old[static_cast<std::size_t>(r)]));
+        }
+    };
+    reorder(lp.row_lower_);
+    reorder(lp.row_upper_);
+    reorder(lp.row_names_);
+    lp.row_hash_.clear();
+    HighsSparseMatrix& a = lp.a_matrix_;
+    std::vector<std::pair<HighsInt, double>> column;
+    for (HighsInt j = 0; j < lp.num_col_; ++j) {
+        const auto begin = static_cast<std::size_t>(a.start_[j]);
+        const auto end = static_cast<std::size_t>(a.start_[j + 1]);
+        column.clear();
+        for (std::size_t k = begin; k < end; ++k) {
+            column.emplace_back(position[static_cast<std::size_t>(a.index_[k])], a.value_[k]);
+        }
+        std::ranges::sort(column, {}, &std::pair<HighsInt, double>::first);
+        for (std::size_t k = begin; k < end; ++k) {
+            std::tie(a.index_[k], a.value_[k]) = column[k - begin];
+        }
+    }
+    return lp;
+}
+
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
@@ -281,7 +335,10 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         result.detail = std::format("HiGHS has threads={}, not 1", threads);
         return result;
     }
-    if (highs.passModel(model) == HighsStatus::kError) {
+    const HighsStatus passed = config.row_permutation == 0
+                                   ? highs.passModel(model)
+                                   : highs.passModel(permute_rows(model, config.row_permutation));
+    if (passed == HighsStatus::kError) {
         result.detail = "HiGHS rejected the model";
         return result;
     }
@@ -292,7 +349,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         // the first's reductions may cut off optima the others keep, the
         // second's propagation cuts off what is feasible at the race's.
         exchange.emplace(*pool, worker, model.sense_, bounds,
-                         !config.dual_worker && at_race_tolerance, continuous_bounds);
+                         !config.dual_worker && at_race_tolerance, continuous_bounds,
+                         config.import_tries);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);

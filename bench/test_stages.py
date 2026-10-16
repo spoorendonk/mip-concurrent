@@ -61,6 +61,8 @@ RACE_ARMS = (
     "stage4-alldual",
     "stage4-lnsold",
     "stage4-lnslive",
+    "stage4-import3",
+    "stage4-noperm",
 )
 
 
@@ -285,7 +287,8 @@ class DryRun(StagesCase):
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
-            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive",
+            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive"
+            " stage4-import3 stage4-noperm",
             proc.stdout.splitlines(),
         )
 

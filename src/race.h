@@ -121,6 +121,16 @@ struct WorkerConfig {
     // worker adapter switches them off in every other MIP worker (see
     // `confine_dual_reductions`).
     bool dual_worker = false;
+    // The seed of the order the engine sees the model's rows in; 0 keeps
+    // the model's own.  `assign_seats` gives worker i the seed i, as SCIP's
+    // concurrent solver gives solver i `permutationseed` i with its
+    // constraints permuted (mip-concurrent #70), so the first seat solves
+    // the model as read.
+    std::uint32_t row_permutation = 0;
+    // How many pooled solutions a MIP worker is offered per change of the
+    // pool, best first, until its engine imports one; 0 offers every one
+    // that beats its incumbent, as the paper and SCIP do (#70).
+    std::size_t import_tries = 0;
 };
 
 enum class WorkerStatus {

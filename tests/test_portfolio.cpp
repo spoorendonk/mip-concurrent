@@ -202,6 +202,10 @@ TEST_CASE("K workers take the first K seats, then cycle", "[portfolio]") {
     CHECK(five[2].seed == 121);
     CHECK(five[3].seed == 112);
     CHECK(five[4].seed == 132);
+    // Rows permuted by the worker's index alone, whatever the base seed.
+    for (std::size_t i = 0; i < five.size(); ++i) {
+        CHECK(five[i].row_permutation == i);
+    }
     CHECK(five[2].options.size() == five[0].options.size());
 }
 

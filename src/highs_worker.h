@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <stop_token>
@@ -110,8 +111,15 @@ inline constexpr int kDualPresolveRules = 32 + 128 + 2048 + 8192 + 131072 + 2621
 void confine_dual_reductions(std::span<WorkerConfig> configs,
                              DualConfinement confinement = DualConfinement::kStrong);
 
+// `model` with its rows in a random order drawn from `seed`, the columns
+// and everything indexed by them unchanged, so a solution of either is a
+// solution of the other; `seed` 0 returns the model's order.  The
+// constraint matrix of the copy is column-wise, each column's rows sorted.
+HighsLp permute_rows(const HighsLp& model, std::uint32_t seed);
+
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
+// The copy's rows are in `config.row_permutation`'s order (`permute_rows`).
 // `stop` reaches HiGHS as its MIP terminator, polled at every MIP limit
 // check, sub-MIPs and strong branching included, and in the LP relaxations'
 // simplex; the deadline becomes HiGHS's own time limit, set just before the

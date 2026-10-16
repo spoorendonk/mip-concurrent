@@ -8,20 +8,21 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <utility>
 #include <vector>
 
 namespace mip_concurrent {
 
 ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds,
-                           bool export_bounds, bool continuous_bounds)
+                           bool export_bounds, bool continuous_bounds, std::size_t import_tries)
     : pool_(pool),
       worker_(worker),
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),
+      import_tries_(import_tries == 0 ? std::numeric_limits<std::size_t>::max() : import_tries),
       bounds_(bounds),
       export_bounds_(export_bounds && bounds != nullptr),
       continuous_bounds_(continuous_bounds) {
-    offers_.reserve(kImportTries);
     if (bounds_ != nullptr) {
         changes_.reserve(bounds_->num_cols());
     }
@@ -99,7 +100,7 @@ void ExchangeSide::pull_bounds(std::vector<HighsInt>& cols, std::vector<double>&
 
 bool ExchangeSide::pull(double primal_key, std::vector<double>& x, double& objective) {
     const double bound = tightened(primal_key);
-    if (pool_.pull(worker_, seen_, sense_ * bound, refused_, kImportTries, offers_)) {
+    if (pool_.pull(worker_, seen_, sense_ * bound, refused_, import_tries_, offers_)) {
         next_offer_ = 0;
     }
     // Offers left from an earlier version are checked against the

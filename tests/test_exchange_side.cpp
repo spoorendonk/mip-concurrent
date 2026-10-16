@@ -191,29 +191,36 @@ TEST_CASE("a refused solution is followed by the next and never offered again", 
     REQUIRE(pool.publish(2, {0.0, 2.0}) == PublishResult::kAccepted);
     REQUIRE(pool.publish(1, {3.0, 0.0}) == PublishResult::kAccepted);
     REQUIRE(pool.publish(2, {0.0, 4.0}) == PublishResult::kAccepted);
-    ExchangeSide side(pool, 0, ObjSense::kMinimize);
     // Driven through the hook, as HiGHS's poll drives it: each refusal is
     // reported, then the next solution pulled, until the offers run out.
+    const auto drain = [&](const HighsExternalExchange& hook, bool refuse) {
+        std::vector<double> x;
+        double objective = 0.0;
+        std::vector<double> offered;
+        while (hook.pull(kInf, x, objective)) {
+            offered.push_back(objective);
+            if (refuse) {
+                hook.rejected();
+            }
+        }
+        return offered;
+    };
+    ExchangeSide side(pool, 0, ObjSense::kMinimize);
     const HighsExternalExchange hook = side.hook();
     REQUIRE(hook.rejected);
-    std::vector<double> x;
-    double objective = 0.0;
-    std::vector<double> offered;
-    while (hook.pull(kInf, x, objective)) {
-        offered.push_back(objective);
-        hook.rejected();
-    }
-    // The best `kImportTries`, best first.
-    REQUIRE(ExchangeSide::kImportTries == 3);
-    REQUIRE(offered == std::vector<double>{1.0, 2.0, 3.0});
-
-    // A new version offers what was not refused, 4, and the new 5.
+    // Every one, best first.
+    REQUIRE(drain(hook, true) == std::vector<double>{1.0, 2.0, 3.0, 4.0});
+    // A new version offers the new 5 alone: the rest were refused.
     REQUIRE(pool.publish(1, {5.0, 0.0}) == PublishResult::kAccepted);
-    offered.clear();
-    while (hook.pull(kInf, x, objective)) {
-        offered.push_back(objective);
-    }
-    REQUIRE(offered == std::vector<double>{4.0, 5.0});
+    REQUIRE(drain(hook, false) == std::vector<double>{5.0});
+
+    // With `import_tries` 3, the best three, best first.
+    ExchangeSide capped(pool, 0, ObjSense::kMinimize, nullptr, false, false, 3);
+    const HighsExternalExchange capped_hook = capped.hook();
+    REQUIRE(drain(capped_hook, true) == std::vector<double>{1.0, 2.0, 3.0});
+    // A new version offers what was not refused, 4, 5, and the new 6.
+    REQUIRE(pool.publish(1, {6.0, 0.0}) == PublishResult::kAccepted);
+    REQUIRE(drain(capped_hook, false) == std::vector<double>{4.0, 5.0, 6.0});
 }
 
 TEST_CASE("an offer left from an earlier version must still beat the incumbent", "[exchange]") {
