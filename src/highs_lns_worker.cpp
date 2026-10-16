@@ -1,5 +1,6 @@
 #include "highs_lns_worker.h"
 
+#include "bound_pool.h"
 #include "exchange_pool.h"
 #include "Highs.h"
 #include "highs_exchange.h"
@@ -7,6 +8,7 @@
 #include "lns.h"
 #include "original_model.h"
 #include "race.h"
+#include "race_board.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +21,7 @@
 #include <functional>
 #include <ios>
 #include <limits>
+#include <optional>
 #include <random>
 #include <span>
 #include <stop_token>
@@ -83,9 +86,10 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // Not taken, for want of a counterpart: estimate node selection, inference
 // branching and conflict analysis (lines 2223-2249), whose HiGHS switches do
 // not exist; the stall-node limit, a share of the main tree's nodes (lines
-// 2020-2024), and there is no main tree; and the cutoff's minimum improvement
-// (`minimprove` 0.01, lines 2254-2268): issue #20 specifies the pool's best
-// itself as the cutoff.  The feasibility tolerance is the heuristic workers'
+// 2020-2024), and there is no main tree.  The cutoff's minimum improvement
+// (`minimprove` 0.01, lines 2254-2268) is an option, off by default: issue
+// #20 specified the pool's best itself as the cutoff, and #50 measures
+// SCIP's (`min_improvement_bound`).  The feasibility tolerance is the heuristic workers'
 // (the tightest MIP worker's), so what the sub-solve finds every MIP worker
 // can import, and the pool, at the loosest, admits.
 constexpr int kImprovingSolutions = 3;
@@ -166,24 +170,64 @@ LnsOutcome classify(HighsModelStatus status, bool improved, bool deadline_limite
     return LnsOutcome::kError;
 }
 
-// `model` with every fixing applied as lb = ub = value, or what is wrong
-// with a fixing: a column out of range, or a value outside its bounds by more
-// than `tolerance`, which would make every solution of the neighbourhood
-// infeasible for the model.  Within the tolerance is allowed: the fixings
-// round an integer column's value into bounds up to the feasibility
-// tolerance (`mutation_fixings`), so a bound of 2 - 1e-9 admits 2.
-std::expected<HighsLp, std::string> fixed_copy(const HighsLp& model,
-                                               std::span<const Fixing> fixings, double tolerance) {
+// Why a neighbourhood is not run: `kError` for a fixing that is wrong,
+// `kNoBetter` for one the bound pool proves holds nothing better.
+struct NotRun {
+    LnsOutcome outcome = LnsOutcome::kError;
+    std::string detail;
+};
+
+// `model` with every column clamped to `pool_lower` and `pool_upper` (empty:
+// none) and every fixing applied as lb = ub = value, or why not to run it.
+// A fixing is wrong if its column is out of range or its value lies outside
+// the model's bounds by more than `tolerance`, which would make every
+// solution of the neighbourhood infeasible for the model.  Within the
+// tolerance is allowed: the fixings round an integer column's value into
+// bounds up to the feasibility tolerance (`mutation_fixings`), so a bound of
+// 2 - 1e-9 admits 2.  The same tolerance applies to the pooled bounds: a
+// column whose clamped bounds cross by more, or a fixing outside them by
+// more, leaves the neighbourhood nothing better than the pool's best.  A
+// column whose clamped bounds cross by less keeps the model's.
+//
+// The pooled bounds hold for every solution better than the pool's best
+// (`BoundPool`), or, when the race confines only strong dual reductions
+// (`DualConfinement::kStrong`, mip-concurrent #46), for every optimal one:
+// there a skipped neighbourhood can hold an improving solution that is not
+// optimal, which this worker then does not look for.
+std::expected<HighsLp, NotRun> fixed_copy(const HighsLp& model, std::span<const Fixing> fixings,
+                                          double tolerance, std::span<const double> pool_lower,
+                                          std::span<const double> pool_upper) {
     HighsLp fixed = model;
+    for (std::size_t col = 0; col < pool_lower.size(); ++col) {
+        const double lower = std::max(model.col_lower_[col], pool_lower[col]);
+        const double upper = std::min(model.col_upper_[col], pool_upper[col]);
+        if (lower > upper + tolerance) {
+            return std::unexpected(NotRun{LnsOutcome::kNoBetter,
+                                          std::format("pooled bounds of column {} cross", col)});
+        }
+        if (lower <= upper) {
+            fixed.col_lower_[col] = lower;
+            fixed.col_upper_[col] = upper;
+        }
+    }
     for (const Fixing& fixing : fixings) {
         if (fixing.col < 0 || fixing.col >= model.num_col_) {
-            return std::unexpected(std::format("fixing of column {} out of range", fixing.col));
+            return std::unexpected(NotRun{
+                LnsOutcome::kError, std::format("fixing of column {} out of range", fixing.col)});
         }
         const auto col = static_cast<std::size_t>(fixing.col);
         if (fixing.value < model.col_lower_[col] - tolerance ||
             fixing.value > model.col_upper_[col] + tolerance || std::isnan(fixing.value)) {
-            return std::unexpected(std::format("fixing of column {} at {} is outside its bounds",
-                                               fixing.col, fixing.value));
+            return std::unexpected(NotRun{
+                LnsOutcome::kError, std::format("fixing of column {} at {} is outside its bounds",
+                                                fixing.col, fixing.value)});
+        }
+        if (fixing.value < fixed.col_lower_[col] - tolerance ||
+            fixing.value > fixed.col_upper_[col] + tolerance) {
+            return std::unexpected(
+                NotRun{LnsOutcome::kNoBetter,
+                       std::format("fixing of column {} at {} is outside its pooled bounds",
+                                   fixing.col, fixing.value)});
         }
         fixed.col_lower_[col] = fixing.value;
         fixed.col_upper_[col] = fixing.value;
@@ -198,7 +242,9 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
                                    double feasibility_tolerance, ExchangePool& pool, int worker,
                                    const std::stop_token& stop,
                                    std::chrono::steady_clock::time_point deadline,
-                                   const std::function<void()>& on_new_best) {
+                                   const std::function<void()>& on_new_best,
+                                   std::span<const double> pool_lower,
+                                   std::span<const double> pool_upper) {
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     SubSolveResult result{.objective = sense * kInf};
     const double left =
@@ -213,16 +259,19 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 
     // The fixings come from pooled solutions, which lie within the bounds up
     // to the pool's tolerance.
-    auto fixed = fixed_copy(model, fixings, pool.model().feasibility_tolerance);
+    auto fixed =
+        fixed_copy(model, fixings, pool.model().feasibility_tolerance, pool_lower, pool_upper);
     if (!fixed) {
-        result.detail = std::move(fixed.error());
+        result.outcome = fixed.error().outcome;
+        result.detail = std::move(fixed.error().detail);
         return result;
     }
     Highs highs;
     const bool deadline_limited = left <= limits.time_s;
-    if (auto configured =
-            configure_sub_solve(highs, std::isfinite(cutoff) ? sense * cutoff : kInf, limits, seed,
-                                std::min(limits.time_s, left), feasibility_tolerance);
+    const double objective_bound = limits.objective_bound.value_or(cutoff);
+    if (auto configured = configure_sub_solve(
+            highs, std::isfinite(objective_bound) ? sense * objective_bound : kInf, limits, seed,
+            std::min(limits.time_s, left), feasibility_tolerance);
         !configured) {
         result.detail = std::move(configured.error());
         return result;
@@ -279,6 +328,18 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
     });
     highs.startCallback(kCallbackMipImprovingSolution);
     highs.startCallback(kCallbackMipInterrupt);
+    // The live cutoff: the pool's fast lane and version only, so HiGHS's
+    // patched poll applies the pool's best as a cutoff, rounded for an
+    // integral objective, whenever the version changes, and imports nothing
+    // (no `pull`) and shares no bounds.  The sub-solve's model has the race
+    // model's columns, objective and offset, the space the fast lane is in.
+    // The first poll comes after presolve, which reads `objective_bound`.
+    if (limits.live_cutoff) {
+        HighsExternalExchange hook;
+        hook.cutoff = &pool.best_key_atomic();
+        hook.version = &pool.version_atomic();
+        highs.setExternalExchange(std::move(hook));
+    }
     const MipStopBridge stop_bridge(highs, stop);
 
     const HighsStatus run_status = highs.run();
@@ -316,13 +377,95 @@ double relative_gain(double sense, double before, double after) {
     return std::max(0.0, sense * (before - after)) / std::max(1.0, std::abs(before));
 }
 
+// The bound pool's bounds as this worker last pulled them, starting from the
+// model's; empty without a bound pool.  The pool only tightens, so each
+// change replaces a column's pair.  Owned by the LNS worker's thread.
+class PooledBounds {
+public:
+    PooledBounds(const HighsLp& model, BoundPool* pool) : pool_(pool) {
+        if (pool_ != nullptr) {
+            lower_ = model.col_lower_;
+            upper_ = model.col_upper_;
+            changes_.reserve(pool_->num_cols());
+        }
+    }
+
+    // Takes in what the pool tightened since the last pull, counted and
+    // timed in `counts`; nothing without a pool.
+    void pull(ExchangeCounts& counts) {
+        if (pool_ == nullptr) {
+            return;
+        }
+        const ExchangeTimer timer(counts.bound_import_s);
+        changes_.clear();
+        pool_->pull(cursor_, changes_);
+        for (const BoundChange& change : changes_) {
+            const auto col = static_cast<std::size_t>(change.col);
+            if (col < lower_.size()) {
+                lower_[col] = change.lower;
+                upper_[col] = change.upper;
+            }
+        }
+        counts.bounds_imported += changes_.size();
+    }
+
+    [[nodiscard]] std::span<const double> lower() const { return lower_; }
+    [[nodiscard]] std::span<const double> upper() const { return upper_; }
+
+private:
+    BoundPool* pool_;
+    std::vector<double> lower_;
+    std::vector<double> upper_;
+    BoundCursor cursor_;
+    std::vector<BoundChange> changes_;
+};
+
+// The sub-solve's objective bound for the pool's best `cutoff`: with a
+// minimum improvement, `min_improvement_bound` against the race's best dual
+// bound (none without a board); without one, none, so the cutoff.
+std::optional<double> objective_bound(const LnsParams& params, double sense, double cutoff,
+                                      const RaceBoard* board) {
+    if (params.min_improve <= 0.0) {
+        return std::nullopt;
+    }
+    const double dual = board != nullptr ? board->best_dual() : -sense * kInf;
+    return min_improvement_bound(sense, cutoff, dual, params.min_improve);
+}
+
+// Fills `fixings` for the operator the controller chooses (crossover only
+// while the pool holds a pair from two workers) and returns it.  Its reads
+// of the pool are timed in `counts`; `a` and `b` hold the solutions the
+// fixings came from.  The pool must hold a solution.
+LnsOperator next_neighbourhood(ExchangePool& pool, LnsController& controller,
+                               const LnsParams& params, SharedSolution& a, SharedSolution& b,
+                               std::vector<Fixing>& fixings, ExchangeCounts& counts) {
+    std::mt19937_64& rng = controller.rng();
+    const bool paired = [&] {
+        const ExchangeTimer timer(counts.pool_read_s);
+        return pool.crossover_pair(rng, a, b);
+    }();
+    const LnsOperator op = controller.choose(paired);
+    if (op == LnsOperator::kCrossover) {
+        crossover_fixings(pool.model(), *a, *b, controller.fixing_rate(), rng, fixings,
+                          params.fix_tolerance, params.unfix_tolerance);
+    } else {
+        {
+            const ExchangeTimer timer(counts.pool_read_s);
+            a = pool.best_solution();  // non-null: the pool holds a solution
+        }
+        mutation_fixings(pool.model(), *a, controller.fixing_rate(), rng, fixings);
+    }
+    return op;
+}
+
 }  // namespace
 
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             const std::stop_token& stop,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,
                             int worker, double feasibility_tolerance,
-                            const std::function<void()>& on_new_best, const LnsParams& params) {
+                            const std::function<void()>& on_new_best, const LnsParams& params,
+                            BoundPool* bounds, const RaceBoard* board) {
     using Clock = std::chrono::steady_clock;
     const Clock::time_point start = Clock::now();
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -349,10 +492,10 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
 
     LnsController controller(params, static_cast<std::uint64_t>(config.seed));
     std::mt19937_64& rng = controller.rng();
-    const OriginalModel& original = pool.model();
     SharedSolution a;
     SharedSolution b;
     std::vector<Fixing> fixings;
+    PooledBounds pooled(model, bounds);
     while (!stop.stop_requested() && Clock::now() < deadline) {
         // The paper's LNS starts, while the pool is empty, from the local
         // search's least-violated point.  mip-heuristics exposes no such
@@ -362,31 +505,22 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             std::this_thread::sleep_for(kEmptyPoolWait);
             continue;
         }
-        const bool paired = [&] {
-            const ExchangeTimer timer(result.exchange.pool_read_s);
-            return pool.crossover_pair(rng, a, b);
-        }();
-        const LnsOperator op = controller.choose(paired);
-        if (op == LnsOperator::kCrossover) {
-            crossover_fixings(original, *a, *b, controller.fixing_rate(), rng, fixings,
-                              params.fix_tolerance, params.unfix_tolerance);
-        } else {
-            {
-                const ExchangeTimer timer(result.exchange.pool_read_s);
-                a = pool.best_solution();  // non-null: the version is past 0
-            }
-            mutation_fixings(original, *a, controller.fixing_rate(), rng, fixings);
-        }
+        const LnsOperator op =
+            next_neighbourhood(pool, controller, params, a, b, fixings, result.exchange);
         const double rate = controller.fixing_rate();
         const double p_mutation = controller.probability(LnsOperator::kMutation);
-        const SubSolveLimits limits{.nodes = controller.node_limit(),
-                                    .time_s = controller.time_limit_s()};
         const double cutoff = pool.best_objective();
+        pooled.pull(result.exchange);
+        const SubSolveLimits limits{
+            .nodes = controller.node_limit(),
+            .time_s = controller.time_limit_s(),
+            .objective_bound = objective_bound(params, sense, cutoff, board),
+            .live_cutoff = params.live_cutoff};
         // A fresh HiGHS seed per neighbourhood, in [0, 2^31).
         const int seed = static_cast<int>(rng() >> 33);
-        SubSolveResult sub =
-            solve_neighbourhood(model, fixings, cutoff, limits, seed, feasibility_tolerance, pool,
-                                worker, stop, deadline, on_new_best);
+        SubSolveResult sub = solve_neighbourhood(
+            model, fixings, cutoff, limits, seed, feasibility_tolerance, pool, worker, stop,
+            deadline, on_new_best, pooled.lower(), pooled.upper());
         const double gain = sub.outcome == LnsOutcome::kImproved
                                 ? relative_gain(sense, cutoff, sub.objective)
                                 : 0.0;

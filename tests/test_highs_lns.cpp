@@ -2,6 +2,7 @@
 // and the pool's best as cutoff.  Every run is bounded by nodes, never by the
 // clock, and seeded, so its outcome is the same under any load.
 
+#include "bound_pool.h"
 #include "exchange_pool.h"
 #include "feasibility.h"
 #include "Highs.h"
@@ -83,12 +84,14 @@ HighsLp with_sense(HighsLp model, ObjSense sense, double offset) {
 SubSolveResult solve(const HighsLp& model, std::span<const Fixing> fixings, double cutoff,
                      const SubSolveLimits& limits, ExchangePool& pool,
                      const std::stop_token& stop = {},
-                     const std::function<void()>& on_new_best = {}) {
+                     const std::function<void()>& on_new_best = {},
+                     std::span<const double> pool_lower = {},
+                     std::span<const double> pool_upper = {}) {
     SubSolveResult result;
     std::jthread([&] {
-        result = mip_concurrent::solve_neighbourhood(model, fixings, cutoff, limits, kSeed,
-                                                     pool.model().feasibility_tolerance, pool,
-                                                     kWorker, stop, kNoDeadline, on_new_best);
+        result = mip_concurrent::solve_neighbourhood(
+            model, fixings, cutoff, limits, kSeed, pool.model().feasibility_tolerance, pool,
+            kWorker, stop, kNoDeadline, on_new_best, pool_lower, pool_upper);
     }).join();
     return result;
 }
@@ -365,4 +368,171 @@ TEST_CASE("the LNS worker stopped before it starts runs no neighbourhood", "[hig
     CHECK(result.lns[0].tried == 0);
     CHECK(result.solution.empty());
     CHECK(pool.version() == 0);
+}
+
+TEST_CASE("a live cutoff follows the pool's best past the sub-solve's own", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
+    const std::vector<double> best = plain_solution(model, false);
+    // The pool already holds the optimum, but the sub-solve starts from the
+    // first incumbent's objective as its cutoff, as one that began before
+    // another worker found the optimum would.  No fixings: HiGHS's patched
+    // poll runs only once the MIP search starts, and presolve alone solves
+    // a neighbourhood of flugpl with half its integers fixed.
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(0, best) == mip_concurrent::PublishResult::kNewBest);
+    const double stale = original.checked_objective(first).value_or(kInf);
+    REQUIRE(stale > kFlugplOptimum);
+    const bool live = GENERATE(false, true);
+    SubSolveLimits limits = kUnlimited;
+    limits.live_cutoff = live;
+    const SubSolveResult result = solve(model, {}, stale, limits, pool);
+    INFO("live " << live << ": " << result.detail);
+    // Either way nothing is published: the optimum, found again, is no new
+    // best.  Without the live cutoff the sub-solve finds it again under its
+    // stale cutoff; with it, HiGHS takes the pool's optimum as its cutoff at
+    // its first poll and proves the neighbourhood holds nothing below it.
+    REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+    REQUIRE(result.published == 0);
+    REQUIRE(pool.version() == 1);
+    if (live) {
+        CHECK(result.solution.empty());
+        CHECK(result.detail == "Infeasible");
+    } else {
+        CHECK(result.objective == Catch::Approx(kFlugplOptimum));
+    }
+}
+
+TEST_CASE("a minimum improvement leaves a neighbourhood at the cutoff without a solution",
+          "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    const std::vector<double> best = plain_solution(model, false);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(0, best) == mip_concurrent::PublishResult::kNewBest);
+    const std::vector<Fixing> fixings = fix_every_other_integer(model, best);
+    // A dual bound well below the optimum: SCIP's 1% of the gap is far more
+    // than any rounding, so not even the optimum meets the bound.
+    SubSolveLimits limits = kUnlimited;
+    limits.objective_bound =
+        mip_concurrent::min_improvement_bound(1.0, kFlugplOptimum, 0.9 * kFlugplOptimum, 0.01);
+    REQUIRE(*limits.objective_bound < kFlugplOptimum - 1.0);
+    const SubSolveResult result = solve(model, fixings, kFlugplOptimum, limits, pool);
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+    REQUIRE(result.published == 0);
+    CHECK(result.solution.empty());
+    REQUIRE(pool.version() == 1);
+}
+
+TEST_CASE("a fixing outside a pooled bound skips the sub-solve", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
+    const std::vector<Fixing> fixings = fix_every_other_integer(model, first);
+    std::vector<double> lower = model.col_lower_;
+    std::vector<double> upper = model.col_upper_;
+    const auto col = static_cast<std::size_t>(fixings.front().col);
+
+    SECTION("a fixing above a pooled upper bound") {
+        upper[col] = fixings.front().value - 1.0;
+    }
+    SECTION("a fixing below a pooled lower bound") {
+        lower[col] = fixings.front().value + 1.0;
+    }
+    SECTION("pooled bounds that cross on a column left free") {
+        // Every other integer column is fixed, so the one after the first
+        // fixed one is free.
+        const int free = fixings.front().col + 1;
+        REQUIRE(std::ranges::none_of(fixings,
+                                     [free](const Fixing& fixing) { return fixing.col == free; }));
+        lower[static_cast<std::size_t>(free)] = 1.0;
+        upper[static_cast<std::size_t>(free)] = 0.0;
+    }
+    const SubSolveResult result =
+        solve(model, fixings, kInf, kUnlimited, pool, {}, {}, lower, upper);
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kNoBetter);
+    CHECK(result.detail.contains("pooled"));
+    CHECK(result.nodes == 0);
+    CHECK(result.run_time_s == 0.0);
+    CHECK(result.published == 0);
+    CHECK(pool.version() == 0);
+}
+
+TEST_CASE("pooled bounds clamp the neighbourhood's free columns", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
+    const std::vector<double> best = plain_solution(model, false);
+    // Around the optimum, under the first incumbent's objective as the
+    // cutoff, with every free integer column pooled at the optimum's value:
+    // the sub-solve can only find solutions that agree with the optimum
+    // there.
+    const std::vector<Fixing> fixings = fix_every_other_integer(model, best);
+    std::vector<double> lower = model.col_lower_;
+    std::vector<double> upper = model.col_upper_;
+    for (HighsInt j = 0; j < model.num_col_; ++j) {
+        const auto col = static_cast<std::size_t>(j);
+        if (model.integrality_[col] == HighsVarType::kInteger) {
+            lower[col] = upper[col] = std::round(best[col]);
+        }
+    }
+    const SubSolveResult result =
+        solve(model, fixings, original.checked_objective(first).value_or(kInf), kUnlimited, pool,
+              {}, {}, lower, upper);
+    INFO(result.detail);
+    REQUIRE(result.outcome == LnsOutcome::kImproved);
+    REQUIRE(is_feasible(model, result.solution));
+    for (HighsInt j = 0; j < model.num_col_; ++j) {
+        const auto col = static_cast<std::size_t>(j);
+        if (model.integrality_[col] == HighsVarType::kInteger) {
+            CHECK(std::round(result.solution[col]) == std::round(best[col]));
+        }
+    }
+}
+
+TEST_CASE("the LNS worker pulls the bound pool and searches within it", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
+    const std::vector<double> best = plain_solution(model, false);
+    REQUIRE(pool.publish(0, first) == mip_concurrent::PublishResult::kNewBest);
+    // One integer column pooled at the optimum's value, which the first
+    // incumbent does not take: valid for the optimum, so every improvement
+    // the worker finds within the pool's bounds can still reach it.
+    HighsInt pinned = 0;
+    while (pinned < model.num_col_ && (model.integrality_[pinned] != HighsVarType::kInteger ||
+                                       std::round(first[pinned]) == std::round(best[pinned]))) {
+        ++pinned;
+    }
+    REQUIRE(pinned < model.num_col_);
+    mip_concurrent::BoundPool bounds(model.col_lower_, model.col_upper_);
+    const double value = std::round(best[pinned]);
+    const std::vector<mip_concurrent::BoundChange> change = {
+        {.col = static_cast<int>(pinned), .lower = value, .upper = value}};
+    REQUIRE(bounds.publish(change) == 1);
+
+    std::stop_source stop;
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    const mip_concurrent::WorkerConfig config{
+        .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
+    mip_concurrent::WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_lns_worker(
+            model, config, stop.get_token(), guard, pool, kWorker,
+            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, {}, &bounds);
+    }).join();
+    REQUIRE(stop.stop_requested());
+    CHECK(result.exchange.bounds_imported == 1);
+    CHECK(result.exchange.new_best >= 1);
+    // The worker's best, and on the pooled column at the pooled value.
+    CHECK(pool.best_entry().transform([pinned, value](const ExchangePool::PooledEntry& best) {
+        return best.worker == kWorker &&
+               std::round((*best.solution)[static_cast<std::size_t>(pinned)]) == value;
+    }) == std::optional<bool>(true));
 }

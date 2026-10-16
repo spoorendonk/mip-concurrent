@@ -529,9 +529,14 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         }
     }
 
-    // The LNS adaptation at its defaults, with the race's neighbourhood limit.
+    // The LNS adaptation at its defaults, with the race's neighbourhood limit
+    // and #50's options.
     LnsParams lns_params;
     lns_params.time_limit_s = settings.lns_time_limit_s;
+    lns_params.min_improve = settings.lns_min_improve;
+    lns_params.live_cutoff = settings.lns_live_cutoff;
+    // The LNS worker reads the bound pool only when asked to (#50).
+    BoundPool* lns_bounds = settings.lns_pool_bounds ? bounds : nullptr;
 
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     // Everything shared is built: the rest of the clock is the workers'.
@@ -549,7 +554,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                 if (config.kind == WorkerKind::kLns) {
                     return run_lns_worker(model, config, token, deadline, *shared,
                                           static_cast<int>(worker), heuristic_feastol, check_gap,
-                                          lns_params);
+                                          lns_params, lns_bounds, &board);
                 }
                 if (!is_mip(config)) {
                     if (!heuristics) {

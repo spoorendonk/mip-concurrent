@@ -61,6 +61,21 @@ bool take(std::mt19937_64& rng, int& needed, int& remaining) {
 
 }  // namespace
 
+double min_improvement_bound(double sense, double cutoff, double dual_bound, double ratio) {
+    if (!std::isfinite(cutoff) || ratio == 0.0) {
+        return cutoff;
+    }
+    const double upper = sense * cutoff;
+    const double lower = sense * dual_bound;
+    double bound = 0.0;
+    if (std::isfinite(lower)) {
+        bound = ((1.0 - ratio) * upper) + (ratio * lower);
+    } else {
+        bound = upper >= 0.0 ? (1.0 - ratio) * upper : (1.0 + ratio) * upper;
+    }
+    return sense * std::min(upper, bound);
+}
+
 std::string_view to_string(LnsOperator op) {
     switch (op) {
         case LnsOperator::kMutation:

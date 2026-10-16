@@ -95,6 +95,15 @@ struct LnsParams {
     // The sub-solve's time limit (`HeuristicSettings::lns_time_limit_s`).
     // Fixed, not adapted.
     double time_limit_s = HeuristicSettings{}.lns_time_limit_s;
+    // The sub-solve's minimum improvement over the cutoff
+    // (`HeuristicSettings::lns_min_improve`, see `min_improvement_bound`).
+    // SCIP: `minimprove` 0.01, not adapted by default (`adjustminimprove`
+    // FALSE, lines 106-110); 0 here by default, the pool's best itself
+    // (issue #20), until a measurement decides.
+    double min_improve = HeuristicSettings{}.lns_min_improve;
+    // Whether the sub-solve follows the pool's best while it runs
+    // (`HeuristicSettings::lns_live_cutoff`).
+    bool live_cutoff = HeuristicSettings{}.lns_live_cutoff;
     // The bandit's reward (`getReward`, lines 2074-2145): an improving
     // neighbourhood earns `reward_control` for finding a new best plus the
     // rest for the gap it closed, divided by its effort when
@@ -106,6 +115,18 @@ struct LnsParams {
     double reward_baseline = 0.5;
     bool scale_by_effort = true;
 };
+
+// The objective bound a sub-solve searches below, in the model's sense
+// (`sense` 1 minimising, -1 maximising), for the pool's best `cutoff` and
+// the race's best dual bound `dual_bound`, both in that sense with the
+// offset: SCIP's sub-SCIP cutoff (`setupSubScip`, lines 2254-2268), in
+// minimisation form (1 - r) * upper + r * lower, or without a finite lower
+// bound (1 - r) * upper for a nonnegative upper and (1 + r) * upper for a
+// negative one, never past the cutoff.  SCIP subtracts its summation epsilon
+// from the cutoff and floors the bound for an integral objective; here
+// HiGHS's own cutoff rounding does both (`computeNewUpperLimit`).  `cutoff`
+// infinite (no pooled solution) or `ratio` 0: `cutoff` itself.
+double min_improvement_bound(double sense, double cutoff, double dual_bound, double ratio);
 
 // Mutation: each integer column of `model` (`model.is_integer`) fixed
 // independently with probability `rate` to its rounded value in

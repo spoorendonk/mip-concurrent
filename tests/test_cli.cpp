@@ -232,6 +232,32 @@ TEST_CASE("parse_args confines only strong dual reductions on request, never wit
     CHECK(alone.error().contains("--weak-dual-reductions"));
 }
 
+TEST_CASE("parse_args takes the LNS cutoff and pool-bound options and defaults them off", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->heuristics.lns_min_improve == 0.0);
+    CHECK_FALSE(defaults->heuristics.lns_live_cutoff);
+    CHECK_FALSE(defaults->heuristics.lns_pool_bounds);
+    const std::string_view usage = mip_concurrent::kUsage;
+    const std::size_t begin = usage.find("--lns-min-improve r\n");
+    REQUIRE(begin != std::string_view::npos);
+    CHECK(usage.substr(begin, usage.find("\n  --", begin) - begin).contains("(default: 0)"));
+
+    const auto set =
+        parse({"--lns-live-cutoff", "m.mps", "--lns-min-improve", "0.01", "--lns-pool-bounds"});
+    REQUIRE(set.has_value());
+    CHECK(set->heuristics.lns_min_improve == 0.01);
+    CHECK(set->heuristics.lns_live_cutoff);
+    CHECK(set->heuristics.lns_pool_bounds);
+
+    for (const auto* bad : {"-0.1", "1", "nan", "inf", "x"}) {
+        CHECK_FALSE(parse({"m.mps", "--lns-min-improve", bad}).has_value());
+    }
+    const auto unshared = parse({"m.mps", "--lns-pool-bounds", "--no-bound-sharing"});
+    REQUIRE_FALSE(unshared.has_value());
+    CHECK(unshared.error().contains("--lns-pool-bounds"));
+}
+
 TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());

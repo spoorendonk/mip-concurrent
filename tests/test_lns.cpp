@@ -10,6 +10,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -352,4 +353,21 @@ TEST_CASE("crossover is never chosen while unavailable, and pays for it", "[lns]
     REQUIRE(controller.probability(LnsOperator::kCrossover) < 0.5);
     // Nothing was recorded.
     REQUIRE(controller.counts(LnsOperator::kCrossover).tried == 0);
+}
+
+TEST_CASE("the minimum-improvement bound is SCIP's, in either sense", "[lns]") {
+    using mip_concurrent::min_improvement_bound;
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    // Minimising: (1 - r) * upper + r * lower, a share r of the gap below.
+    CHECK_THAT(min_improvement_bound(1.0, 100.0, 50.0, 0.01), WithinAbs(99.5, 1e-12));
+    // Maximising the negated problem: the same bound, negated.
+    CHECK_THAT(min_improvement_bound(-1.0, -100.0, -50.0, 0.01), WithinAbs(-99.5, 1e-12));
+    // Without a finite dual bound: r of |upper|, below it whatever its sign.
+    CHECK_THAT(min_improvement_bound(1.0, 100.0, -kInf, 0.01), WithinAbs(99.0, 1e-12));
+    CHECK_THAT(min_improvement_bound(1.0, -100.0, -kInf, 0.01), WithinAbs(-101.0, 1e-12));
+    CHECK_THAT(min_improvement_bound(-1.0, 100.0, kInf, 0.01), WithinAbs(101.0, 1e-12));
+    // A dual bound past the cutoff, or none to improve on, leaves the cutoff.
+    CHECK(min_improvement_bound(1.0, 100.0, 120.0, 0.01) == 100.0);
+    CHECK(min_improvement_bound(1.0, 100.0, 50.0, 0.0) == 100.0);
+    CHECK(min_improvement_bound(1.0, kInf, 50.0, 0.01) == kInf);
 }

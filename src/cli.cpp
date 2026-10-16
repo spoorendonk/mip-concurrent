@@ -83,6 +83,15 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
     if (arg == "--lns-time-limit") {
         return set_seconds(heuristics.lns_time_limit_s, arg, value);
     }
+    if (arg == "--lns-min-improve") {
+        const auto ratio = parse_number<double>(value);
+        if (!ratio || std::isnan(*ratio) || *ratio < 0.0 || *ratio >= 1.0) {
+            return std::unexpected(
+                std::format("{} must be a number of at least 0 and below 1, got '{}'", arg, value));
+        }
+        heuristics.lns_min_improve = *ratio;
+        return std::expected<void, std::string>{};
+    }
     if (arg == "--fj-effort") {
         return set_budget(heuristics.fj_effort, arg, value, true);
     }
@@ -147,8 +156,8 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 // Sets what switch `arg`, an option without a value, names, and says whether
 // it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
 // count, wherever it stands on the command line; `--continuous-bounds` only
-// sets `continuous`, checked against bound sharing once all are read, as is
-// `--weak-dual-reductions`.
+// sets `continuous`, checked against bound sharing once all are read, as are
+// `--weak-dual-reductions` and `--lns-pool-bounds`.
 bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& continuous) {
     if (arg == "--no-heuristics") {
         no_heuristics = true;
@@ -160,6 +169,10 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& c
         continuous = true;
     } else if (arg == "--weak-dual-reductions") {
         cli.dual_confinement = DualConfinement::kStrong;
+    } else if (arg == "--lns-live-cutoff") {
+        cli.heuristics.lns_live_cutoff = true;
+    } else if (arg == "--lns-pool-bounds") {
+        cli.heuristics.lns_pool_bounds = true;
     } else {
         return false;
     }
@@ -195,6 +208,12 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
         return std::unexpected(
             "--weak-dual-reductions changes what bound sharing confines, which "
             "--no-bound-sharing and --no-exchange turn off");
+    }
+    // Refused: the LNS worker reads a bound pool the race does not have.
+    if (cli.heuristics.lns_pool_bounds && cli.bound_sharing == BoundSharing::kOff) {
+        return std::unexpected(
+            "--lns-pool-bounds reads the shared bounds, which --no-bound-sharing and "
+            "--no-exchange turn off");
     }
     // Refused, not implied: dropping the heuristic workers silently would
     // change a second variable of the ablation behind the caller's back.

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -21,12 +22,19 @@ class HighsLp;
 
 namespace mip_concurrent {
 
+class BoundPool;
 class ExchangePool;
+class RaceBoard;
 
-// One sub-solve's limits.
+// One sub-solve's limits.  `objective_bound`, in the model's sense with its
+// offset, is what HiGHS searches below (its `objective_bound`); none: the
+// cutoff.  With `live_cutoff` the sub-solve also follows the pool's best
+// while it runs (mip-concurrent #50).
 struct SubSolveLimits {
     std::int64_t nodes = 0;
     double time_s = 0.0;
+    std::optional<double> objective_bound;
+    bool live_cutoff = false;
 };
 
 // What one sub-solve did.
@@ -53,13 +61,23 @@ struct SubSolveResult {
 // Solves `model` with `fixings` applied, with a fresh single-threaded HiGHS on
 // the calling thread, until it finishes, hits `limits`, `stop` is requested or
 // `deadline` passes.  `cutoff` is the pool's best objective (model sense,
-// offset included), given to HiGHS as its objective bound; infinite for none.
+// offset included), infinite for none; HiGHS's objective bound is
+// `limits.objective_bound`, or `cutoff` without one.  With
+// `limits.live_cutoff` HiGHS also takes the pool's best as its cutoff
+// whenever the pool's version changes, as a race worker does, but imports
+// nothing.
 // Each improving solution HiGHS reports that beats the pool's best by
 // `kImportMargin` is published to `pool` as `worker` from inside the run, not
 // when it returns; a publish the pool reports as a new best calls
 // `on_new_best`, on this thread.  A fixing must name a column of
 // `model` and lie within its bounds, up to the pool's feasibility tolerance;
-// one that does not ends the call as `kError` without a run.  HiGHS runs at
+// one that does not ends the call as `kError` without a run.  With
+// `pool_lower` and `pool_upper` (the bound pool's bounds, one per column of
+// `model`; empty for none), every column's bounds are first clamped to them,
+// and a fixing outside them by more than that tolerance, or a column whose
+// clamped bounds cross by more, ends the call as `kNoBetter` without a run:
+// pooled bounds hold for every solution better than the pool's best, so the
+// neighbourhood holds none.  HiGHS runs at
 // `feasibility_tolerance` (`mip_feasibility_tolerance`): the race's heuristic
 // tolerance, the tightest of its MIP workers' (`heuristic_tolerance`), so
 // every MIP worker can import what the sub-solve publishes.  The run stops
@@ -82,7 +100,9 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
                                    double feasibility_tolerance, ExchangePool& pool, int worker,
                                    const std::stop_token& stop,
                                    std::chrono::steady_clock::time_point deadline,
-                                   const std::function<void()>& on_new_best = {});
+                                   const std::function<void()>& on_new_best = {},
+                                   std::span<const double> pool_lower = {},
+                                   std::span<const double> pool_upper = {});
 
 // Runs the LNS worker on the calling thread until `stop` is requested or
 // `deadline` passes, and returns what it found: status `kStopped`, its best
@@ -95,15 +115,20 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 // Each neighbourhood: the operator from the controller's bandit (crossover
 // only while the pool holds solutions from two workers), its fixings around
 // the pool's best or a crossover pair, then `solve_neighbourhood` with the
-// pool's best as cutoff, whose outcome the controller adapts to.  While the
-// pool is empty it waits.  With `config.log_file` it writes there first its
-// per-neighbourhood time limit (`# time_limit_s <s>`), then one line per
+// pool's best as cutoff, whose outcome the controller adapts to.
+// `params.min_improve` and `params.live_cutoff` set its sub-solve's
+// objective bound (`min_improvement_bound`, against `board`'s best dual
+// bound; none without a board) and live cutoff.  With `bounds`, it pulls the
+// bound pool before each neighbourhood and clamps the sub-solve to what it
+// holds (`solve_neighbourhood`).  While the pool is empty it waits.  With `config.log_file` it
+// writes there first its per-neighbourhood time limit (`# time_limit_s <s>`), then one line per
 // neighbourhood: the parameters it ran with and what it did.
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             const std::stop_token& stop,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,
                             int worker, double feasibility_tolerance,
                             const std::function<void()>& on_new_best = {},
-                            const LnsParams& params = {});
+                            const LnsParams& params = {}, BoundPool* bounds = nullptr,
+                            const RaceBoard* board = nullptr);
 
 }  // namespace mip_concurrent
