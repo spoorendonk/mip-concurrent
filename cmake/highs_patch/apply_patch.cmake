@@ -55,7 +55,9 @@ endif()
 #            columns with a safety relaxation (#43).
 # Version 10: bounds exchanged at the root node's query points (#45).
 # Version 11: the root ends on a domain emptied at its last points (#45).
-set(PATCH_VERSION "11")
+# Version 12: root separation, its probing and ziRound poll the race's
+#            stop (#65).
+set(PATCH_VERSION "12")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -1615,4 +1617,163 @@ if(_found EQUAL -1)
     message(STATUS "Applied the stop after presolve (#37) to HighsMipSolver.cpp")
 else()
     message(STATUS "Stop after presolve (#37) already in HighsMipSolver.cpp, skipping")
+endif()
+
+# ── Root separation and ziRound poll the race's stop (#65) ──
+# The MIP solver checks its limits between root separation rounds, but three
+# stretches inside one round's work had no check, and on a large clique-rich
+# model (chromaticindex512-7) each ran for tens of seconds: seats returned up
+# to 56 s after the race's stop.  Each now polls the terminator (#17) through
+# `terminatorTerminated()`, which also records the stop as the solver's
+# termination status, as `checkLimits` does:
+#   - Clique separation's Bron-Kerbosch search, bounded only by neighbourhood
+#     queries in proportion to the nonzeros and root LP iterations: the poll
+#     joins its `stop()` once per recursive call, so between two polls lie at
+#     most two neighbourhood partitions.  The cliques found so far are kept.
+#   - Mod-k separation over GF(k), which has no work bound: `HighsGFkSolve`
+#     takes an optional `stopped` predicate, polled once per pivot of the
+#     elimination and once per basic solution its enumeration builds; a solve
+#     stopped in the elimination reports no solution, one stopped in the
+#     enumeration none after the stop.
+#   - Implied-bound separation's probing of not yet probed binaries, each
+#     probe a propagation: the poll comes before each probe, and a stopped
+#     loop goes on as one the clique table's fill ended.
+#   - ziRound, which recomputes every row activity once per fractional integer
+#     column (fractional columns x nonzeros per pass): the poll comes before
+#     each recomputation, and a stopped ziRound tries no solution.
+# And the separator loop of `separationRound` returns before the next
+# separator once stopped, so a long separator is not followed by the rest.
+# After any of them the round's caller re-solves the root LP, whose simplex
+# bails out on the same terminator, and the next limit check ends the solve.
+set(_key "mip-concurrent #65")
+file(READ "${MIP_DIR}/HighsCliqueTable.h" CLIQUE_H_CONTENT)
+string(FIND "${CLIQUE_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "    int64_t numNeighbourhoodQueries = 0;\n\n    bool stop() const {\n      return maxcalls == ncalls || int(cliques.size()) == maxcliques ||\n")
+    mc_replace_once(CLIQUE_H_CONTENT "${_anchor}"
+        "    int64_t numNeighbourhoodQueries = 0;\n    // ${_key}: the solver whose terminator the search polls, once per\n    // recursive call, and whether it found it terminated.\n    const HighsMipSolver* mipsolver = nullptr;\n    bool terminated = false;\n\n    bool stop() const {\n      return terminated || maxcalls == ncalls ||\n             int(cliques.size()) == maxcliques ||\n"
+        "the Bron-Kerbosch stop in HighsCliqueTable.h (#65)")
+    mc_expect("${CLIQUE_H_CONTENT}" "${_key}" 1 "HighsCliqueTable.h"
+        "the Bron-Kerbosch stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsCliqueTable.h" "${CLIQUE_H_CONTENT}")
+    message(STATUS "Applied the Bron-Kerbosch stop (#65) to HighsCliqueTable.h")
+else()
+    message(STATUS "Bron-Kerbosch stop (#65) already in HighsCliqueTable.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsCliqueTable.cpp" CLIQUE_CPP_CONTENT)
+string(FIND "${CLIQUE_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  ++data.ncalls;\n\n  if (data.stop()) return;\n")
+    mc_replace_once(CLIQUE_CPP_CONTENT "${_anchor}"
+        "  ++data.ncalls;\n\n  // ${_key}: the search ends on the MIP solver's terminator.\n  if (data.mipsolver != nullptr &&\n      data.mipsolver->mipdata_->terminatorTerminated())\n    data.terminated = true;\n\n  if (data.stop()) return;\n"
+        "the poll in bronKerboschRecurse (#65)")
+    set(_anchor "  BronKerboschData data(sol);\n  data.feastol = feastol;\n  data.maxNeighbourhoodQueries = 1000000 +\n")
+    mc_replace_once(CLIQUE_CPP_CONTENT "${_anchor}"
+        "  BronKerboschData data(sol);\n  data.feastol = feastol;\n  data.mipsolver = &mipsolver;  // ${_key}\n  data.maxNeighbourhoodQueries = 1000000 +\n"
+        "the solver in separateCliques (#65)")
+    mc_expect("${CLIQUE_CPP_CONTENT}" "${_key}" 2 "HighsCliqueTable.cpp"
+        "clique separation's poll of the stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsCliqueTable.cpp" "${CLIQUE_CPP_CONTENT}")
+    message(STATUS "Applied clique separation's poll of the stop (#65) to HighsCliqueTable.cpp")
+else()
+    message(STATUS "Clique separation's poll of the stop (#65) already in HighsCliqueTable.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsGFkSolve.h" GFK_H_CONTENT)
+string(FIND "${GFK_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  HighsInt findNonzero(HighsInt row, HighsInt col);\n")
+    mc_replace_once(GFK_H_CONTENT "${_anchor}"
+        "${_anchor}\n  // ${_key}: polled once per pivot when set; a solve it stops reports no\n  // solution.\n  std::function<bool()> stopped;\n"
+        "the stop predicate in HighsGFkSolve (#65)")
+    set(_anchor "    while (!pqueue.empty()) {\n      HighsInt pivotCol;\n")
+    mc_replace_once(GFK_H_CONTENT "${_anchor}"
+        "    while (!pqueue.empty()) {\n      if (stopped && stopped()) return;  // ${_key}\n      HighsInt pivotCol;\n"
+        "the poll in HighsGFkSolve::solve (#65)")
+    set(_anchor "    HighsInt basisSwapPos = 0;\n\n    bool performedBasisSwap;\n    do {\n      performedBasisSwap = false;\n")
+    mc_replace_once(GFK_H_CONTENT "${_anchor}"
+        "    HighsInt basisSwapPos = 0;\n\n    bool performedBasisSwap;\n    do {\n      if (stopped && stopped()) return;  // ${_key}\n      performedBasisSwap = false;\n"
+        "the poll in HighsGFkSolve's enumeration (#65)")
+    mc_expect("${GFK_H_CONTENT}" "${_key}" 3 "HighsGFkSolve.h"
+        "the GF(k) solve's poll of the stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsGFkSolve.h" "${GFK_H_CONTENT}")
+    message(STATUS "Applied the GF(k) solve's poll of the stop (#65) to HighsGFkSolve.h")
+else()
+    message(STATUS "GF(k) solve's poll of the stop (#65) already in HighsGFkSolve.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsModkSeparator.cpp" MODK_CONTENT)
+string(FIND "${MODK_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "                             FoundModKCut&& foundModKCut) {\n  HighsGFkSolve GFkSolve;\n")
+    mc_replace_once(MODK_CONTENT "${_anchor}"
+        "                             FoundModKCut&& foundModKCut,\n                             const std::function<bool()>& stopped) {\n  HighsGFkSolve GFkSolve;\n  GFkSolve.stopped = stopped;  // ${_key}\n"
+        "the stop in separateModKCuts (#65)")
+    set(_anchor "cutpool, lp.num_col_, foundCut))")
+    mc_count(_calls "${MODK_CONTENT}" "${_anchor}")
+    if(NOT _calls EQUAL 4)
+        message(FATAL_ERROR
+            "mip-concurrent HiGHS patch: the anchor for the separateModKCuts "
+            "calls (#65) matches ${_calls} times, not 4 (upstream reformat?). "
+            "Update that block in cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
+    endif()
+    string(REPLACE "${_anchor}" "cutpool, lp.num_col_, foundCut, stopped))" MODK_CONTENT "${MODK_CONTENT}")
+    set(_anchor "  k = 2;\n  if (separateModKCuts<2>(")
+    mc_replace_once(MODK_CONTENT "${_anchor}"
+        "  // ${_key}: each k's elimination polls the MIP solver's terminator.\n  const std::function<bool()> stopped = [&mipsolver] {\n    return mipsolver.mipdata_->terminatorTerminated();\n  };\n\n${_anchor}"
+        "the stop predicate in separateLpSolution (#65)")
+    mc_expect("${MODK_CONTENT}" "${_key}" 2 "HighsModkSeparator.cpp"
+        "mod-k separation's poll of the stop (#65)")
+    mc_expect("${MODK_CONTENT}" "foundCut, stopped))" 4 "HighsModkSeparator.cpp"
+        "the separateModKCuts calls (#65)")
+    file(WRITE "${MIP_DIR}/HighsModkSeparator.cpp" "${MODK_CONTENT}")
+    message(STATUS "Applied mod-k separation's poll of the stop (#65) to HighsModkSeparator.cpp")
+else()
+    message(STATUS "Mod-k separation's poll of the stop (#65) already in HighsModkSeparator.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsSeparation.cpp" SEPARATION_CONTENT)
+string(FIND "${SEPARATION_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  for (const std::unique_ptr<HighsSeparator>& separator : separators) {\n    separator->run(")
+    mc_replace_once(SEPARATION_CONTENT "${_anchor}"
+        "  for (const std::unique_ptr<HighsSeparator>& separator : separators) {\n    // ${_key}: no further separator once the solve is stopped.\n    if (mipdata.terminatorTerminated()) return 0;\n    separator->run("
+        "the poll in separationRound (#65)")
+    mc_expect("${SEPARATION_CONTENT}" "${_key}" 1 "HighsSeparation.cpp"
+        "the separator loop's poll of the stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsSeparation.cpp" "${SEPARATION_CONTENT}")
+    message(STATUS "Applied the separator loop's poll of the stop (#65) to HighsSeparation.cpp")
+else()
+    message(STATUS "Separator loop's poll of the stop (#65) already in HighsSeparation.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsPrimalHeuristics.cpp" HEURISTICS_CONTENT)
+string(FIND "${HEURISTICS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      rowActivities.assign(currentLp.num_row_, 0.0);\n      calculateRowValuesQuad(currentLp, current_relax_solution, rowActivities);\n")
+    mc_replace_once(HEURISTICS_CONTENT "${_anchor}"
+        "      // ${_key}: each column's O(nonzeros) pass first polls the stop.\n      if (mipsolver.mipdata_->terminatorTerminated()) return;\n\n${_anchor}"
+        "the poll in ziRound (#65)")
+    mc_expect("${HEURISTICS_CONTENT}" "${_key}" 1 "HighsPrimalHeuristics.cpp"
+        "ziRound's poll of the stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsPrimalHeuristics.cpp" "${HEURISTICS_CONTENT}")
+    message(STATUS "Applied ziRound's poll of the stop (#65) to HighsPrimalHeuristics.cpp")
+else()
+    message(STATUS "ziRound's poll of the stop (#65) already in HighsPrimalHeuristics.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsImplications.cpp" IMPLICATIONS_CONTENT)
+string(FIND "${IMPLICATIONS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      HighsInt col = fracint.first;\n      if (globaldom.col_lower_[col] != 0.0 ||\n          globaldom.col_upper_[col] != 1.0 ||\n          (implicationsCached(col, 0) && implicationsCached(col, 1)))\n        continue;\n")
+    mc_replace_once(IMPLICATIONS_CONTENT "${_anchor}"
+        "      // ${_key}: no further probe once the solve is stopped.\n      if (mipsolver.mipdata_->terminatorTerminated()) break;\n${_anchor}"
+        "the poll in separateImpliedBounds' probing (#65)")
+    mc_expect("${IMPLICATIONS_CONTENT}" "${_key}" 1 "HighsImplications.cpp"
+        "implied-bound probing's poll of the stop (#65)")
+    file(WRITE "${MIP_DIR}/HighsImplications.cpp" "${IMPLICATIONS_CONTENT}")
+    message(STATUS "Applied implied-bound probing's poll of the stop (#65) to HighsImplications.cpp")
+else()
+    message(STATUS "Implied-bound probing's poll of the stop (#65) already in HighsImplications.cpp, skipping")
 endif()

@@ -12,11 +12,14 @@
 #include "highs_worker.h"
 #include "instances.h"
 #include "lp_data/HighsModelUtils.h"
+#include "mip/HighsCutPool.h"
+#include "mip/HighsGFkSolve.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "original_model.h"
 #include "race.h"
 #include "race_board.h"
+#include "util/HighsRandom.h"
 
 #include <atomic>
 #include <catch2/catch_approx.hpp>
@@ -649,4 +652,82 @@ TEST_CASE("a stop at the root's restart cuts its presolve short", "[highs][termi
     CHECK(stopped.status == HighsModelStatus::kHighsInterrupt);
     CHECK(stopped.nodes == 0);
     CHECK(stopped.reductions < full.reductions);
+}
+
+TEST_CASE("mod-k's GF(k) solve polls its stop per pivot and per basic solution",
+          "[highs][termination]") {
+    // Mod-k separation's elimination has no work bound, and its enumeration
+    // reports one basic solution per nonbasic column; on a large model either
+    // ran for tens of seconds past the race's stop.  The stop is a predicate
+    // polled once per pivot and once per enumerated solution, so counting
+    // its calls fixes where it lands.  The system is over GF(2): two rows,
+    // four columns, the second row's right-hand side 1, solved as the
+    // separator calls it.
+    const std::vector<int64_t> values{1, 1, 1, 1, 1, 1};
+    const std::vector<HighsInt> rows{0, 0, 1, 0, 1, 1};
+    const std::vector<HighsInt> starts{0, 1, 3, 5, 6};
+    // `stop` sees the solutions reported so far; without it nothing polls.
+    auto solve = [&](const std::function<bool(int)>& stop) {
+        HighsGFkSolve gfk;
+        gfk.fromCSC<2>(values, rows, starts, 2);
+        gfk.setRhs<2>(1, 1);
+        int reports = 0;
+        if (stop) {
+            gfk.stopped = [&] { return stop(reports); };
+        }
+        gfk.solve<2>([&](std::vector<HighsGFkSolve::SolutionEntry>& /*solution*/,
+                         HighsInt /*rhs_index*/) { ++reports; });
+        return reports;
+    };
+    const int all = solve(nullptr);
+    REQUIRE(all >= 2);
+    CHECK(solve([](int /*reports*/) { return false; }) == all);
+    int polls = 0;
+    CHECK(solve([&](int /*reports*/) { return ++polls > 0; }) == 0);  // at the first pivot
+    CHECK(polls == 1);
+    // Stopped once the first solution is out: the enumeration's next poll
+    // ends it, so no second solution follows.
+    CHECK(solve([](int reports) { return reports > 0; }) == 1);
+}
+
+TEST_CASE("clique separation ends its search on a stopped terminator", "[highs][termination]") {
+    // Clique separation's Bron-Kerbosch search is bounded only by
+    // neighbourhood queries in proportion to the model, and on a large
+    // clique-rich model it ran for tens of seconds past the race's stop.  It
+    // now polls the MIP solver's terminator once per recursive call.  After
+    // a solve of p0548 its clique table and solver data are still live: at
+    // the point with every integral column at 0.9 every clique of two or
+    // more positive literals is violated, so an unstopped search finds cuts,
+    // and one whose terminator is stopped returns at its first call with
+    // none.
+    const HighsLp model = read("p0548.mps");
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
+    int unstopped_cuts = -1;
+    int stopped_cuts = -1;
+    HighsModelStatus termination = HighsModelStatus::kNotset;
+    std::jthread([&] {
+        WorkerMip mip(model, record, kHighsIInf, [](const std::string& /*message*/) {});
+        HighsMipSolver& solver = *mip.solver;
+        solver.run();
+        REQUIRE(solver.modelstatus_ == HighsModelStatus::kOptimal);
+        REQUIRE(solver.mipdata_->cliquetable.numCliques() > 0);
+        record.store(HighsModelStatus::kNotset, std::memory_order_release);  // the solve's end
+        solver.termination_status_ = HighsModelStatus::kNotset;
+        const std::vector<double> point(static_cast<std::size_t>(solver.numCol()), 0.9);
+        auto separate = [&] {
+            HighsCutPool pool(solver.numCol(), 10, 100000, 0);
+            HighsRandom random(0);
+            int64_t queries = 0;
+            solver.mipdata_->cliquetable.separateCliques(solver, point, pool,
+                                                         solver.mipdata_->feastol, random, queries);
+            return static_cast<int>(pool.getNumCuts());
+        };
+        unstopped_cuts = separate();
+        record.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+        stopped_cuts = separate();
+        termination = solver.termination_status_;
+    }).join();
+    CHECK(unstopped_cuts > 0);
+    CHECK(stopped_cuts == 0);
+    CHECK(termination == HighsModelStatus::kHighsInterrupt);
 }
