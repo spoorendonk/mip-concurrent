@@ -123,6 +123,8 @@ TEST_CASE("four HiGHS workers race flugpl to optimality", "[highs][race]") {
     }
 }
 
+namespace {
+
 // Each row's activity at a fixed point, with its bounds, sorted: equal for
 // two models whose rows are the same up to their order.
 std::vector<std::tuple<double, double, double>> rows_up_to_order(const HighsLp& lp) {
@@ -134,12 +136,15 @@ std::vector<std::tuple<double, double, double>> rows_up_to_order(const HighsLp& 
         }
     }
     std::vector<std::tuple<double, double, double>> rows;
+    rows.reserve(activity.size());
     for (HighsInt i = 0; i < lp.num_row_; ++i) {
         rows.emplace_back(lp.row_lower_[i], lp.row_upper_[i], activity[i]);
     }
     std::ranges::sort(rows);
     return rows;
 }
+
+}  // namespace
 
 TEST_CASE("permute_rows reorders the rows alone, by its seed", "[highs]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");

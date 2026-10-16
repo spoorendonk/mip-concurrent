@@ -272,7 +272,7 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed) {
     // Fisher-Yates: `order[r]` is the model's row that becomes row r.  The
     // modulo's bias is below 2^-40 for any model HiGHS reads.
     std::vector<HighsInt> order(rows);
-    std::iota(order.begin(), order.end(), HighsInt{0});
+    std::ranges::iota(order, HighsInt{0});
     Xoshiro256PlusPlus rng(seed);
     for (std::size_t i = rows; i > 1; --i) {
         std::swap(order[i - 1], order[rng() % i]);
