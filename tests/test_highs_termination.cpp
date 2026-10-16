@@ -681,7 +681,11 @@ TEST_CASE("mod-k's GF(k) solve polls its stop per pivot and per basic solution",
     };
     const int all = solve(nullptr);
     REQUIRE(all >= 2);
-    CHECK(solve([](int /*reports*/) { return false; }) == all);
+    // Unstopped, the enumeration polls once per solution it reports, the
+    // elimination at least once more.
+    int unstopped_polls = 0;
+    CHECK(solve([&](int /*reports*/) { return ++unstopped_polls < 0; }) == all);
+    CHECK(unstopped_polls > all);
     int polls = 0;
     CHECK(solve([&](int /*reports*/) { return ++polls > 0; }) == 0);  // at the first pivot
     CHECK(polls == 1);
