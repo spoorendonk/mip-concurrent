@@ -322,6 +322,8 @@ class DryRun(StagesCase):
                 ("3", ["--confine-dual-reductions"]),
                 ("3", ["--lns-min-improve", "0", "--no-lns-pool-bounds"]),
                 ("3", ["--lns-live-cutoff"]),
+                ("3", ["--import-tries", "3"]),
+                ("3", ["--no-permute-rows"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -580,7 +582,7 @@ class Resume(StagesCase):
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
         for arm, threads in zip(
-            RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10), strict=True
+            RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10), strict=True
         ):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)
