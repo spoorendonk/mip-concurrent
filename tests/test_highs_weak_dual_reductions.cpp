@@ -8,11 +8,14 @@
 // full of ties, where HiGHS's strong dual reductions do cut some off.
 
 #include "Highs.h"
+#include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "instances.h"
+#include "portfolio.h"
 #include "race.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -22,6 +25,7 @@
 #include <cstdint>
 #include <format>
 #include <random>
+#include <ranges>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -38,38 +42,41 @@ const std::string kInstancesDir = kInstancesPath;
 constexpr double kTol = 1e-6;
 
 // Which dual reductions a presolve runs: HiGHS's all, the weak ones only, or
-// none (Stage 4's confinement).
+// none (Stage 4's confinement).  `rule_off` switches further rules off.
 enum class Reductions { kAll, kWeak, kNone };
 
 struct Presolved {
+    // Whether HiGHS took the options and the model and presolved it.
+    bool ran = false;
     HighsPresolveStatus status = HighsPresolveStatus::kNotPresolved;
     HighsLp reduced;
     presolve::HighsPostsolveStack stack;
 };
 
 // HiGHS's MIP presolve of `model`, as a seat runs it, on a fresh thread:
-// this one may have run HiGHS at another `threads`.
-Presolved presolve_model(const HighsLp& model, Reductions reductions) {
+// this one may have run HiGHS at another `threads`.  The caller checks
+// `ran`: a failed assertion must not throw on that thread.
+Presolved presolve_model(const HighsLp& model, Reductions reductions, HighsInt rule_off = 0) {
     Presolved presolved;
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
-        if (reductions == Reductions::kWeak) {
-            REQUIRE(highs.setOptionValue("presolve_strong_dual_reductions", false) ==
-                    HighsStatus::kOk);
-        } else if (reductions == Reductions::kNone) {
-            REQUIRE(highs.setOptionValue("presolve_rule_off", HighsInt{kDualPresolveRules}) ==
-                    HighsStatus::kOk);
+        if (reductions == Reductions::kNone) {
+            rule_off |= kDualPresolveRules;
         }
-        REQUIRE(highs.passModel(model) != HighsStatus::kError);
-        REQUIRE(highs.presolve() != HighsStatus::kError);
+        presolved.ran = highs.setOptionValue("presolve_strong_dual_reductions",
+                                             reductions != Reductions::kWeak) == HighsStatus::kOk &&
+                        highs.setOptionValue("presolve_rule_off", rule_off) == HighsStatus::kOk &&
+                        highs.passModel(model) != HighsStatus::kError &&
+                        highs.presolve() != HighsStatus::kError;
         presolved.status = highs.getModelPresolveStatus();
         presolved.reduced = highs.getPresolvedLp();
         presolved.reduced.a_matrix_.ensureColwise();
         presolved.stack = highs.getPresolvePostsolveStack();
     }).join();
+    REQUIRE(presolved.ran);
     return presolved;
 }
 
@@ -144,8 +151,11 @@ HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
     std::vector<double> point(model.num_col_);
     for (HighsInt col = 0; col < model.num_col_; ++col) {
         const bool integer = col < integers;
-        model.col_lower_.push_back(integer ? 0.0 : pick({0.0, -1.0}));
-        model.col_upper_.push_back(integer ? pick({1.0, 1.0, 1.0, 2.0, 3.0}) : pick({1.0, 2.0}));
+        // Wide continuous bounds leave room for rows to imply them, which
+        // HiGHS's row-dual arguments start from.
+        const double width = integer ? 0.0 : pick({1.0, 2.0, 20.0, 20.0});
+        model.col_lower_.push_back(integer ? 0.0 : pick({0.0, -width}));
+        model.col_upper_.push_back(integer ? pick({1.0, 1.0, 1.0, 2.0, 3.0}) : width);
         model.col_cost_.push_back(pick({-1.0, 0.0, 0.0, 1.0, 1.0, 2.0}));
         model.integrality_.push_back(integer ? HighsVarType::kInteger : HighsVarType::kContinuous);
         if (integer) {
@@ -208,85 +218,150 @@ HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
 
 struct Optima {
     double objective = kHighsInf;
-    // Every optimum of a pure integer model; for a mixed one, the two ends
-    // of each optimal integer assignment's optimal segment of the one
-    // continuous column, which keep the whole segment: the image map is
-    // affine and the reduced model's rows linear.
+    // Every optimum of a pure integer model; for a mixed one, the vertices of
+    // each optimal integer assignment's optimal face over the continuous
+    // columns, which keep the whole face: the image map is affine and the
+    // reduced model's rows linear.
     std::vector<std::vector<double>> points;
 };
 
-// The optima of `model`, all of whose columns but at most the last are
-// integer, by enumeration; the continuous column's range under an integer
-// assignment is an interval of the rows, exact here (coefficients 1 or 2,
-// halves at most).
+constexpr double kExact = 1e-9;
+
+// The vertices of {y : lower <= y <= upper, row_lower <= rows y <= row_upper}
+// for one or two continuous columns y (`rows[i]` their coefficients in row
+// i): every point where as many of those hyperplanes as there are columns
+// meet in one point that satisfies the rest.  The set is bounded, so they
+// span it.
+std::vector<std::vector<double>> vertices(const std::vector<std::vector<double>>& rows,
+                                          const std::vector<double>& row_lower,
+                                          const std::vector<double>& row_upper,
+                                          const std::vector<double>& lower,
+                                          const std::vector<double>& upper) {
+    const std::size_t k = lower.size();
+    struct Plane {
+        std::vector<double> a;
+        double b = 0.0;
+    };
+    std::vector<Plane> planes;
+    for (std::size_t j = 0; j < k; ++j) {
+        std::vector<double> unit(k, 0.0);
+        unit[j] = 1.0;
+        planes.push_back({unit, lower[j]});
+        planes.push_back({unit, upper[j]});
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (std::ranges::all_of(rows[i], [](double a) { return a == 0.0; })) {
+            continue;
+        }
+        for (const double b : {row_lower[i], row_upper[i]}) {
+            if (std::isfinite(b)) {
+                planes.push_back({rows[i], b});
+            }
+        }
+    }
+    const auto feasible = [&](const std::vector<double>& y) {
+        for (std::size_t j = 0; j < k; ++j) {
+            if (y[j] < lower[j] - kExact || y[j] > upper[j] + kExact) {
+                return false;
+            }
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            double activity = 0.0;
+            for (std::size_t j = 0; j < k; ++j) {
+                activity += rows[i][j] * y[j];
+            }
+            if (activity < row_lower[i] - kExact || activity > row_upper[i] + kExact) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<std::vector<double>> out;
+    for (std::size_t p = 0; p < planes.size(); ++p) {
+        if (k == 1) {
+            if (planes[p].a[0] != 0.0) {
+                std::vector<double> y = {planes[p].b / planes[p].a[0]};
+                if (feasible(y)) {
+                    out.push_back(std::move(y));
+                }
+            }
+            continue;
+        }
+        for (std::size_t q = p + 1; q < planes.size(); ++q) {
+            const std::vector<double>& a = planes[p].a;
+            const std::vector<double>& c = planes[q].a;
+            const double det = (a[0] * c[1]) - (a[1] * c[0]);
+            if (det == 0.0) {
+                continue;
+            }
+            std::vector<double> y = {((planes[p].b * c[1]) - (a[1] * planes[q].b)) / det,
+                                     ((a[0] * planes[q].b) - (planes[p].b * c[0])) / det};
+            if (feasible(y)) {
+                out.push_back(std::move(y));
+            }
+        }
+    }
+    return out;
+}
+
+// The optima of `model`, whose first `integers` columns are integer and the
+// rest (at most two) continuous, by enumerating the integer assignments and,
+// under each, the vertices of the continuous columns' polytope.
 Optima enumerate_optima(const HighsLp& model, HighsInt integers) {
     const HighsInt num_col = model.num_col_;
-    const bool mixed = integers < num_col;
+    const auto continuous = static_cast<std::size_t>(num_col - integers);
+    std::vector<std::vector<double>> dense(model.num_row_, std::vector<double>(num_col, 0.0));
+    for (HighsInt col = 0; col < num_col; ++col) {
+        for (HighsInt k = model.a_matrix_.start_[col]; k < model.a_matrix_.start_[col + 1]; ++k) {
+            dense[model.a_matrix_.index_[k]][col] = model.a_matrix_.value_[k];
+        }
+    }
+    std::vector<std::vector<double>> rows(model.num_row_);
+    for (HighsInt row = 0; row < model.num_row_; ++row) {
+        rows[row].assign(dense[row].begin() + integers, dense[row].end());
+    }
+    const std::vector<double> lower(model.col_lower_.begin() + integers, model.col_lower_.end());
+    const std::vector<double> upper(model.col_upper_.begin() + integers, model.col_upper_.end());
     Optima optima;
     std::vector<double> point(model.col_lower_.begin(), model.col_lower_.end());
     while (true) {
-        std::vector<double> activity(model.num_row_, 0.0);
-        double objective = 0.0;
+        std::vector<double> row_lower(model.num_row_);
+        std::vector<double> row_upper(model.num_row_);
+        double integer_objective = 0.0;
         for (HighsInt col = 0; col < integers; ++col) {
-            objective += model.col_cost_[col] * point[col];
-            for (HighsInt k = model.a_matrix_.start_[col]; k < model.a_matrix_.start_[col + 1];
-                 ++k) {
-                activity[model.a_matrix_.index_[k]] += model.a_matrix_.value_[k] * point[col];
-            }
+            integer_objective += model.col_cost_[col] * point[col];
         }
-        double lower = 0.0;
-        double upper = 0.0;
-        if (mixed) {
-            lower = model.col_lower_[integers];
-            upper = model.col_upper_[integers];
-        }
-        std::vector<double> coefficient(model.num_row_, 0.0);
-        if (mixed) {
-            for (HighsInt k = model.a_matrix_.start_[integers];
-                 k < model.a_matrix_.start_[integers + 1]; ++k) {
-                coefficient[model.a_matrix_.index_[k]] = model.a_matrix_.value_[k];
+        for (HighsInt row = 0; row < model.num_row_; ++row) {
+            double activity = 0.0;
+            for (HighsInt col = 0; col < integers; ++col) {
+                activity += dense[row][col] * point[col];
             }
+            row_lower[row] = model.row_lower_[row] - activity;
+            row_upper[row] = model.row_upper_[row] - activity;
         }
-        bool feasible = true;
-        for (HighsInt row = 0; row < model.num_row_ && feasible; ++row) {
-            const double a = coefficient[row];
-            const double row_lower = model.row_lower_[row] - activity[row];
-            const double row_upper = model.row_upper_[row] - activity[row];
-            if (a == 0.0) {
-                feasible = row_lower <= 0.0 && 0.0 <= row_upper;
-            } else {
-                const double from = a > 0.0 ? row_lower / a : row_upper / a;
-                const double to = a > 0.0 ? row_upper / a : row_lower / a;
-                lower = std::max(lower, from);
-                upper = std::min(upper, to);
-                feasible = lower <= upper;
+        std::vector<std::vector<double>> ys;
+        if (continuous == 0) {
+            const bool feasible = std::ranges::all_of(
+                std::views::iota(HighsInt{0}, model.num_row_),
+                [&](HighsInt row) { return row_lower[row] <= 0.0 && 0.0 <= row_upper[row]; });
+            if (feasible) {
+                ys.emplace_back();
             }
+        } else {
+            ys = vertices(rows, row_lower, row_upper, lower, upper);
         }
-        if (feasible) {
-            std::vector<std::vector<double>> ends;
-            if (!mixed) {
-                ends.push_back(point);
-            } else {
-                const double cost = model.col_cost_[integers];
-                std::vector<double> values;
-                if (cost >= 0.0) {
-                    values.push_back(lower);
-                }
-                if (cost <= 0.0) {
-                    values.push_back(upper);
-                }
-                for (const double value : values) {
-                    ends.push_back(point);
-                    ends.back()[integers] = value;
-                }
-                objective += cost * ends.front()[integers];
+        for (const std::vector<double>& y : ys) {
+            double objective = integer_objective;
+            for (std::size_t j = 0; j < continuous; ++j) {
+                objective += model.col_cost_[integers + j] * y[j];
             }
-            if (objective < optima.objective) {
+            if (objective < optima.objective - kExact) {
                 optima.objective = objective;
                 optima.points.clear();
             }
-            if (objective == optima.objective) {
-                optima.points.insert(optima.points.end(), ends.begin(), ends.end());
+            if (objective <= optima.objective + kExact) {
+                optima.points.push_back(point);
+                std::ranges::copy(y, optima.points.back().begin() + integers);
             }
         }
         HighsInt col = 0;
@@ -354,18 +429,22 @@ TEST_CASE("HiGHS knows the strong-dual option, default on", "[highs][presolve]")
 }
 
 TEST_CASE("without strong dual reductions, presolve keeps every optimum", "[highs][presolve]") {
-    // Fixed seed: the same 300 models every run, all solved by enumeration.
+    // Fixed seed: the same models every run, all solved by enumeration.
     std::mt19937 rng = seeded(46);
     int lost_by_all = 0;
-    int weak_beyond_none = 0;
-    int models = 0;
-    for (int i = 0; i < 300; ++i) {
-        const HighsInt integers = 3 + (i % 5);
-        const HighsInt continuous = i % 3 == 0 ? 1 : 0;
+    // The weak arguments by the rule bit that switches them off: dual fixing
+    // (with dual bound strengthening and the implied row-dual arguments),
+    // dominated columns, parallel rows.  A model counts for a bit when the
+    // weak presolve reduces it further than the same presolve without it.
+    constexpr std::array kWeakRules = {kPresolveRuleDualFixing, kPresolveRuleDominatedCol,
+                                       kPresolveRuleParallelRowsAndCols};
+    std::array<int, kWeakRules.size()> fired{};
+    for (int i = 0; i < 400; ++i) {
+        const HighsInt integers = 2 + (i % 4);
+        const HighsInt continuous = i % 3;
         const HighsLp model = random_mip(rng, integers, continuous);
         const Optima optima = enumerate_optima(model, integers);
         REQUIRE(!optima.points.empty());
-        ++models;
         Presolved all = presolve_model(model, Reductions::kAll);
         Presolved weak = presolve_model(model, Reductions::kWeak);
         Presolved none = presolve_model(model, Reductions::kNone);
@@ -378,16 +457,20 @@ TEST_CASE("without strong dual reductions, presolve keeps every optimum", "[high
             all_lost = all_lost || !lost(all, point, optima.objective).empty();
         }
         lost_by_all += all_lost ? 1 : 0;
-        weak_beyond_none += reduced_size(weak, model) < reduced_size(none, model) ? 1 : 0;
+        for (std::size_t r = 0; r < kWeakRules.size(); ++r) {
+            const Presolved without =
+                presolve_model(model, Reductions::kWeak, HighsInt{1} << kWeakRules[r]);
+            fired[r] += reduced_size(weak, model) < reduced_size(without, model) ? 1 : 0;
+        }
     }
     INFO(
-        std::format("{} models: the strong reductions lost an optimum on {}, the weak ones "
-                    "reduced beyond none on {}",
-                    models, lost_by_all, weak_beyond_none));
+        std::format("the strong reductions lost an optimum on {} models; the weak ones fired "
+                    "(dual fixing, domination, parallel rows) on {}, {}, {}",
+                    lost_by_all, fired[0], fired[1], fired[2]));
     // The check has teeth: HiGHS's strong reductions do lose optima here,
     CHECK(lost_by_all > 0);
-    // and the weak ones are not the empty set.
-    CHECK(weak_beyond_none > 0);
+    // and each group of weak ones reduces something.
+    CHECK(std::ranges::all_of(fired, [](int count) { return count > 0; }));
 }
 
 TEST_CASE("each side of the split fires on its own model", "[highs][presolve]") {
@@ -466,4 +549,23 @@ TEST_CASE("a seat with weak dual reductions only solves bundled MIPs to their op
     INFO(result.detail);
     CHECK(result.status == mip_concurrent::WorkerStatus::kOptimal);
     CHECK(result.primal_bound == Catch::Approx(optimum).epsilon(1e-6));
+}
+
+TEST_CASE("a race confining only strong dual reductions solves bundled MIPs to their optimum",
+          "[highs][race]") {
+    const auto [name, optimum] = GENERATE(table<std::string, double>({
+        {"flugpl", 1201500.0},
+        {"egout", 568.1007},
+    }));
+    INFO(name);
+    const auto model = mip_concurrent::read_model(kInstancesDir + "/" + name + ".mps");
+    REQUIRE(model.has_value());
+    auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    REQUIRE(portfolio.has_value());
+    const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 3, 0);
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        *model, configs, mip_concurrent::kNoTimeLimit, {}, true, {},
+        mip_concurrent::BoundSharing::kIntegers, {}, DualConfinement::kStrong);
+    CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(optimum).epsilon(1e-6));
 }

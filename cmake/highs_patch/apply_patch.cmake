@@ -331,7 +331,13 @@ endif()
 #   - parallel columns, dominated or merged;
 #   - a free column substituted from an inequality whose row dual may be
 #     zero (isDualImpliedFree's non-strict cases);
-#   - the dual detection of an implied-integer continuous column.
+#   - the dual detection of an implied-integer continuous column;
+#   - a zero row-dual bound from an integer column (colPresolve's
+#     modifyImpliedRowDualBound): it feeds the strict arguments above, whose
+#     proof is LP duality over continuous columns, which does not cover it.
+#   "Strictly signed" is beyond the dual feasibility tolerance throughout, as
+#   detectDominatedCol reads it: a cost of 1e-8 is a tie at HiGHS's
+#   tolerances, and a reduction on it keeps only some optima within the gap.
 #   Dependent free columns are a no-op upstream.  An empty zero-cost column
 #   fixed at a bound (not switchable) touches no row, so nothing depends on
 #   its value, and it is never exported.
@@ -399,7 +405,7 @@ if(_found EQUAL -1)
       "the weak-domination switch (#46)")
     set(_anchor "  if (numDownLocks == 0 || numUpLocks == 0) {\n")
     mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: weak only with a cost strictly toward the bound\n    if (!strongDualAllowed() &&\n        !(numDownLocks == 0 ? model->col_cost_[col] > 0\n                            : model->col_cost_[col] < 0))\n      return Result::kOk;\n"
+      "${_anchor}    // ${_key}: weak only with a cost strictly toward the bound, beyond\n    // the dual tolerance\n    if (!strongDualAllowed() &&\n        !(numDownLocks == 0\n              ? model->col_cost_[col] > options->dual_feasibility_tolerance\n              : model->col_cost_[col] < -options->dual_feasibility_tolerance))\n      return Result::kOk;\n"
       "the lock-based dual fixing switch (#46)")
     mc_replace_once(HPRESOLVE_CONTENT
       "    if (hasSingleDownLock || hasSingleUpLock) {\n"
@@ -407,7 +413,7 @@ if(_found EQUAL -1)
       "the single-equation and substitution switch (#46)")
     set(_anchor "    if (direction * model->col_cost_[col] < 0) return false;\n")
     mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: weak only with a strictly signed cost\n    if (!strongDualAllowed() && direction * model->col_cost_[col] <= 0)\n      return false;\n"
+      "${_anchor}    // ${_key}: weak only with a cost signed beyond the dual tolerance\n    if (!strongDualAllowed() &&\n        direction * model->col_cost_[col] <= options->dual_feasibility_tolerance)\n      return false;\n"
       "the dual bound strengthening switch (#46)")
     mc_replace_once(HPRESOLVE_CONTENT
       "  // singleton column stuffing\n  // see Gamrath, G., Koch, T., Martin, A. et al., Progress in presolving\n"
@@ -417,7 +423,11 @@ if(_found EQUAL -1)
     mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
       "${_anchor}    // ${_key}: parallel columns are strong; parallel rows run below\n    if (!strongDualAllowed()) break;\n"
       "the parallel-column switch (#46)")
-    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 10 "HPresolve.cpp"
+    mc_replace_once(HPRESOLVE_CONTENT
+      "        if (model->integrality_[col] != HighsVarType::kInteger ||\n            (rowsizeInteger[row] == rowsize[row] &&\n"
+      "        // ${_key}: the integer column's argument is not LP duality\n        if (model->integrality_[col] != HighsVarType::kInteger ||\n            (strongDualAllowed() && rowsizeInteger[row] == rowsize[row] &&\n"
+      "the integer row-dual argument's switch (#46)")
+    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 11 "HPresolve.cpp"
         "the strong-dual switches (#46)")
     file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
     message(STATUS "Applied the strong-dual switches (#46) to HPresolve.cpp")
