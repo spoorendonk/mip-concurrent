@@ -164,9 +164,9 @@ struct ExchangeCounts {
     double import_s = 0.0;
     // Bound sharing (Stage 4), zero without it: columns' bounds this
     // worker handed to the bound pool, single lower or upper bounds from the pool
-    // that tightened its global domain, and pulls after which that domain
-    // was infeasible.  A worker with an imported bound has, like one with an
-    // imported solution, searched under what the pool knew.
+    // that tightened its global domain (an LNS worker: columns whose pooled
+    // bounds it pulled), and pulls after which that domain was infeasible.  A worker with an
+    // imported bound has, like one with an imported solution, searched under what the pool knew.
     // `bound_import_infeasible` counts only bounds that crossed on import,
     // not an infeasibility the propagation after it finds.  The seconds
     // are spent exporting and importing, the pool's locks included.

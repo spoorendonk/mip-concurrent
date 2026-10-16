@@ -171,7 +171,7 @@ LnsOutcome classify(HighsModelStatus status, bool improved, bool deadline_limite
 }
 
 // Why a neighbourhood is not run: `kError` for a fixing that is wrong,
-// `kNoBetter` for one the bound pool proves holds nothing better.
+// `kNoBetter` for pooled bounds that prove nothing better exists.
 struct NotRun {
     LnsOutcome outcome = LnsOutcome::kError;
     std::string detail;
@@ -185,15 +185,20 @@ struct NotRun {
 // tolerance is allowed: the fixings round an integer column's value into
 // bounds up to the feasibility tolerance (`mutation_fixings`), so a bound of
 // 2 - 1e-9 admits 2.  The same tolerance applies to the pooled bounds: a
-// column whose clamped bounds cross by more, or a fixing outside them by
-// more, leaves the neighbourhood nothing better than the pool's best.  A
-// column whose clamped bounds cross by less keeps the model's.
+// column whose clamped bounds cross by more leaves nothing better than the
+// pool's best anywhere, and one whose clamped bounds cross by less keeps
+// the model's.  A fixing outside its pooled bounds by more is dropped, its
+// column left free within them, as SCIP's ALNS drops a fixing a dual
+// reduction made after the reference was found has excluded
+// (`tryAdd2variableBuffer`, heur_alns.c lines 1381-1391): the reference is
+// the pool's best, which the bounds derived under it as a cutoff routinely
+// exclude, so skipping such a neighbourhood would skip most of them.
 //
 // The pooled bounds hold for every solution better than the pool's best
 // (`BoundPool`), or, when the race confines only strong dual reductions
 // (`DualConfinement::kStrong`, mip-concurrent #46), for every optimal one:
-// there a skipped neighbourhood can hold an improving solution that is not
-// optimal, which this worker then does not look for.
+// there the clamped neighbourhood can miss an improving solution that is not
+// optimal.
 std::expected<HighsLp, NotRun> fixed_copy(const HighsLp& model, std::span<const Fixing> fixings,
                                           double tolerance, std::span<const double> pool_lower,
                                           std::span<const double> pool_upper) {
@@ -224,10 +229,7 @@ std::expected<HighsLp, NotRun> fixed_copy(const HighsLp& model, std::span<const 
         }
         if (fixing.value < fixed.col_lower_[col] - tolerance ||
             fixing.value > fixed.col_upper_[col] + tolerance) {
-            return std::unexpected(
-                NotRun{LnsOutcome::kNoBetter,
-                       std::format("fixing of column {} at {} is outside its pooled bounds",
-                                   fixing.col, fixing.value)});
+            continue;
         }
         fixed.col_lower_[col] = fixing.value;
         fixed.col_upper_[col] = fixing.value;
@@ -356,6 +358,10 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
                          ? LnsOutcome::kError
                          : classify(model_status, result.published > 0, deadline_limited);
     result.detail = highs.modelStatusToString(model_status);
+    const HighsExternalExchange& hook = highs.getExternalExchange();
+    result.polls = static_cast<std::size_t>(hook.polls);
+    result.cutoffs = static_cast<std::size_t>(hook.cutoffs);
+    result.cutoff_s = hook.cutoff_time;
     return result;
 }
 
@@ -528,6 +534,9 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         result.exchange.published += sub.published;
         result.exchange.new_best += sub.new_best;
         result.exchange.publish_s += sub.publish_s;
+        result.exchange.polls += sub.polls;
+        result.exchange.cutoffs += sub.cutoffs;
+        result.exchange.cutoff_s += sub.cutoff_s;
         if (!sub.solution.empty() && sense * sub.objective < sense * result.primal_bound) {
             result.primal_bound = sub.objective;
             result.solution = std::move(sub.solution);

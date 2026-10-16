@@ -122,10 +122,14 @@ struct LnsParams {
 // offset: SCIP's sub-SCIP cutoff (`setupSubScip`, lines 2254-2268), in
 // minimisation form (1 - r) * upper + r * lower, or without a finite lower
 // bound (1 - r) * upper for a nonnegative upper and (1 + r) * upper for a
-// negative one, never past the cutoff.  SCIP subtracts its summation epsilon
-// from the cutoff and floors the bound for an integral objective; here
-// HiGHS's own cutoff rounding does both (`computeNewUpperLimit`).  `cutoff`
-// infinite (no pooled solution) or `ratio` 0: `cutoff` itself.
+// negative one, never past the cutoff.  SCIP also subtracts its summation
+// epsilon from the cutoff and floors the bound for an integral objective;
+// this function cannot, not knowing whether the objective is integral, and
+// HiGHS takes its `objective_bound` as is, so for an integral objective the
+// bound prunes less than SCIP's (it is never wrong: no solution is lost).
+// A live cutoff, applied whenever the pool's best improves, replaces the
+// bound with that best, rounded, without the margin.  `cutoff` infinite
+// (no pooled solution) or `ratio` 0: `cutoff` itself.
 double min_improvement_bound(double sense, double cutoff, double dual_bound, double ratio);
 
 // Mutation: each integer column of `model` (`model.is_integer`) fixed

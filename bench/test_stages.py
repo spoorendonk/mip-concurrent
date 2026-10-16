@@ -60,6 +60,7 @@ RACE_ARMS = (
     "stage4-nobounds",
     "stage4-weakdual",
     "stage4-lns",
+    "stage4-lnslive",
 )
 
 
@@ -284,7 +285,7 @@ class DryRun(StagesCase):
         proc = stages(*args[: args.index("--arms")], "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(
-            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-weakdual stage4-lns",
+            "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-weakdual stage4-lns stage4-lnslive",
             proc.stdout.splitlines(),
         )
 
@@ -316,15 +317,8 @@ class DryRun(StagesCase):
                 ("1003", []),  # stage4-aa
                 ("3", ["--no-bound-sharing"]),
                 ("3", ["--weak-dual-reductions"]),
-                (
-                    "3",
-                    [
-                        "--lns-live-cutoff",
-                        "--lns-min-improve",
-                        "0.01",
-                        "--lns-pool-bounds",
-                    ],
-                ),
+                ("3", ["--lns-min-improve", "0.01", "--lns-pool-bounds"]),
+                ("3", ["--lns-live-cutoff"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -583,7 +577,7 @@ class Resume(StagesCase):
         arms = self.manifest()["arms"]
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
         for arm, threads in zip(
-            RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10, 10, 10), strict=True
+            RACE_ARMS, (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10), strict=True
         ):
             record = arms[arm]
             self.assertEqual(record["workers"], 8)

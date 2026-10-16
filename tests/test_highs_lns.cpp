@@ -426,73 +426,70 @@ TEST_CASE("a minimum improvement leaves a neighbourhood at the cutoff without a 
     REQUIRE(pool.version() == 1);
 }
 
-TEST_CASE("a fixing outside a pooled bound skips the sub-solve", "[highs][lns]") {
+namespace {
+
+// flugpl's first integer column on which its first incumbent and its
+// optimum differ.
+HighsInt differing_integer(const HighsLp& model, const std::vector<double>& first,
+                           const std::vector<double>& best) {
+    HighsInt col = 0;
+    while (col < model.num_col_ && (model.integrality_[col] != HighsVarType::kInteger ||
+                                    std::round(first[col]) == std::round(best[col]))) {
+        ++col;
+    }
+    REQUIRE(col < model.num_col_);
+    return col;
+}
+
+}  // namespace
+
+TEST_CASE("pooled bounds that cross skip the sub-solve", "[highs][lns]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     const OriginalModel original = original_of(model);
     ExchangePool pool(original, kCapacity);
-    const std::vector<double> first = plain_solution(model, /*first_only=*/true);
-    const std::vector<Fixing> fixings = fix_every_other_integer(model, first);
     std::vector<double> lower = model.col_lower_;
     std::vector<double> upper = model.col_upper_;
-    const auto col = static_cast<std::size_t>(fixings.front().col);
-
-    SECTION("a fixing above a pooled upper bound") {
-        upper[col] = fixings.front().value - 1.0;
-    }
-    SECTION("a fixing below a pooled lower bound") {
-        lower[col] = fixings.front().value + 1.0;
-    }
-    SECTION("pooled bounds that cross on a column left free") {
-        // Every other integer column is fixed, so the one after the first
-        // fixed one is free.
-        const int free = fixings.front().col + 1;
-        REQUIRE(std::ranges::none_of(fixings,
-                                     [free](const Fixing& fixing) { return fixing.col == free; }));
-        lower[static_cast<std::size_t>(free)] = 1.0;
-        upper[static_cast<std::size_t>(free)] = 0.0;
-    }
-    const SubSolveResult result =
-        solve(model, fixings, kInf, kUnlimited, pool, {}, {}, lower, upper);
+    lower[0] = 1.0;
+    upper[0] = 0.0;
+    const SubSolveResult result = solve(model, {}, kInf, kUnlimited, pool, {}, {}, lower, upper);
     INFO(result.detail);
     REQUIRE(result.outcome == LnsOutcome::kNoBetter);
-    CHECK(result.detail.contains("pooled"));
+    CHECK(result.detail.contains("pooled bounds of column 0 cross"));
     CHECK(result.nodes == 0);
     CHECK(result.run_time_s == 0.0);
-    CHECK(result.published == 0);
     CHECK(pool.version() == 0);
 }
 
-TEST_CASE("pooled bounds clamp the neighbourhood's free columns", "[highs][lns]") {
+TEST_CASE("pooled bounds clamp the neighbourhood and drop the fixings they exclude",
+          "[highs][lns]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     const OriginalModel original = original_of(model);
-    ExchangePool pool(original, kCapacity);
     const std::vector<double> first = plain_solution(model, /*first_only=*/true);
     const std::vector<double> best = plain_solution(model, false);
-    // Around the optimum, under the first incumbent's objective as the
-    // cutoff, with every free integer column pooled at the optimum's value:
-    // the sub-solve can only find solutions that agree with the optimum
-    // there.
-    const std::vector<Fixing> fixings = fix_every_other_integer(model, best);
+    // One integer column pooled at the first incumbent's value, which the
+    // optimum does not take: without the clamp the sub-solve, unfixed and
+    // unlimited, ends at the optimum; with it, the column keeps the pooled
+    // value.
+    const HighsInt col = differing_integer(model, first, best);
+    const auto c = static_cast<std::size_t>(col);
     std::vector<double> lower = model.col_lower_;
     std::vector<double> upper = model.col_upper_;
-    for (HighsInt j = 0; j < model.num_col_; ++j) {
-        const auto col = static_cast<std::size_t>(j);
-        if (model.integrality_[col] == HighsVarType::kInteger) {
-            lower[col] = upper[col] = std::round(best[col]);
-        }
+    lower[c] = upper[c] = std::round(first[c]);
+    // A fixing of that column at the optimum's value lies outside the pooled
+    // bounds: it is dropped, not applied and not a reason to skip.
+    const bool fixed = GENERATE(false, true);
+    std::vector<Fixing> fixings;
+    if (fixed) {
+        fixings.push_back({.col = static_cast<int>(col), .value = std::round(best[c])});
     }
+    ExchangePool pool(original, kCapacity);
     const SubSolveResult result =
-        solve(model, fixings, original.checked_objective(first).value_or(kInf), kUnlimited, pool,
-              {}, {}, lower, upper);
-    INFO(result.detail);
+        solve(model, fixings, kInf, kUnlimited, pool, {}, {}, lower, upper);
+    INFO("fixed " << fixed << ": " << result.detail);
     REQUIRE(result.outcome == LnsOutcome::kImproved);
     REQUIRE(is_feasible(model, result.solution));
-    for (HighsInt j = 0; j < model.num_col_; ++j) {
-        const auto col = static_cast<std::size_t>(j);
-        if (model.integrality_[col] == HighsVarType::kInteger) {
-            CHECK(std::round(result.solution[col]) == std::round(best[col]));
-        }
-    }
+    CHECK(std::round(result.solution[c]) == std::round(first[c]));
+    CHECK(result.objective > kFlugplOptimum);
 }
 
 TEST_CASE("the LNS worker pulls the bound pool and searches within it", "[highs][lns]") {
@@ -505,12 +502,7 @@ TEST_CASE("the LNS worker pulls the bound pool and searches within it", "[highs]
     // One integer column pooled at the optimum's value, which the first
     // incumbent does not take: valid for the optimum, so every improvement
     // the worker finds within the pool's bounds can still reach it.
-    HighsInt pinned = 0;
-    while (pinned < model.num_col_ && (model.integrality_[pinned] != HighsVarType::kInteger ||
-                                       std::round(first[pinned]) == std::round(best[pinned]))) {
-        ++pinned;
-    }
-    REQUIRE(pinned < model.num_col_);
+    const HighsInt pinned = differing_integer(model, first, best);
     mip_concurrent::BoundPool bounds(model.col_lower_, model.col_upper_);
     const double value = std::round(best[pinned]);
     const std::vector<mip_concurrent::BoundChange> change = {

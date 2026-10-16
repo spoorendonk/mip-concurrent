@@ -54,6 +54,12 @@ struct SubSolveResult {
     std::size_t new_best = 0;
     // Seconds publishing, as `ExchangeCounts::publish_s`.
     double publish_s = 0.0;
+    // The live cutoff's polls, the cutoffs it applied and the seconds spent
+    // applying them, as `ExchangeCounts` counts a race worker's; zero
+    // without a live cutoff.
+    std::size_t polls = 0;
+    std::size_t cutoffs = 0;
+    double cutoff_s = 0.0;
     // The engine's status text, or what went wrong.
     std::string detail;
 };
@@ -74,10 +80,11 @@ struct SubSolveResult {
 // one that does not ends the call as `kError` without a run.  With
 // `pool_lower` and `pool_upper` (the bound pool's bounds, one per column of
 // `model`; empty for none), every column's bounds are first clamped to them,
-// and a fixing outside them by more than that tolerance, or a column whose
-// clamped bounds cross by more, ends the call as `kNoBetter` without a run:
-// pooled bounds hold for every solution better than the pool's best, so the
-// neighbourhood holds none.  HiGHS runs at
+// and a fixing outside them by more than that tolerance is dropped, as SCIP's
+// ALNS drops one a later dual reduction excluded.  A column whose clamped
+// bounds cross by more ends the call as `kNoBetter` without a run: pooled
+// bounds hold for every solution better than the pool's best, so there is
+// none.  HiGHS runs at
 // `feasibility_tolerance` (`mip_feasibility_tolerance`): the race's heuristic
 // tolerance, the tightest of its MIP workers' (`heuristic_tolerance`), so
 // every MIP worker can import what the sub-solve publishes.  The run stops
