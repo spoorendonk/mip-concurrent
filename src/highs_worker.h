@@ -97,14 +97,18 @@ inline constexpr int kDualPresolveRules = 32 + 128 + 2048 + 8192 + 131072 + 2621
 
 // Confines dual reductions and symmetry handling to the dual worker
 // (`WorkerConfig::dual_worker`), for a race that shares bounds: every other
-// MIP worker of `configs` gets `presolve_rule_off` with `kDualPresolveRules`
-// OR-ed into the mask it already sets, and `mip_detect_symmetry = false`,
-// both appended to its options, so they win.  Cutoff-based reductions
-// (reduced-cost fixing, objective propagation, bound-exceeding conflicts)
-// stay on everywhere: they hold for every solution better than the
-// incumbent.  Heuristic and LNS workers, whose options are not read, are
-// left alone.
-void confine_dual_reductions(std::span<WorkerConfig> configs);
+// MIP worker of `configs` gets `mip_detect_symmetry = false` and, under
+// `DualConfinement::kAll`, `presolve_rule_off` with `kDualPresolveRules`
+// OR-ed into the mask it already sets, or under `kStrong`
+// `presolve_strong_dual_reductions = false` (this repository's HiGHS patch,
+// #46: HiGHS's strong dual arguments off, its weak ones, which keep every
+// optimal solution, on), all appended to its options, so they win.
+// Cutoff-based reductions (reduced-cost fixing, objective propagation,
+// bound-exceeding conflicts) stay on everywhere: they hold for every
+// solution better than the incumbent.  Heuristic and LNS workers, whose
+// options are not read, are left alone.
+void confine_dual_reductions(std::span<WorkerConfig> configs,
+                             DualConfinement confinement = DualConfinement::kAll);
 
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
@@ -175,10 +179,11 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // With `exchange` and `bound_sharing` not `kOff`, the HiGHS workers also
 // share variable bounds (of the columns `bound_sharing` names) through a
 // bound pool over the original columns the race owns, and every one but the
-// dual worker runs with its dual reductions and symmetry handling off
+// dual worker runs with its dual reductions (or, under
+// `DualConfinement::kStrong`, its strong ones) and symmetry handling off
 // (`confine_dual_reductions`), so that no bound shared cuts off a solution
-// better than the pool's best; without it, which is Stage 4's ablation,
-// every worker keeps them.
+// better than the pool's best (under `kStrong`, an optimal solution); without
+// it, which is Stage 4's ablation, every worker keeps them.
 // The race stops when a worker proves optimality, infeasibility or
 // unboundedness, when the pool's best objective and the best dual bound meet
 // `gaps`, at the time limit, or when every worker has returned.  The race
@@ -208,6 +213,7 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kIntegers,
-                      const HeuristicSettings& settings = {});
+                      const HeuristicSettings& settings = {},
+                      DualConfinement confinement = DualConfinement::kAll);
 
 }  // namespace mip_concurrent

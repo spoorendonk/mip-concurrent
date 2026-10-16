@@ -15,6 +15,7 @@
 #include <vector>
 
 using mip_concurrent::BoundSharing;
+using mip_concurrent::DualConfinement;
 using mip_concurrent::parse_args;
 
 namespace {
@@ -209,6 +210,26 @@ TEST_CASE("parse_args shares continuous bounds on request, never without bound s
     const auto alone = parse({"--continuous-bounds", "m.mps", "--no-exchange", "--no-heuristics"});
     REQUIRE_FALSE(alone.has_value());
     CHECK(alone.error().contains("--continuous-bounds"));
+}
+
+TEST_CASE("parse_args confines only strong dual reductions on request, never without bound sharing",
+          "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->dual_confinement == DualConfinement::kAll);
+
+    const auto strong = parse({"--weak-dual-reductions", "m.mps"});
+    REQUIRE(strong.has_value());
+    CHECK(strong->dual_confinement == DualConfinement::kStrong);
+    CHECK(strong->bound_sharing == BoundSharing::kIntegers);
+
+    const auto unshared = parse({"m.mps", "--weak-dual-reductions", "--no-bound-sharing"});
+    REQUIRE_FALSE(unshared.has_value());
+    CHECK(unshared.error().contains("--weak-dual-reductions"));
+    const auto alone =
+        parse({"--weak-dual-reductions", "m.mps", "--no-exchange", "--no-heuristics"});
+    REQUIRE_FALSE(alone.has_value());
+    CHECK(alone.error().contains("--weak-dual-reductions"));
 }
 
 TEST_CASE("parse_args answers --help without a model", "[cli]") {

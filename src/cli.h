@@ -54,6 +54,11 @@ inline constexpr std::string_view kUsage =
     "                  share the continuous columns' bounds too, each relaxed\n"
     "                  outward by 10 x feastol x max(1, |bound|); a usage error\n"
     "                  without bound sharing\n"
+    "  --weak-dual-reductions\n"
+    "                  every HiGHS seat keeps HiGHS's weak dual presolve reductions,\n"
+    "                  which keep every optimal solution, and only the strong ones\n"
+    "                  stay with the first seat (default: all of them do); a usage\n"
+    "                  error without bound sharing\n"
     "\n"
     "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
     "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
@@ -141,6 +146,8 @@ struct CliArgs {
     // Which variable bounds the HiGHS workers share; none without the
     // exchange.
     BoundSharing bound_sharing = BoundSharing::kIntegers;
+    // Which dual reductions bound sharing confines to the dual worker.
+    DualConfinement dual_confinement = DualConfinement::kAll;
     bool help = false;
 };
 

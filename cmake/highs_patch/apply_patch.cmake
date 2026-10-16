@@ -57,7 +57,8 @@ endif()
 # Version 11: the root ends on a domain emptied at its last points (#45).
 # Version 12: root separation, its probing and ziRound poll the race's
 #            stop (#65).
-set(PATCH_VERSION "12")
+# Version 13: strong dual reductions switchable apart from weak ones (#46).
+set(PATCH_VERSION "13")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -299,6 +300,129 @@ bool HPresolve::isDualImpliedFree(HighsInt row) const {
     message(STATUS "Applied the dual presolve switches (#26) to HPresolve.cpp")
 else()
     message(STATUS "Dual presolve switches (#26) already in HPresolve.cpp, skipping")
+endif()
+
+# ── Strong dual reductions, switchable apart from weak ones (#46) ──
+# A weak dual reduction keeps every optimal solution; a strong one only some
+# (SCIP's allowweakdualreds / allowstrongdualreds).  Bounds from seats running
+# only weak ones hold for every optimum, so they combine; strong ones stay in
+# the dual seat.  The option `presolve_strong_dual_reductions` (default true)
+# switched off makes each strong argument return before acting, the weak ones
+# untouched; the #26 rule bits keep their meaning on top.  Classification of
+# HiGHS v1.15.1's dual arguments (proofs in mip-concurrent #46):
+#   weak, kept:
+#   - strict domination in detectDominatedCol: the implied column-dual bound
+#     is strictly signed, so every solution off the bound improves strictly;
+#   - lock-based dual fixing with a cost strictly toward the bound, and dual
+#     bound strengthening (hasTighterBound) with a strictly signed cost: the
+#     move to the bound keeps every row and strictly improves;
+#   - an inequality made an equation by a strictly signed implied row dual
+#     (isImpliedEquationAt*: complementary slackness), and so a free column
+#     substituted from it (isDualImpliedFree's strict cases);
+#   - parallel rows, a primal reduction under the parallel rule's bit.
+#   strong, switched off:
+#   - weak domination (a zero reduced cost) and the forcing column in its
+#     branch, both in detectDominatedCol;
+#   - pairwise dominated columns (dominatedColumns: equal costs tie, and its
+#     predictive bound analysis argues from c <= 0);
+#   - dual fixing and dual bound strengthening at a zero cost, single-equation
+#     dual fixing (Achterberg et al. section 6.1) and dual substitution;
+#   - singleton column stuffing (cost-ratio ties, zero-cost fixings);
+#   - parallel columns, dominated or merged;
+#   - a free column substituted from an inequality whose row dual may be
+#     zero (isDualImpliedFree's non-strict cases);
+#   - the dual detection of an implied-integer continuous column.
+#   Dependent free columns are a no-op upstream.  An empty zero-cost column
+#   fixed at a bound (not switchable) touches no row, so nothing depends on
+#   its value, and it is never exported.
+set(HOPTIONS_H "${SOURCE_DIR}/highs/lp_data/HighsOptions.h")
+file(READ "${HOPTIONS_H}" HOPTIONS_CONTENT)
+set(_key "mip-concurrent #46")
+string(FIND "${HOPTIONS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HOPTIONS_CONTENT
+      "  bool presolve_remove_slacks;\n"
+      "  bool presolve_remove_slacks;\n  bool presolve_strong_dual_reductions;  // ${_key}\n"
+      "the strong-dual option's member (#46)")
+    mc_replace_once(HOPTIONS_CONTENT
+      "        presolve_remove_slacks(false),\n"
+      "        presolve_remove_slacks(false),\n        presolve_strong_dual_reductions(true),\n"
+      "the strong-dual option's initialiser (#46)")
+    set(_anchor "                                       &presolve_remove_slacks, false);\n    records.push_back(record_bool);\n")
+    mc_replace_once(HOPTIONS_CONTENT "${_anchor}"
+      "${_anchor}\n    // ${_key}\n    record_bool = new OptionRecordBool(\n        \"presolve_strong_dual_reductions\",\n        \"Whether presolve may apply strong dual reductions, those keeping only \"\n        \"some optimal solutions\",\n        advanced, &presolve_strong_dual_reductions, true);\n    records.push_back(record_bool);\n"
+      "the strong-dual option's record (#46)")
+    mc_expect("${HOPTIONS_CONTENT}" "presolve_strong_dual_reductions" 4 "HighsOptions.h"
+        "the strong-dual option (#46)")
+    file(WRITE "${HOPTIONS_H}" "${HOPTIONS_CONTENT}")
+    message(STATUS "Applied the strong-dual option (#46) to HighsOptions.h")
+else()
+    message(STATUS "Strong-dual option (#46) already in HighsOptions.h, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolve.h" HPRESOLVE_H_CONTENT)
+string(FIND "${HPRESOLVE_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_H_CONTENT
+      "  bool isDualImpliedFree(HighsInt row) const;\n"
+      "  bool isDualImpliedFree(HighsInt row) const;\n  bool strongDualAllowed() const;  // ${_key}\n"
+      "HPresolve::strongDualAllowed (#46)")
+    mc_expect("${HPRESOLVE_H_CONTENT}" "${_key}" 1 "HPresolve.h" "HPresolve::strongDualAllowed (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolve.h" "${HPRESOLVE_H_CONTENT}")
+    message(STATUS "Applied the strong-dual switch (#46) to HPresolve.h")
+else()
+    message(STATUS "Strong-dual switch (#46) already in HPresolve.h, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolve.cpp" HPRESOLVE_CONTENT)
+string(FIND "${HPRESOLVE_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_CONTENT
+      "bool HPresolve::isDualImpliedFree(HighsInt row) const {\n"
+      "// ${_key}: whether strong dual reductions may run (see the patch script).\nbool HPresolve::strongDualAllowed() const {\n  return options->presolve_strong_dual_reductions;\n}\n\nbool HPresolve::isDualImpliedFree(HighsInt row) const {\n"
+      "HPresolve::strongDualAllowed's definition (#46)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  return isEquation(row) ||\n         (model->row_upper_[row] != kHighsInf &&\n"
+      "  // ${_key}: without strong reductions, only a strictly signed row dual\n  if (!strongDualAllowed())\n    return isEquation(row) || isImpliedEquationAtLower(row) ||\n           isImpliedEquationAtUpper(row);\n  return isEquation(row) ||\n         (model->row_upper_[row] != kHighsInf &&\n"
+      "the strict dual-implied-free row (#46)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
+      "  // ${_key}: the dual detection is strong\n  if (!strongDualAllowed()) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
+      "the implied-integer dual detection (#46)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
+      "  // ${_key}: pairwise domination is strong\n  if (!strongDualAllowed()) return Result::kOk;\n  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
+      "the pairwise domination switch (#46)")
+    set(_anchor "    if (direction * dualBound < -options->dual_feasibility_tolerance)\n      return Result::kOk;\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: a zero reduced cost, and the forcing column, are strong\n    if (!strongDualAllowed()) return Result::kOk;\n"
+      "the weak-domination switch (#46)")
+    set(_anchor "  if (numDownLocks == 0 || numUpLocks == 0) {\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: weak only with a cost strictly toward the bound\n    if (!strongDualAllowed() &&\n        !(numDownLocks == 0 ? model->col_cost_[col] > 0\n                            : model->col_cost_[col] < 0))\n      return Result::kOk;\n"
+      "the lock-based dual fixing switch (#46)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "    if (hasSingleDownLock || hasSingleUpLock) {\n"
+      "    // ${_key}: single-equation fixing and dual substitution are strong\n    if (strongDualAllowed() && (hasSingleDownLock || hasSingleUpLock)) {\n"
+      "the single-equation and substitution switch (#46)")
+    set(_anchor "    if (direction * model->col_cost_[col] < 0) return false;\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: weak only with a strictly signed cost\n    if (!strongDualAllowed() && direction * model->col_cost_[col] <= 0)\n      return false;\n"
+      "the dual bound strengthening switch (#46)")
+    mc_replace_once(HPRESOLVE_CONTENT
+      "  // singleton column stuffing\n  // see Gamrath, G., Koch, T., Martin, A. et al., Progress in presolving\n"
+      "  // ${_key}: column stuffing is strong\n  if (!strongDualAllowed()) return Result::kOk;\n  // singleton column stuffing\n  // see Gamrath, G., Koch, T., Martin, A. et al., Progress in presolving\n"
+      "the column-stuffing switch (#46)")
+    set(_anchor "  const bool debug_report = false;\n  for (HighsInt i = 0; i != model->num_col_; ++i) {\n")
+    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: parallel columns are strong; parallel rows run below\n    if (!strongDualAllowed()) break;\n"
+      "the parallel-column switch (#46)")
+    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 10 "HPresolve.cpp"
+        "the strong-dual switches (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
+    message(STATUS "Applied the strong-dual switches (#46) to HPresolve.cpp")
+else()
+    message(STATUS "Strong-dual switches (#46) already in HPresolve.cpp, skipping")
 endif()
 
 # ── External stop (#17): what the blocks below do ──

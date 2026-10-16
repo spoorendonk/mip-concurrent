@@ -171,7 +171,8 @@ std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
 // (`print_worker_stats`), then the race's incumbent trace (the formats are in
 // `kUsage`).
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
-                  bool exchange, mip_concurrent::BoundSharing bound_sharing) {
+                  bool exchange, mip_concurrent::BoundSharing bound_sharing,
+                  mip_concurrent::DualConfinement confinement) {
     print_workers(race.workers, configs);
     std::println("");
     std::println("status      {} ({})", mip_concurrent::to_string(race.status),
@@ -187,7 +188,11 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("setup       {:.17g}", race.setup_time_s);
     // Off, every worker's exchange counts above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
-    std::println("bound sharing {}", bound_sharing_name(bound_sharing));
+    std::println("bound sharing {}{}", bound_sharing_name(bound_sharing),
+                 bound_sharing != mip_concurrent::BoundSharing::kOff &&
+                         confinement == mip_concurrent::DualConfinement::kStrong
+                     ? ", weak dual reductions on every seat"
+                     : "");
     if (race.winner) {
         std::println("winner      worker {} ({})", *race.winner, seat_name(configs, *race.winner));
     } else {
@@ -251,10 +256,10 @@ int run(std::span<const std::string_view> args) {
     // Always set by `resolve_counts` above.
     mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
     mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
-    const mip_concurrent::RaceResult race =
-        mip_concurrent::race_highs(*model, configs, cli->time_limit_s, std::stop_source{},
-                                   cli->exchange, cli->gaps, cli->bound_sharing, cli->heuristics);
-    print_result(race, configs, cli->exchange, cli->bound_sharing);
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps,
+        cli->bound_sharing, cli->heuristics, cli->dual_confinement);
+    print_result(race, configs, cli->exchange, cli->bound_sharing, cli->dual_confinement);
     return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
 }
 

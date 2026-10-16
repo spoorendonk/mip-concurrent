@@ -41,6 +41,13 @@ struct GapLimits {
 // feasibility tolerance (mip-concurrent #43; unmeasured, so off by default).
 enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 
+// What a race sharing bounds confines to its dual worker besides symmetry
+// handling (#46): every dual presolve reduction (Stage 4's confinement, the
+// default), or only the strong ones, which keep only some optimal solutions;
+// the weak ones keep every optimum, so every seat may run them and its bounds
+// still hold for every optimal solution.  Unmeasured, so not the default.
+enum class DualConfinement : std::uint8_t { kAll, kStrong };
+
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
 // sets them.  The defaults were not tuned on held-out instances: the LNS
 // limit was chosen on the smoke list, and the four budgets are

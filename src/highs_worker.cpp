@@ -231,12 +231,17 @@ static_assert(kPresolveRuleDominatedCol >= kPresolveRuleFirstAllowOff,
               "dominated-column fixing must be switchable: is this repository's HiGHS patch (#26) "
               "applied?");
 
-void confine_dual_reductions(std::span<WorkerConfig> configs) {
+void confine_dual_reductions(std::span<WorkerConfig> configs, DualConfinement confinement) {
     static const std::string kRuleOff = "presolve_rule_off";
     Highs parser;
     parser.setOptionValue("output_flag", false);
     for (WorkerConfig& config : configs) {
         if (config.kind != WorkerKind::kMip || config.dual_worker) {
+            continue;
+        }
+        config.options.push_back({.name = "mip_detect_symmetry", .value = "false"});
+        if (confinement == DualConfinement::kStrong) {
+            config.options.push_back({.name = "presolve_strong_dual_reductions", .value = "false"});
             continue;
         }
         // The mask the worker would run with, read as `feasibility_tolerances`
@@ -251,7 +256,6 @@ void confine_dual_reductions(std::span<WorkerConfig> configs) {
         }
         const HighsInt mask = parser.getOptions().presolve_rule_off | kDualPresolveRules;
         config.options.push_back({.name = kRuleOff, .value = std::to_string(mask)});
-        config.options.push_back({.name = "mip_detect_symmetry", .value = "false"});
     }
 }
 
@@ -387,13 +391,15 @@ std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
 }
 
 // The configs a race runs.  Shared bounds hold for every solution better
-// than the pool's best only if no two workers' dual reductions or symmetry
+// than the pool's best (or, under `DualConfinement::kStrong`, every optimal
+// solution) only if no two workers' strong dual reductions or symmetry
 // handling combine: with `share_bounds`, all but the dual worker run without
 // them.
-std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds) {
+std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds,
+                                       DualConfinement confinement) {
     std::vector<WorkerConfig> race(configs.begin(), configs.end());
     if (share_bounds) {
-        confine_dual_reductions(race);
+        confine_dual_reductions(race, confinement);
     }
     return race;
 }
@@ -454,7 +460,8 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
 
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
-                      BoundSharing bound_sharing, const HeuristicSettings& settings) {
+                      BoundSharing bound_sharing, const HeuristicSettings& settings,
+                      DualConfinement confinement) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -465,7 +472,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                               std::chrono::duration<double>(std::max(time_limit_s, 0.0)))
                 : Clock::time_point::max();
     const bool share_bounds = exchange && bound_sharing != BoundSharing::kOff;
-    const std::vector<WorkerConfig> confined = race_configs(configs, share_bounds);
+    const std::vector<WorkerConfig> confined = race_configs(configs, share_bounds, confinement);
     configs = confined;
     const auto is_mip = [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; };
     const auto mip_workers = static_cast<std::size_t>(std::ranges::count_if(configs, is_mip));

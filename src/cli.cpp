@@ -147,7 +147,8 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 // Sets what switch `arg`, an option without a value, names, and says whether
 // it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
 // count, wherever it stands on the command line; `--continuous-bounds` only
-// sets `continuous`, checked against bound sharing once all are read.
+// sets `continuous`, checked against bound sharing once all are read, as is
+// `--weak-dual-reductions`.
 bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& continuous) {
     if (arg == "--no-heuristics") {
         no_heuristics = true;
@@ -157,6 +158,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& c
         cli.bound_sharing = BoundSharing::kOff;
     } else if (arg == "--continuous-bounds") {
         continuous = true;
+    } else if (arg == "--weak-dual-reductions") {
+        cli.dual_confinement = DualConfinement::kStrong;
     } else {
         return false;
     }
@@ -185,6 +188,13 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
                 "turn off");
         }
         cli.bound_sharing = BoundSharing::kAll;
+    }
+    // Refused: the confinement exists only for bound sharing.
+    if (cli.dual_confinement == DualConfinement::kStrong &&
+        cli.bound_sharing == BoundSharing::kOff) {
+        return std::unexpected(
+            "--weak-dual-reductions changes what bound sharing confines, which "
+            "--no-bound-sharing and --no-exchange turn off");
     }
     // Refused, not implied: dropping the heuristic workers silently would
     // change a second variable of the ablation behind the caller's back.
