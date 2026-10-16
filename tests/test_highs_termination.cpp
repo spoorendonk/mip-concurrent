@@ -698,7 +698,7 @@ TEST_CASE("clique separation ends its search on a stopped terminator", "[highs][
     // Clique separation's Bron-Kerbosch search is bounded only by
     // neighbourhood queries in proportion to the model, and on a large
     // clique-rich model it ran for tens of seconds past the race's stop.  It
-    // now polls the MIP solver's terminator once per recursive call.  After
+    // now polls the MIP solver's terminator once per recursive call and per vertex tried.  After
     // a solve of p0548 its clique table and solver data are still live: at
     // the point with every integral column at 0.9 every clique of two or
     // more positive literals is violated, so an unstopped search finds cuts,
@@ -717,6 +717,9 @@ TEST_CASE("clique separation ends its search on a stopped terminator", "[highs][
         REQUIRE(solver.mipdata_->cliquetable.numCliques() > 0);
         record.store(HighsModelStatus::kNotset, std::memory_order_release);  // the solve's end
         solver.termination_status_ = HighsModelStatus::kNotset;
+        // The search's budget counts queries since the table was built; the
+        // solve's own must not use it up before either call polls.
+        solver.mipdata_->cliquetable.getNumNeighbourhoodQueries() = 0;
         const std::vector<double> point(static_cast<std::size_t>(solver.numCol()), 0.9);
         auto separate = [&] {
             HighsCutPool pool(solver.numCol(), 10, 100000, 0);

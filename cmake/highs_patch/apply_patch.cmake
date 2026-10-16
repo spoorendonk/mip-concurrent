@@ -1637,7 +1637,7 @@ endif()
 #     stopped in the elimination reports no solution, one stopped in the
 #     enumeration none after the stop; mod-k builds no next k's system.
 #   - Implied-bound separation's probing of not yet probed binaries, each
-#     probe a propagation: the poll comes before each probe, a stopped loop
+#     probe a propagation: the poll comes before each candidate, a stopped loop
 #     goes on as one the clique table's fill ended, but without the clique
 #     merging that may follow it, which has no poll either.
 #   - ziRound, which recomputes every row activity once per fractional integer
@@ -1654,7 +1654,7 @@ string(FIND "${CLIQUE_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "    int64_t numNeighbourhoodQueries = 0;\n\n    bool stop() const {\n      return maxcalls == ncalls || int(cliques.size()) == maxcliques ||\n")
     mc_replace_once(CLIQUE_H_CONTENT "${_anchor}"
-        "    int64_t numNeighbourhoodQueries = 0;\n    // ${_key}: the solver whose terminator the search polls, once per\n    // recursive call, and whether it found it terminated.\n    const HighsMipSolver* mipsolver = nullptr;\n    bool terminated = false;\n\n    bool stop() const {\n      return terminated || maxcalls == ncalls ||\n             int(cliques.size()) == maxcliques ||\n"
+        "    int64_t numNeighbourhoodQueries = 0;\n    // ${_key}: the solver whose terminator the search polls, once per\n    // recursive call and per vertex tried, and whether it found it\n    // terminated.\n    const HighsMipSolver* mipsolver = nullptr;\n    bool terminated = false;\n\n    bool stop() const {\n      return terminated || maxcalls == ncalls ||\n             int(cliques.size()) == maxcliques ||\n"
         "the Bron-Kerbosch stop in HighsCliqueTable.h (#65)")
     mc_expect("${CLIQUE_H_CONTENT}" "${_key}" 1 "HighsCliqueTable.h"
         "the Bron-Kerbosch stop (#65)")
