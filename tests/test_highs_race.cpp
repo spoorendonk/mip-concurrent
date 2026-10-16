@@ -528,7 +528,12 @@ TEST_CASE("a race sharing bounds keeps bell5's optimum", "[highs][race][bounds]"
     CHECK(is_feasible(model, race.solution));
     REQUIRE(race.workers.size() == configs.size());
     CHECK(race.bound_pool.has_value() == sharing);
+    // The dual worker exports, as SCIP's first concurrent solver does (#44):
+    // bell5 is not solved at any seat's root, so its root runs to its end.
     // Without sharing, nobody does anything with bounds.
+    if (sharing) {
+        CHECK(race.workers.front().exchange.root_bounds_exported > 0);
+    }
     for (const WorkerResult& result : race.workers) {
         if (!sharing) {
             CHECK(result.exchange.bounds_exported == 0);

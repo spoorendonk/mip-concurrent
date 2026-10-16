@@ -450,11 +450,20 @@ std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
 // The configs a race runs.  Shared bounds keep an optimal solution (see
 // `ExchangeSide`) only if no two workers' strong dual reductions or symmetry
 // handling combine: with `share_bounds`, all but the dual worker run without
-// them.
+// them, and a second dual worker that exports is refused (throws
+// `std::invalid_argument`).
 std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds,
                                        DualConfinement confinement) {
     std::vector<WorkerConfig> race(configs.begin(), configs.end());
     if (share_bounds) {
+        const auto exporting_dual = std::ranges::count_if(race, [](const WorkerConfig& config) {
+            return config.kind == WorkerKind::kMip && config.dual_worker && config.exports_bounds;
+        });
+        if (exporting_dual > 1) {
+            throw std::invalid_argument(
+                "with shared bounds at most one dual worker may export: two could keep "
+                "different optima and the pool cut off both");
+        }
         confine_dual_reductions(race, confinement);
     }
     return race;

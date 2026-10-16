@@ -210,6 +210,9 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // workers needs a finite `time_limit_s` (the call throws
 // `std::invalid_argument` without one); a publish of its that lowers the
 // pool's best checks the gap as a MIP worker's does.
+// With `exchange` and `bound_sharing` on, at most one MIP config may be a
+// `dual_worker` that `exports_bounds`; the call throws
+// `std::invalid_argument` for a second (see `ExchangeSide`).
 // If mip-heuristics refuses the model (see `HeuristicModel`, built only when
 // a LocalMIP or FJ worker runs), the LocalMIP and FJ workers return at once
 // as `kError`, the refusal their detail, and the others race without them.
