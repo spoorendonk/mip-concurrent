@@ -1144,7 +1144,7 @@ endif()
 # caught cutting off a solution it accepts.  Integer bounds are rounded by
 # HiGHS with that same slack and carry the solver's own trust.  A continuous
 # column presolve made implied integer is exported as a continuous one, its
-# integral reduced bounds mapped and relaxed.  It is imported into rounded,
+# integral reduced bounds mapped exactly.  It is imported into rounded,
 # which is valid: presolve made it implied integer from an equation over
 # integer columns, so every solution's value is integral in the reduced
 # space; or, in the unconfined dual worker alone, by a dual argument, after
@@ -1442,35 +1442,38 @@ bool HighsMipSolverData::importExternalBounds() {
       upper = std::floor(upper + feastol);
       margin = 0.0;
     }
-    const double old_lower = domain.col_lower_[col];
-    const double old_upper = domain.col_upper_[col];
     // #63: SCIP's minimum strengthening, relative to the bound replaced;
     // none for a bound that fixes the column's sign or empties the domain
     // (SCIP declares that infeasible before its filter), or that replaces an
     // infinite one.  An infinite range leaves |b| as the scale, as SCIP's
-    // 1e20 infinity does.
+    // 1e20 infinity does.  Read from the domain as it stands, so the upper
+    // bound is judged against the lower one this pull just set, as SCIP
+    // tightens each pulled bound in turn (prop_sync.c).
     const auto step = [&](double old_bound, bool decisive) {
       if (exchange.bound_strengthening <= 0 || !std::isfinite(old_bound) ||
           decisive)
         return 0.0;
       return exchange.bound_strengthening *
-             std::max(std::min(old_upper - old_lower, std::fabs(old_bound)),
+             std::max(std::min(domain.col_upper_[col] - domain.col_lower_[col],
+                               std::fabs(old_bound)),
                       1e-3);
     };
+    const double old_lower = domain.col_lower_[col];
     const double lower_step =
         step(old_lower, (old_lower < 0 && lower >= 0) ||
-                            lower > old_upper + feastol);
-    const double upper_step =
-        step(old_upper, (old_upper > 0 && upper <= 0) ||
-                            upper < old_lower - feastol);
+                            lower > domain.col_upper_[col] + feastol);
     if (lower > old_lower + std::max(margin, lower_step)) {
       domain.changeBound(HighsBoundType::kLower, col, lower,
                          HighsDomain::Reason::unspecified());
       external_lower_seen[col] = domain.col_lower_[col];
       ++tightened;
     }
-    if (!domain.infeasible() &&
-        upper < domain.col_upper_[col] - std::max(margin, upper_step)) {
+    if (domain.infeasible()) break;
+    const double old_upper = domain.col_upper_[col];
+    const double upper_step =
+        step(old_upper, (old_upper > 0 && upper <= 0) ||
+                            upper < domain.col_lower_[col] - feastol);
+    if (upper < old_upper - std::max(margin, upper_step)) {
       domain.changeBound(HighsBoundType::kUpper, col, upper,
                          HighsDomain::Reason::unspecified());
       external_upper_seen[col] = domain.col_upper_[col];

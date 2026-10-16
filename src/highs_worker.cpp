@@ -346,7 +346,10 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     std::optional<ExchangeSide> exchange;
     if (pool != nullptr) {
         // A worker below the race's tolerance never exports: its propagation
-        // cuts off what is feasible at the race's.
+        // rounds integer bounds with a smaller slack, and an exact continuous
+        // bound of its sits further inside what is feasible at the race's
+        // tolerance (every worker's may cut off a point feasible only at
+        // tolerance; see the patch's export notes).
         exchange.emplace(*pool, worker, model.sense_, bounds,
                          config.exports_bounds && at_race_tolerance, continuous_bounds,
                          config.import_tries, config.bound_strengthening);

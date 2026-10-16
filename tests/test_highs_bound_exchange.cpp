@@ -1009,30 +1009,71 @@ TEST_CASE("an import applies only what SCIP's strengthening filter accepts",
           "[highs][bounds][import]") {
     // mip-concurrent #63, SCIP's SCIPsetIsLbBetter: a bound b' replacing b
     // counts only if it tightens by more than 0.05 max(min(ub - lb, |b|),
-    // 1e-3).  Continuous x in [0, 100], integer y in [10, 1000], x + y >= 12.
-    const HighsLp model =
-        make_mip({{0.0, 100.0, 1.0, false}, {10.0, 1000.0, 1.0, true}}, {{12.0, kInf, {1, 1}}});
+    // 1e-3), unless it fixes the column's sign or replaces an infinite bound,
+    // the range read after the pull's lower bound.  Continuous x in [0, 100],
+    // integer y in [10, 1000], x + y >= 12, each costing 1; continuous z in
+    // [-100, 100], w in [0, inf), v in [0, 100], free, so no bound pulled
+    // cuts off an optimum.
+    const HighsLp model = make_mip({{0.0, 100.0, 1.0, false},
+                                    {10.0, 1000.0, 1.0, true},
+                                    {-100.0, 100.0, 0.0, false},
+                                    {0.0, kInf, 0.0, false},
+                                    {0.0, 100.0, 0.0, false}},
+                                   {{12.0, kInf, {1, 1, 0, 0, 0}}});
     std::atomic<std::uint64_t> version{1};
     Setup setup;
     setup.presolve = false;
     setup.version = &version;
     setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
                      std::vector<double>& upper) {
-        // x's upper by 0.1 (filter: 5); y's lower by 1 (0.5), its upper by
-        // 10 (49.5).
-        cols = {0, 1};
-        lower = {0.0, 11.0};
-        upper = {99.9, 990.0};
+        // x's upper by 0.1 (filter: 5), rejected; y's lower by 1 (0.5),
+        // accepted, its upper by 10 (49.5), rejected; z's lower by 100.001
+        // (5) to 0.001, accepted as it fixes z's sign, so its upper by 1
+        // (filter now 0.05 min(99.999, 100)) is rejected; w's upper, from
+        // infinity, accepted; v's lower to 90 (filter 5e-5), accepted, then
+        // its upper by 1 (filter now 0.05 min(10, 100) = 0.5), accepted,
+        // which the range before the pull (filter 5) would reject.
+        cols = {0, 1, 2, 3, 4};
+        lower = {0.0, 11.0, 0.001, 0.0, 90.0};
+        upper = {99.9, 990.0, 99.0, 1000.0, 99.0};
     };
     const double strengthening = GENERATE(0.0, 0.05);
     INFO("strengthening " << strengthening);
     setup.strengthening = strengthening;
     const Run run = solve(model, setup);
     REQUIRE(run.stats.bound_pulls == 1);
-    CHECK(run.stats.bounds_imported == (strengthening > 0 ? 1 : 3));
+    CHECK(run.stats.bounds_imported == (strengthening > 0 ? 5 : 8));
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     CHECK(run.objective == Catch::Approx(12.0));
     CHECK(run.solution[1] >= 11.0 - kTol);
+}
+
+TEST_CASE("an import whose bounds cross on a column ends the solve, filtered or not",
+          "[highs][bounds][import]") {
+    // mip-concurrent #63: a pulled lower bound of 97 and upper of 96 on
+    // continuous x in [0, 100].  The upper bound empties the domain the lower one left, so
+    // SCIP's filter does not apply to it (judged against the range before
+    // the pull, a step of 4 would fall short of 0.05 x 100).
+    // An integer y in [0, 10] with x + y >= 1 makes it a MIP.
+    const HighsLp model =
+        make_mip({{0.0, 100.0, 1.0, false}, {0.0, 10.0, 1.0, true}}, {{1.0, kInf, {1, 1}}});
+    std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.presolve = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        cols = {0};
+        lower = {97.0};
+        upper = {96.0};
+    };
+    const double strengthening = GENERATE(0.0, 0.05);
+    INFO("strengthening " << strengthening);
+    setup.strengthening = strengthening;
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    CHECK(run.stats.bound_import_infeasible == 1);
+    CHECK(run.status == HighsModelStatus::kInfeasible);
 }
 
 TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][import]") {
