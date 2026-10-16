@@ -96,6 +96,7 @@ bool draw_pair(const std::vector<SolutionPool::EntryRef>& entries, std::mt19937_
 ExchangePool::ExchangePool(const OriginalModel& model, int capacity, IncumbentTrace* trace)
     : model_(model),
       sense_(static_cast<double>(model.sense)),
+      capacity_(capacity),
       pool_(make_pool(model, capacity)),
       trace_(trace),
       best_key_(std::numeric_limits<double>::infinity()) {}

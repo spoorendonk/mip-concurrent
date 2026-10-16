@@ -23,6 +23,9 @@ ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, Bound
       bounds_(bounds),
       export_bounds_(export_bounds && bounds != nullptr),
       continuous_bounds_(continuous_bounds) {
+    // A pull offers at most the pool's entries, so this is the most `offers_`
+    // ever holds and HiGHS's poll never grows it.
+    offers_.reserve(std::min(import_tries_, static_cast<std::size_t>(pool_.capacity())));
     if (bounds_ != nullptr) {
         changes_.reserve(bounds_->num_cols());
     }

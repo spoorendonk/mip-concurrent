@@ -154,6 +154,9 @@ public:
     // may read it.
     [[nodiscard]] const OriginalModel& model() const { return model_; }
 
+    // The number of entries kept, fixed at construction.
+    [[nodiscard]] int capacity() const { return capacity_; }
+
     // The change hint, 0 before the first admitted publish.
     [[nodiscard]] std::uint64_t version() const { return version_.load(std::memory_order_acquire); }
 
@@ -248,6 +251,7 @@ private:
 
     const OriginalModel& model_;
     const double sense_;
+    const int capacity_;
     const std::unique_ptr<SolutionPool> pool_;
     IncumbentTrace* const trace_;
     std::atomic<double> best_key_;
