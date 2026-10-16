@@ -120,8 +120,8 @@ COMPARISONS = (
     ("stage3", "stage2"),
     ("stage4", "stage3"),
     ("stage4", "stage4-nobounds"),
-    ("stage4-alldual", "stage4"),
-    ("stage4-lnsold", "stage4"),
+    ("stage4", "stage4-alldual"),
+    ("stage4", "stage4-lnsold"),
     ("stage4-lnslive", "stage4"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )

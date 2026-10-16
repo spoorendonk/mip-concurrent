@@ -83,8 +83,9 @@ struct SubSolveResult {
 // and a fixing outside them by more than that tolerance is dropped, as SCIP's
 // ALNS drops one a later dual reduction excluded.  A column whose clamped
 // bounds cross by more ends the call as `kNoBetter` without a run: pooled
-// bounds hold for every solution better than the pool's best, so there is
-// none.  HiGHS runs at
+// bounds hold for every solution better than the pool's best (under
+// `DualConfinement::kStrong`, every optimal one), so the pool's best is as
+// good as any.  HiGHS runs at
 // `feasibility_tolerance` (`mip_feasibility_tolerance`): the race's heuristic
 // tolerance, the tightest of its MIP workers' (`heuristic_tolerance`), so
 // every MIP worker can import what the sub-solve publishes.  The run stops
@@ -116,8 +117,9 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 // published solution, and no dual bound, since a neighbourhood's proof is no
 // proof for the model.  Its sub-solves run at `feasibility_tolerance` (see
 // `solve_neighbourhood`).  `params` are its adaptation's tunables (see
-// `LnsParams`); the race runs it at their defaults but for the
-// time limit, `HeuristicSettings::lns_time_limit_s`.
+// `LnsParams`); the race runs it at their defaults but for those
+// `HeuristicSettings` sets: the time limit, the minimum improvement and the
+// live cutoff.
 //
 // Each neighbourhood: the operator from the controller's bandit (crossover
 // only while the pool holds solutions from two workers), its fixings around

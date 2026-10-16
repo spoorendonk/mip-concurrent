@@ -165,7 +165,9 @@ void RaceBoard::worker_done(WorkerStatus status, bool imported, bool at_race_tol
             // neither reading is a proof from such a worker.  Infeasible
             // cannot stand beside a solution in the pool.  With the pool
             // still empty, whatever the worker imported holds for every
-            // feasible solution: a bound exported with no incumbent anywhere
+            // feasible solution (under `DualConfinement::kStrong`, every
+            // optimal one: the proof assumes a feasible model has an optimum,
+            // see the header): a bound exported with no incumbent anywhere
             // rests on none (a worker whose incumbent the pool refused
             // exports no more), and the pool is monotone, so it was empty
             // at every export.  This rests on HiGHS publishing an incumbent

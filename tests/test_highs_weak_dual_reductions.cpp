@@ -551,8 +551,9 @@ TEST_CASE("a seat with weak dual reductions only solves bundled MIPs to their op
     CHECK(result.primal_bound == Catch::Approx(optimum).epsilon(1e-6));
 }
 
-TEST_CASE("a race confining only strong dual reductions solves bundled MIPs to their optimum",
+TEST_CASE("a race confining strong or all dual reductions solves bundled MIPs to their optimum",
           "[highs][race]") {
+    const DualConfinement confinement = GENERATE(DualConfinement::kStrong, DualConfinement::kAll);
     const auto [name, optimum] = GENERATE(table<std::string, double>({
         {"flugpl", 1201500.0},
         {"egout", 568.1007},
@@ -563,9 +564,9 @@ TEST_CASE("a race confining only strong dual reductions solves bundled MIPs to t
     auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
     REQUIRE(portfolio.has_value());
     const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 3, 0);
-    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        *model, configs, mip_concurrent::kNoTimeLimit, {}, true, {},
-        mip_concurrent::BoundSharing::kIntegers, {}, DualConfinement::kStrong);
+    const mip_concurrent::RaceResult race =
+        mip_concurrent::race_highs(*model, configs, mip_concurrent::kNoTimeLimit, {}, true, {},
+                                   mip_concurrent::BoundSharing::kIntegers, {}, confinement);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
     CHECK(race.objective == Catch::Approx(optimum).epsilon(1e-6));
 }

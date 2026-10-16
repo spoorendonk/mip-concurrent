@@ -15,8 +15,8 @@ The **full suite**, the 233 MIPFEAS instances (the MIPLIB 2017 benchmark set min
 | `stage1-noheur` | same | `--no-heuristics`: W HiGHS seats sharing solutions | W | W |
 | `stage2` | same, built with Stage 2's HiGHS exchange patches | as `stage1` | W + 2 | W + 2 |
 | `stage3` | same, built with Stage 3's LNS worker | `--workers W --seed <seed>`: W − 1 HiGHS seats, an LNS worker in the last seat's place (the paper's replacement of one branch-and-bound seat), plus one LocalMIP and one FJ worker | W + 2 | W + 2 |
-| `stage4` | same, built with Stage 4's bound sharing | as `stage3`; the HiGHS workers share variable bounds through the bound pool, and only the first keeps dual presolve reductions and symmetry handling | W + 2 | W + 2 |
-| `stage4-nobounds` | same | `--no-bound-sharing`: as `stage4` without bound sharing, every HiGHS seat keeping its dual reductions and symmetry handling (Stage 3's race) | W + 2 | W + 2 |
+| `stage4` | same, built with Stage 4's bound sharing | as `stage3`; the HiGHS workers share variable bounds through the bound pool, and only the first keeps the strong dual presolve reductions and symmetry handling (#46) | W + 2 | W + 2 |
+| `stage4-nobounds` | same | `--no-bound-sharing`: as `stage4` without bound sharing, every HiGHS seat keeping its dual reductions and symmetry handling (Stage 3's race, but for #50's LNS defaults) | W + 2 | W + 2 |
 | `stage4-alldual` | same | `--confine-dual-reductions`: as `stage4` with every dual presolve reduction confined to the first seat, Stage 4's original confinement; `stage4` itself confines only the strong ones, every seat keeping the weak ones (#46) | W + 2 | W + 2 |
 | `stage4-lnsold` | same | `--lns-min-improve 0 --no-lns-pool-bounds`: as `stage4` without SCIP's ALNS minimum improvement and without clamping the LNS neighbourhoods to the bound pool, Stage 3's LNS (#50) | W + 2 | W + 2 |
 | `stage4-lnslive` | same | `--lns-live-cutoff`: as `stage4` with the LNS sub-solve following the pool's best while it runs (#50) | W + 2 | W + 2 |
