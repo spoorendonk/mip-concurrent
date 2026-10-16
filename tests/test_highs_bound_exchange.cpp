@@ -278,8 +278,10 @@ using PullBounds =
 struct Setup {
     bool presolve = true;
     bool export_bounds = true;
-    // Continuous columns' bounds exported too, at the race's slack (#43).
+    // Continuous columns' bounds exported too, exactly (#43, #63).
     bool continuous = false;
+    // The hook's import filter (#63): 0 applies any tightening.
+    double strengthening = 0.0;
     // Off for the dual worker, which keeps its dual reductions.
     bool confined = true;
     // Off where a restart's setup export would blur which point exported.
@@ -382,9 +384,9 @@ Run solve(const HighsLp& model, const Setup& setup) {
                 run.exports.push_back({key, cols, lower, upper});
                 run.log.push_back(Event::kExport);
             };
-            hook.continuous_bound_slack =
-                setup.continuous ? mip_concurrent::ExchangeSide::kContinuousBoundSlack : 0.0;
+            hook.export_continuous = setup.continuous;
         }
+        hook.bound_strengthening = setup.strengthening;
         hook.bound_version = setup.version;
         if (setup.pull) {
             hook.pull_bounds = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
@@ -1001,6 +1003,36 @@ TEST_CASE("continuous columns take bounds, rounded where presolve made them inte
         REQUIRE(run.solution[cols[k]] >= lower[k] - kTol);
         REQUIRE(run.solution[cols[k]] <= upper[k] + kTol);
     }
+}
+
+TEST_CASE("an import applies only what SCIP's strengthening filter accepts",
+          "[highs][bounds][import]") {
+    // mip-concurrent #63, SCIP's SCIPsetIsLbBetter: a bound b' replacing b
+    // counts only if it tightens by more than 0.05 max(min(ub - lb, |b|),
+    // 1e-3).  Continuous x in [0, 100], integer y in [10, 1000], x + y >= 12.
+    const HighsLp model =
+        make_mip({{0.0, 100.0, 1.0, false}, {10.0, 1000.0, 1.0, true}}, {{12.0, kInf, {1, 1}}});
+    std::atomic<std::uint64_t> version{1};
+    Setup setup;
+    setup.presolve = false;
+    setup.version = &version;
+    setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
+                     std::vector<double>& upper) {
+        // x's upper by 0.1 (filter: 5); y's lower by 1 (0.5), its upper by
+        // 10 (49.5).
+        cols = {0, 1};
+        lower = {0.0, 11.0};
+        upper = {99.9, 990.0};
+    };
+    const double strengthening = GENERATE(0.0, 0.05);
+    INFO("strengthening " << strengthening);
+    setup.strengthening = strengthening;
+    const Run run = solve(model, setup);
+    REQUIRE(run.stats.bound_pulls == 1);
+    CHECK(run.stats.bounds_imported == (strengthening > 0 ? 1 : 3));
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    CHECK(run.objective == Catch::Approx(12.0));
+    CHECK(run.solution[1] >= 11.0 - kTol);
 }
 
 TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][import]") {

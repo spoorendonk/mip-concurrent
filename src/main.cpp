@@ -159,9 +159,9 @@ std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
         case mip_concurrent::BoundSharing::kOff:
             return "off";
         case mip_concurrent::BoundSharing::kIntegers:
-            return "on";
+            return "on, integers only";
         case mip_concurrent::BoundSharing::kAll:
-            return "on, continuous too";
+            return "on";
     }
     return "?";
 }
@@ -262,6 +262,9 @@ int run(std::span<const std::string_view> args) {
             config.row_permutation = 0;
         }
         config.exports_bounds = cli->dual_worker_exports || !config.dual_worker;
+        if (cli->bound_import_any) {
+            config.bound_strengthening = 0.0;
+        }
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, configs, cli->time_limit_s, std::stop_source{}, cli->exchange, cli->gaps,

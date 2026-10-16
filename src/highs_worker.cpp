@@ -349,7 +349,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         // cuts off what is feasible at the race's.
         exchange.emplace(*pool, worker, model.sense_, bounds,
                          config.exports_bounds && at_race_tolerance, continuous_bounds,
-                         config.import_tries);
+                         config.import_tries, config.bound_strengthening);
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);

@@ -157,18 +157,21 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 
 // Sets what switch `arg`, an option without a value, names, and says whether
 // it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
-// count, wherever it stands on the command line; `--continuous-bounds` only
-// sets `continuous`, checked against bound sharing once all are read, as are
-// `--confine-dual-reductions` and `--dual-worker-import-only`.
-bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& continuous) {
+// count, wherever it stands on the command line; `--integer-bounds-only`
+// only sets `integers_only`, checked against bound sharing once all are
+// read, as are `--confine-dual-reductions`, `--dual-worker-import-only` and
+// `--bound-import-any`.
+bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& integers_only) {
     if (arg == "--no-heuristics") {
         no_heuristics = true;
     } else if (arg == "--no-exchange") {
         cli.exchange = false;
     } else if (arg == "--no-bound-sharing") {
         cli.bound_sharing = BoundSharing::kOff;
-    } else if (arg == "--continuous-bounds") {
-        continuous = true;
+    } else if (arg == "--integer-bounds-only") {
+        integers_only = true;
+    } else if (arg == "--bound-import-any") {
+        cli.bound_import_any = true;
     } else if (arg == "--confine-dual-reductions") {
         cli.dual_confinement = DualConfinement::kAll;
     } else if (arg == "--dual-worker-import-only") {
@@ -188,7 +191,7 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& c
 // Reconciles the switches once every argument is read: `no_heuristics` and
 // the exchange imply what they turn off, and combinations the race cannot
 // run are refused.
-std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, bool continuous) {
+std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, bool integers_only) {
     if (no_heuristics) {
         cli.local_mip = 0;
         cli.fj = 0;
@@ -200,13 +203,18 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
         cli.bound_sharing = BoundSharing::kOff;
     }
     // Refused: asked for bounds the race does not share.
-    if (continuous) {
+    if (integers_only) {
         if (cli.bound_sharing == BoundSharing::kOff) {
             return std::unexpected(
-                "--continuous-bounds shares bounds, which --no-bound-sharing and --no-exchange "
+                "--integer-bounds-only shares bounds, which --no-bound-sharing and --no-exchange "
                 "turn off");
         }
-        cli.bound_sharing = BoundSharing::kAll;
+        cli.bound_sharing = BoundSharing::kIntegers;
+    }
+    if (cli.bound_import_any && cli.bound_sharing == BoundSharing::kOff) {
+        return std::unexpected(
+            "--bound-import-any changes which shared bounds are applied, which "
+            "--no-bound-sharing and --no-exchange turn off");
     }
     // Refused: the confinement exists only for bound sharing.
     // The default is kStrong, so only the switch asks for kAll.
@@ -243,7 +251,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     CliArgs cli;
     // Wins over any count, wherever it stands on the command line.
     bool no_heuristics = false;
-    bool continuous = false;
+    bool integers_only = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
         if (arg == "-h" || arg == "--help") {
@@ -257,7 +265,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             cli.model_path = arg;
             continue;
         }
-        if (set_switch(cli, arg, no_heuristics, continuous)) {
+        if (set_switch(cli, arg, no_heuristics, integers_only)) {
             continue;
         }
         if (i + 1 == args.size()) {
@@ -270,7 +278,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (cli.model_path.empty()) {
         return std::unexpected("no model given");
     }
-    if (auto reconciled = reconcile(cli, no_heuristics, continuous); !reconciled) {
+    if (auto reconciled = reconcile(cli, no_heuristics, integers_only); !reconciled) {
         return std::unexpected(std::move(reconciled.error()));
     }
     return cli;

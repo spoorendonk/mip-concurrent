@@ -36,9 +36,9 @@ struct GapLimits {
 };
 
 // Which variable bounds the HiGHS workers share through the race's bound
-// pool: none (Stage 4's ablation), the integer columns' (the default), or
-// the continuous columns' too, each relaxed outward by a multiple of the
-// feasibility tolerance (mip-concurrent #43; unmeasured, so off by default).
+// pool: none (Stage 4's ablation), the integer columns' only (Stage 4's
+// default), or every column's, exactly, as SCIP shares them (the default,
+// mip-concurrent #43, #63).
 enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 
 // What a race sharing bounds confines to its dual worker besides symmetry
@@ -140,6 +140,11 @@ struct WorkerConfig {
     // pool, best first, until its engine imports one; 0 offers every one
     // that beats its incumbent, as the paper and SCIP do (#70).
     std::size_t import_tries = 0;
+    // A MIP worker applies a pooled bound only if it moves the column's
+    // sign or tightens the worker's bound b by more than this times
+    // max(min(upper - lower, |b|), 1e-3), as SCIP's SCIPsetIsLbBetter with
+    // its numerics/boundstreps default (#63); 0 applies any tightening.
+    double bound_strengthening = 0.05;
 };
 
 enum class WorkerStatus {

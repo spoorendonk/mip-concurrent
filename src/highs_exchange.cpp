@@ -15,14 +15,16 @@
 namespace mip_concurrent {
 
 ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds,
-                           bool export_bounds, bool continuous_bounds, std::size_t import_tries)
+                           bool export_bounds, bool continuous_bounds, std::size_t import_tries,
+                           double bound_strengthening)
     : pool_(pool),
       worker_(worker),
       sense_(sense == ObjSense::kMinimize ? 1.0 : -1.0),
       import_tries_(import_tries == 0 ? std::numeric_limits<std::size_t>::max() : import_tries),
       bounds_(bounds),
       export_bounds_(export_bounds && bounds != nullptr),
-      continuous_bounds_(continuous_bounds) {
+      continuous_bounds_(continuous_bounds),
+      bound_strengthening_(bound_strengthening) {
     // A pull offers at most the pool's entries, so this is the most `offers_`
     // ever holds and HiGHS's poll never grows it.
     offers_.reserve(std::min(import_tries_, static_cast<std::size_t>(pool_.capacity())));
@@ -58,8 +60,9 @@ HighsExternalExchange ExchangeSide::hook() {
             hook.export_bounds =
                 [this](const std::vector<HighsInt>& cols, const std::vector<double>& lower,
                        const std::vector<double>& upper) { export_bounds(cols, lower, upper); };
-            hook.continuous_bound_slack = continuous_bounds_ ? kContinuousBoundSlack : 0.0;
+            hook.export_continuous = continuous_bounds_;
         }
+        hook.bound_strengthening = bound_strengthening_;
     }
     return hook;
 }

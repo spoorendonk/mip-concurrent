@@ -186,7 +186,8 @@ TEST_CASE("parse_args takes --no-exchange only without heuristic workers", "[cli
 TEST_CASE("parse_args turns bound sharing off on request and without the exchange", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());
-    CHECK(defaults->bound_sharing == BoundSharing::kIntegers);
+    CHECK(defaults->bound_sharing == BoundSharing::kAll);
+    CHECK_FALSE(defaults->bound_import_any);
 
     const auto off = parse({"--no-bound-sharing", "m.mps"});
     REQUIRE(off.has_value());
@@ -199,17 +200,21 @@ TEST_CASE("parse_args turns bound sharing off on request and without the exchang
     CHECK(alone->bound_sharing == BoundSharing::kOff);
 }
 
-TEST_CASE("parse_args shares continuous bounds on request, never without bound sharing", "[cli]") {
-    const auto all = parse({"--continuous-bounds", "m.mps"});
-    REQUIRE(all.has_value());
-    CHECK(all->bound_sharing == BoundSharing::kAll);
+TEST_CASE("parse_args shares integer bounds only, or every tightening, on request", "[cli]") {
+    const auto integers = parse({"--integer-bounds-only", "m.mps", "--bound-import-any"});
+    REQUIRE(integers.has_value());
+    CHECK(integers->bound_sharing == BoundSharing::kIntegers);
+    CHECK(integers->bound_import_any);
 
-    const auto unshared = parse({"m.mps", "--continuous-bounds", "--no-bound-sharing"});
-    REQUIRE_FALSE(unshared.has_value());
-    CHECK(unshared.error().contains("--continuous-bounds"));
-    const auto alone = parse({"--continuous-bounds", "m.mps", "--no-exchange", "--no-heuristics"});
-    REQUIRE_FALSE(alone.has_value());
-    CHECK(alone.error().contains("--continuous-bounds"));
+    for (const char* const flag : {"--integer-bounds-only", "--bound-import-any"}) {
+        INFO(flag);
+        const auto unshared = parse({"m.mps", flag, "--no-bound-sharing"});
+        REQUIRE_FALSE(unshared.has_value());
+        CHECK(unshared.error().contains(flag));
+        const auto alone = parse({flag, "m.mps", "--no-exchange", "--no-heuristics"});
+        REQUIRE_FALSE(alone.has_value());
+        CHECK(alone.error().contains(flag));
+    }
 }
 
 TEST_CASE("parse_args confines every dual reduction on request, never without bound sharing",
@@ -226,7 +231,7 @@ TEST_CASE("parse_args confines every dual reduction on request, never without bo
     const auto all = parse({"--confine-dual-reductions", "m.mps"});
     REQUIRE(all.has_value());
     CHECK(all->dual_confinement == DualConfinement::kAll);
-    CHECK(all->bound_sharing == BoundSharing::kIntegers);
+    CHECK(all->bound_sharing == BoundSharing::kAll);
 
     const auto unshared = parse({"m.mps", "--confine-dual-reductions", "--no-bound-sharing"});
     REQUIRE_FALSE(unshared.has_value());

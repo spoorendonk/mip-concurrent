@@ -17,7 +17,8 @@ inline constexpr std::string_view kUsage =
     "                      [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
     "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
-    "                      [--no-exchange] [--no-bound-sharing] [--continuous-bounds]\n"
+    "                      [--no-exchange] [--no-bound-sharing] [--integer-bounds-only]\n"
+    "                      [--bound-import-any]\n"
     "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
     "                      [--import-tries n]\n"
     "                      [--no-permute-rows]\n"
@@ -54,10 +55,15 @@ inline constexpr std::string_view kUsage =
     "                  the ablation of Stage 4: the HiGHS workers share no variable\n"
     "                  bounds, and every one keeps its dual presolve reductions and\n"
     "                  symmetry handling; implied by --no-exchange\n"
-    "  --continuous-bounds\n"
-    "                  share the continuous columns' bounds too, each relaxed\n"
-    "                  outward by 10 x feastol x max(1, |bound|); a usage error\n"
+    "  --integer-bounds-only\n"
+    "                  share the integer columns' bounds only (default: every\n"
+    "                  column's, exactly, as SCIP shares them); a usage error\n"
     "                  without bound sharing\n"
+    "  --bound-import-any\n"
+    "                  apply every pooled bound that tightens a worker's (default:\n"
+    "                  only one that moves the column's sign or tightens by more\n"
+    "                  than 0.05 x max(min(range, |bound|), 1e-3), SCIP's filter);\n"
+    "                  a usage error without bound sharing\n"
     "  --confine-dual-reductions\n"
     "                  every dual presolve reduction stays with the first HiGHS\n"
     "                  seat (Stage 4's confinement; default: only the strong ones,\n"
@@ -175,12 +181,15 @@ struct CliArgs {
     bool exchange = true;
     // Which variable bounds the HiGHS workers share; none without the
     // exchange.
-    BoundSharing bound_sharing = BoundSharing::kIntegers;
+    BoundSharing bound_sharing = BoundSharing::kAll;
     // Which dual reductions bound sharing confines to the dual worker.
     DualConfinement dual_confinement = DualConfinement::kStrong;
     // Whether the dual worker exports its bounds
     // (`WorkerConfig::exports_bounds`).
     bool dual_worker_exports = true;
+    // Whether every pooled bound that tightens is applied
+    // (`WorkerConfig::bound_strengthening` 0).
+    bool bound_import_any = false;
     // Each HiGHS worker's `WorkerConfig::import_tries`, and whether its
     // rows are permuted (`WorkerConfig::row_permutation`).
     std::size_t import_tries = 0;

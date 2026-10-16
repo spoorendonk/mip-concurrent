@@ -223,7 +223,7 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // tunables.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
-                      GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kIntegers,
+                      GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kAll,
                       const HeuristicSettings& settings = {},
                       DualConfinement confinement = DualConfinement::kStrong);
 

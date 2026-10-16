@@ -45,11 +45,13 @@ namespace mip_concurrent {
 // Bounds (Stage 4), with a bound pool: the same hook carries the pool's
 // version counter and two calls, all in the original model's columns.
 // HiGHS hands its tightened integer bounds, and with `continuous_bounds` its
-// continuous ones relaxed by `kContinuousBoundSlack` (mip-concurrent #43),
+// continuous ones, exactly, as SCIP shares them (mip-concurrent #43, #63),
 // to `export_bounds` after setup,
 // on entering its main loop and whenever its global domain changes there,
 // and polls the version after setup and after each sync of its global
-// domain, pulling and applying what changed (mip-concurrent #28, #29).
+// domain, pulling and applying what changed (mip-concurrent #28, #29), each
+// pulled bound only if it strengthens the worker's by SCIP's minimum
+// (`bound_strengthening`, #63).
 //
 // What the pooled bounds keep (mip-concurrent #44): an optimal solution, unless the
 // pool's best is optimal.  The dual worker exports, as SCIP's worker 0
@@ -78,16 +80,12 @@ class ExchangeSide {
 public:
     // With `bounds`, the worker shares bounds through it, exporting only if
     // `export_bounds`, and continuous columns' only if `continuous_bounds`;
-    // `bounds` must outlive the run.  `import_tries` caps the pooled
-    // solutions one change of the pool's version offers; 0 is no cap.
+    // `bounds` must outlive the run, and `bound_strengthening` is the
+    // hook's (`WorkerConfig::bound_strengthening`).  `import_tries` caps the
+    // pooled solutions one change of the pool's version offers; 0 is no cap.
     ExchangeSide(ExchangePool& pool, int worker, ObjSense sense, BoundPool* bounds = nullptr,
                  bool export_bounds = false, bool continuous_bounds = false,
-                 std::size_t import_tries = 0);
-
-    // The relaxation of an exported continuous bound b, in units of HiGHS's
-    // feasibility tolerance times max(1, |b|) (the hook's
-    // `continuous_bound_slack`): the issue's kappa of about 10, untuned.
-    static constexpr double kContinuousBoundSlack = 10.0;
+                 std::size_t import_tries = 0, double bound_strengthening = 0.0);
 
     // kCallbackMipImprovingSolution: a new incumbent, postsolved to the
     // original space, with HiGHS's own objective for it.  That objective is
@@ -142,6 +140,7 @@ private:
     BoundPool* const bounds_;
     const bool export_bounds_;
     const bool continuous_bounds_;
+    const double bound_strengthening_;
     // This worker's reader state, and the one buffer both bound calls fill.
     BoundCursor cursor_;
     std::vector<BoundChange> changes_;

@@ -58,7 +58,9 @@ endif()
 # Version 12: root separation, its probing and ziRound poll the race's
 #            stop (#65).
 # Version 13: strong dual reductions switchable apart from weak ones (#46).
-set(PATCH_VERSION "13")
+# Version 14: continuous bounds shared exactly, and SCIP's
+#            bound-strengthening filter on imports (#63).
+set(PATCH_VERSION "14")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -741,7 +743,7 @@ struct HighsExternalExchange {
   // and once per main-loop iteration; after
   // presolve also with the values of those it removed as fixed by their own
   // bounds.  Integer columns always, rounded inward; continuous ones only
-  // with `continuous_bound_slack` positive, relaxed by it.  Each bound
+  // with `export_continuous`, exactly.  Each bound
   // holds for every solution of the original model better than the
   // solver's incumbent or imported cutoff at the time; `cols` lists each
   // column once per call.  Unset: nothing is exported (the race's
@@ -750,12 +752,17 @@ struct HighsExternalExchange {
                      const std::vector<double>& lower,
                      const std::vector<double>& upper)>
       export_bounds;
-  // #43: zero exports no continuous column; positive exports each continuous
-  // bound b relaxed outward by continuous_bound_slack * feastol * max(1, |b|).
-  // HiGHS derives continuous bounds by propagation with feastol as slack,
-  // compounding along a propagation chain, so a solution accepted at the
-  // race's tolerance may sit just outside one; the relaxation covers that.
-  double continuous_bound_slack = 0.0;
+  // #43/#63: whether continuous columns' bounds are exported too, exactly,
+  // as SCIP shares them (see the patch script on continuous bounds).
+  bool export_continuous = false;
+  // #63: an imported bound is applied only when it moves a lower bound from
+  // below zero to at least zero (an upper bound from above to at most), or
+  // tightens by more than bound_strengthening * max(min(ub - lb, |b|), 1e-3),
+  // b the bound it replaces, as SCIP's SCIPsetIsLbBetter with its
+  // numerics/boundstreps (0.05); an integral column's bound rounded first.
+  // A replaced bound that is infinite always accepts.  Zero applies any
+  // tightening (by more than feastol on a continuous column).
+  double bound_strengthening = 0.0;
   // Import: the owner's change counter, written from any thread, releasing,
   // and kept alive for the run; nullptr turns importing off.  Polled after
   // setup (each restart's included), at the root node's query points (#45)
@@ -802,8 +809,10 @@ struct HighsCallback {
         "HighsCallback.h" "the external exchange hook (#15, #16)")
     mc_expect("${CALLBACK_H_CONTENT}" "(#48: the next pooled solution)" 1
         "HighsCallback.h" "the external exchange hook's import fallback (#48)")
-    mc_expect("${CALLBACK_H_CONTENT}" "double continuous_bound_slack = 0.0;" 1
-        "HighsCallback.h" "the external exchange hook's continuous bounds (#43)")
+    mc_expect("${CALLBACK_H_CONTENT}" "bool export_continuous = false;" 1
+        "HighsCallback.h" "the external exchange hook's continuous bounds (#43, #63)")
+    mc_expect("${CALLBACK_H_CONTENT}" "double bound_strengthening = 0.0;" 1
+        "HighsCallback.h" "the external exchange hook's import filter (#63)")
     mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
         "HighsCallback.h" "the external exchange hook's root counts (#45)")
     file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
@@ -1124,14 +1133,15 @@ endif()
 # Only the top-level solver exchanges: a sub-MIP's columns are a restricted
 # copy's, its bounds valid only under its fixings.
 #
-# #43: continuous columns are exported only when the owner sets
-# `continuous_bound_slack`.  HiGHS derives their bounds by propagation with
+# #43/#63: continuous columns are shared only when the owner sets
+# `export_continuous`.  HiGHS derives their bounds by propagation with
 # the feasibility tolerance as slack (a row violated by feastol moves a
 # column's implied bound by feastol / |a|, compounding along a propagation
-# chain), so no fixed relaxation makes them provably valid for a solution
-# the race accepts at its tolerance; each is exported relaxed outward by
-# slack * feastol * max(1, |b|), as SCIP's tolerance-aware tightening
-# protects its own shared continuous bounds.  Integer bounds are rounded by
+# chain), so a solution the race accepts at its tolerance may sit just
+# outside one.  SCIP shares them exactly all the same (event_globalbnd.c,
+# prop_sync.c: no relaxation), and so does the race (#63); #43's relaxation
+# by 10 * feastol * max(1, |b|) is gone, to come back only if a race is
+# caught cutting off a solution it accepts.  Integer bounds are rounded by
 # HiGHS with that same slack and carry the solver's own trust.  A continuous
 # column presolve made implied integer is exported as a continuous one, its
 # integral reduced bounds mapped and relaxed.  It is imported into rounded,
@@ -1287,7 +1297,7 @@ if(_found EQUAL -1)
   // Original to reduced column for the columns whose bounds are shared (-1
   // for one removed or unmapped), each through its postsolve-stack map;
   // reduced to original for the exported ones, integer or (#43) continuous
-  // with a slack set (-1 otherwise); per reduced column, in the reduced
+  // when shared (-1 otherwise); per reduced column, in the reduced
   // space, the bounds last exported or imported, initially the original
   // ones mapped.  Empty in a sub-MIP and without an exchange.
   std::vector<HighsInt> external_bound_col;
@@ -1346,8 +1356,8 @@ static bool isOrigColIntegral(const HighsLp& orig, HighsInt orig_col) {
 // column shares its bounds with its reduced column, through the column's map
 // (the identity for one presolve left untouched), unless the postsolve stack
 // has it unmapped.  Of those, the integer ones are exported, and the
-// continuous ones with a slack set (see the patch script on continuous
-// bounds).  The snapshot restarts from the original bounds, in the reduced
+// continuous ones with `export_continuous` (see the patch script on
+// continuous bounds).  The snapshot restarts from the original bounds, in the reduced
 // space, so the first export after a presolve carries everything presolve
 // tightened.
 void HighsMipSolverData::setupExternalBounds() {
@@ -1361,7 +1371,7 @@ void HighsMipSolverData::setupExternalBounds() {
     return;
   const HighsLp& orig = *mipsolver.orig_model_;
   const HighsInt num_col = mipsolver.numCol();
-  const bool continuous = exchange.continuous_bound_slack > 0;
+  const bool continuous = exchange.export_continuous;
   postSolveStack.getOrigToReducedColMap(external_bound_col);
   external_bound_orig.assign(num_col, -1);
   external_lower_seen.assign(num_col, -kHighsInf);
@@ -1386,8 +1396,10 @@ void HighsMipSolverData::setupExternalBounds() {
 // column's map, a negative scale swapping lower and upper), rounds it inward
 // there when the column is integral, and applies it when tighter: by any
 // amount on an integral column, by more than feastol on a continuous one, so
-// that an echo of the domain's own bound is no change.  The caller
-// propagates.
+// that an echo of the domain's own bound is no change; and (#63) with
+// `bound_strengthening`, only by as much as SCIP's SCIPsetIsLbBetter and
+// SCIPsetIsUbBetter ask, in the reduced space as SCIP's in its transformed
+// one.  The caller propagates.
 bool HighsMipSolverData::importExternalBounds() {
   HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
   if (exchange.bound_version == nullptr || !exchange.pull_bounds ||
@@ -1430,13 +1442,35 @@ bool HighsMipSolverData::importExternalBounds() {
       upper = std::floor(upper + feastol);
       margin = 0.0;
     }
-    if (lower > domain.col_lower_[col] + margin) {
+    const double old_lower = domain.col_lower_[col];
+    const double old_upper = domain.col_upper_[col];
+    // #63: SCIP's minimum strengthening, relative to the bound replaced;
+    // none for a bound that fixes the column's sign or empties the domain
+    // (SCIP declares that infeasible before its filter), or that replaces an
+    // infinite one.  An infinite range leaves |b| as the scale, as SCIP's
+    // 1e20 infinity does.
+    const auto step = [&](double old_bound, bool decisive) {
+      if (exchange.bound_strengthening <= 0 || !std::isfinite(old_bound) ||
+          decisive)
+        return 0.0;
+      return exchange.bound_strengthening *
+             std::max(std::min(old_upper - old_lower, std::fabs(old_bound)),
+                      1e-3);
+    };
+    const double lower_step =
+        step(old_lower, (old_lower < 0 && lower >= 0) ||
+                            lower > old_upper + feastol);
+    const double upper_step =
+        step(old_upper, (old_upper > 0 && upper <= 0) ||
+                            upper < old_lower - feastol);
+    if (lower > old_lower + std::max(margin, lower_step)) {
       domain.changeBound(HighsBoundType::kLower, col, lower,
                          HighsDomain::Reason::unspecified());
       external_lower_seen[col] = domain.col_lower_[col];
       ++tightened;
     }
-    if (!domain.infeasible() && upper < domain.col_upper_[col] - margin) {
+    if (!domain.infeasible() &&
+        upper < domain.col_upper_[col] - std::max(margin, upper_step)) {
       domain.changeBound(HighsBoundType::kUpper, col, upper,
                          HighsDomain::Reason::unspecified());
       external_upper_seen[col] = domain.col_upper_[col];
@@ -1452,20 +1486,15 @@ bool HighsMipSolverData::importExternalBounds() {
 }
 
 // mip-concurrent #43: appends original column `orig_col`'s bounds to the
-// export buffers, rounded inward on an integer column, relaxed outward by
-// the slack on a continuous one, clipped to the original bounds, and only
-// when tighter than those.
+// export buffers, rounded inward on an integer column, exact on a
+// continuous one (#63), clipped to the original bounds, and only when
+// tighter than those.
 void HighsMipSolverData::appendExternalBound(HighsInt orig_col, double lower,
                                              double upper) {
   const HighsLp& orig = *mipsolver.orig_model_;
   if (isOrigColIntegral(orig, orig_col)) {
     lower = std::ceil(lower - feastol);
     upper = std::floor(upper + feastol);
-  } else {
-    const double slack =
-        mipsolver.callback_->external_exchange.continuous_bound_slack * feastol;
-    if (std::isfinite(lower)) lower -= slack * std::max(1.0, std::fabs(lower));
-    if (std::isfinite(upper)) upper += slack * std::max(1.0, std::fabs(upper));
   }
   lower = std::max(lower, orig.col_lower_[orig_col]);
   upper = std::min(upper, orig.col_upper_[orig_col]);
@@ -1516,7 +1545,7 @@ void HighsMipSolverData::exportExternalBounds(bool all_cols) {
     const std::vector<std::pair<HighsInt, double>>& fixed =
         postSolveStack.getRemovedFixedOrigCols();
     const HighsLp& orig = *mipsolver.orig_model_;
-    const bool continuous = exchange.continuous_bound_slack > 0;
+    const bool continuous = exchange.export_continuous;
     for (; external_fixed_seen < fixed.size(); ++external_fixed_seen) {
       const auto [orig_col, reduced_value] = fixed[external_fixed_seen];
       if (!(continuous || isOrigColIntegral(orig, orig_col)) ||
