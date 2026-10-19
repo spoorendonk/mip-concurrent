@@ -25,22 +25,14 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 
 using Submit = std::function<bool(const std::vector<double>&, bool)>;
 
-// For LocalMIP, offers HiGHS the first solution the call's own pool accepts
-// that beats `below`, in the view's minimisation form, and then ends the
-// heuristic through `done`, its `ExecutionContext::stop`.  For FJ, keeps the
-// last solution the pool accepts, FJ's best (upstream FJ reports only a
-// strict improvement on its own best), for the call to offer once FJ's run
-// ends.  One heuristic, one thread; only the worker's thread stores to
-// `done` here.
+// Offers HiGHS the first solution LocalMIP's own pool accepts that beats
+// `below`, in the view's minimisation form, and then ends LocalMIP through
+// `done`, its `ExecutionContext::stop`.  One heuristic, one thread; only the
+// worker's thread stores to `done` here.
 class SubmitSink final : public SolutionSink {
 public:
-    SubmitSink(const ProblemView& view, const Submit& submit, bool local_mip, double below,
-               std::atomic<bool>& done)
-        : SolutionSink(*view.integrality, 0),
-          submit_(submit),
-          local_mip_(local_mip),
-          below_(below),
-          done_(done) {}
+    SubmitSink(const ProblemView& view, const Submit& submit, double below, std::atomic<bool>& done)
+        : SolutionSink(*view.integrality, 0), submit_(submit), below_(below), done_(done) {}
 
 protected:
     void on_accept(double objective, const std::vector<double>& solution, int /*source*/,
@@ -48,24 +40,14 @@ protected:
         if (!(objective < below_) || done_.load(std::memory_order_relaxed)) {
             return;
         }
-        if (!local_mip_) {
-            last_ = solution;
-            return;
-        }
-        static_cast<void>(submit_(solution, local_mip_));
+        static_cast<void>(submit_(solution, /*local_mip=*/true));
         done_.store(true, std::memory_order_relaxed);
     }
 
-public:
-    // FJ's last solution, empty if it found none.
-    [[nodiscard]] const std::vector<double>& last() const { return last_; }
-
 private:
     const Submit& submit_;
-    const bool local_mip_;
     const double below_;
     std::atomic<bool>& done_;
-    std::vector<double> last_;
 };
 
 // Effort between two of the runner's checks: a tenth of a patience, or
@@ -159,7 +141,9 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
 
     if (run_fj) {
         arm();
-        SubmitSink sink(view, submit, /*local_mip=*/false, kInf, done_);
+        // The call's own pool: every FJ offer strictly improves on FJ's own
+        // best, so the pool's best is FJ's last solution.
+        SolutionSink sink(*view.integrality, 0);
         // A fresh start, SCIP's `useinitialsol` false, not HiGHS's start from
         // the incumbent: from the incumbent FJ tends to stay stuck near it
         // (Simon's choice, #73).
@@ -169,9 +153,11 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         static_cast<void>(fj::run_until_stopped(view, fj_budget(view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
         // As HiGHS's FJ hands its last solution to `trySolution` once its
-        // run ends.
-        if (!sink.last().empty()) {
-            static_cast<void>(submit(sink.last(), /*local_mip=*/false));
+        // run ends; but nothing once the race has stopped, so no incumbent
+        // reaches the race after its stop (our choice: HiGHS's FJ has no such
+        // stop).
+        if (!stopped_.load() && sink.copy_best(fj_best_)) {
+            static_cast<void>(submit(fj_best_, /*local_mip=*/false));
         }
     }
     if (!run_local_mip || stopped_.load() || stopped()) {
@@ -187,7 +173,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         std::ranges::count_if(*view.col_cost, [](double c) { return c != 0.0; }));
     const double below = has_incumbent() ? tightened(view.objective(incumbent)) : kInf;
     arm();
-    SubmitSink sink(view, submit, /*local_mip=*/true, below, done_);
+    SubmitSink sink(view, submit, below, done_);
     const RestartSource from_incumbent = [&](Rng& /*rng*/, std::vector<double>& out) {
         if (!has_incumbent()) {
             return false;

@@ -36,7 +36,8 @@ namespace mip_concurrent {
 //   progress (upstream FJ's `effortSinceLastImprovement`: neither a better
 //   solution nor a new low in violated rows) or `kFjTotal` x nnz in all
 //   (mip-heuristics' `fj_stall_ends_run`, with `per_worker` as the total),
-//   and then offers HiGHS its last solution, its best, if it found one.
+//   and then offers HiGHS its last solution, its best, if it found one and
+//   the race has not stopped.
 // - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
 //   solutions better than it (SCIP's objective target, the cutoff); it stops
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
@@ -58,7 +59,8 @@ namespace mip_concurrent {
 // `TreeLocalSearch` says so, as the paper's periodic feasibility jump and
 // periodic local search seats run one heuristic each (#67).
 // The race's stop (`stop`), which the race also requests at its deadline,
-// ends a call inside the core's attempts, at FJ's or LocalMIP's own polls.
+// ends a call inside the core's attempts, at FJ's or LocalMIP's own polls,
+// and FJ then offers nothing.
 // HiGHS's terminator and time limit are polled only between attempts, a
 // tenth of a patience each, and only every other one, so they end a call
 // within two attempts.
@@ -98,9 +100,10 @@ private:
     // A log sink with output off, for the core's solvers.
     HighsOptions quiet_;
     // The model with the call's bounds, and the view's storage over it,
-    // reused from call to call.
+    // reused from call to call, as is FJ's best.
     HighsLp model_;
     ProblemStorage storage_;
+    std::vector<double> fj_best_;
     // Shared with `stop`'s thread.  `stopped_`: the race has stopped, set
     // by `stop` only.  `done_`: the core's `ExecutionContext::stop` for the
     // running heuristic, set by `stop` and by the call's sink at its first

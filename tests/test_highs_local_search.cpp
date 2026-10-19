@@ -298,15 +298,10 @@ protected:
     }
 };
 
-}  // namespace
-
-TEST_CASE("SeatLocalSearch's FJ runs to its limits and offers its last solution",
-          "[highs][local-search]") {
-    // HighsFeasibilityJump.cpp keeps FJ's last solution and tries it once
-    // the run ends.  The same FJ run as the seat's first call (its seed, its
-    // budget, a fresh start), recorded: the seat offers its last solution
-    // alone, where on lseu FJ improves more than once.
-    const HighsLp model = read("lseu.mps");
+// Every solution of the FJ run the seat's first call makes over `model`
+// (its seed, its budget), from `start` if it is not empty, else fresh.
+std::vector<std::vector<double>> fj_solutions(const HighsLp& model,
+                                              const std::vector<double>& start) {
     ProblemStorage storage;
     const auto view = make_problem(model, storage, kFeasTol, kSmallMatrixValue);
     REQUIRE(view.has_value());
@@ -320,10 +315,26 @@ TEST_CASE("SeatLocalSearch's FJ runs to its limits and offers its last solution"
                                 .terminator = [] { return false; },
                                 .stop = &stop};
     Recording recording(*view);
-    const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
+    const RestartSource source = [&start](Rng& /*rng*/, std::vector<double>& out) {
+        out = start;
+        return !start.empty();
+    };
     static_cast<void>(fj::run_until_stopped(*view, SeatLocalSearch::fj_budget(view->nnz), exec,
-                                            /*worker=*/0, fresh, recording));
-    REQUIRE(recording.accepted.size() >= 2);
+                                            /*worker=*/0, source, recording));
+    return std::move(recording.accepted);
+}
+
+}  // namespace
+
+TEST_CASE("SeatLocalSearch's FJ runs to its limits and offers its last solution",
+          "[highs][local-search]") {
+    // HighsFeasibilityJump.cpp keeps FJ's last solution and tries it once
+    // the run ends.  The same FJ run as the seat's first call (its seed, its
+    // budget, a fresh start), recorded: the seat offers its last solution
+    // alone, where on lseu FJ improves more than once.
+    const HighsLp model = read("lseu.mps");
+    const std::vector<std::vector<double>> solutions = fj_solutions(model, {});
+    REQUIRE(solutions.size() >= 2);
 
     std::vector<std::vector<double>> offered;
     const std::function<bool(const std::vector<double>&, bool)> keep =
@@ -338,12 +349,13 @@ TEST_CASE("SeatLocalSearch's FJ runs to its limits and offers its last solution"
         search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/1, never, keep);
     }).join();
     REQUIRE(offered.size() == 1);
-    CHECK(offered.front() == recording.accepted.back());
+    CHECK(offered.front() == solutions.back());
     CHECK(is_feasible(model, offered.front()));
 }
 
 TEST_CASE("SeatLocalSearch's FJ starts afresh, not from the incumbent", "[highs][local-search]") {
-    // An incumbent changes neither FJ's run nor what it offers.
+    // An incumbent changes neither FJ's run nor what it offers, where FJ
+    // from that incumbent would end elsewhere.
     const HighsLp model = read("lseu.mps");
     const std::function<bool()> never = [] { return false; };
     const auto fj_offer = [&](const std::vector<double>& incumbent) {
@@ -364,7 +376,43 @@ TEST_CASE("SeatLocalSearch's FJ starts afresh, not from the incumbent", "[highs]
     const std::vector<double> fresh = fj_offer({});
     std::vector<double> incumbent = model.col_upper_;
     std::ranges::replace_if(incumbent, [](double u) { return !std::isfinite(u); }, 0.0);
+    REQUIRE(fj_solutions(model, incumbent).back() != fresh);
     CHECK(fj_offer(incumbent) == fresh);
+}
+
+TEST_CASE("SeatLocalSearch's FJ offers nothing once a stop lands mid-run",
+          "[highs][local-search]") {
+    // The stop comes from HiGHS's terminator, which FJ polls between its
+    // attempts, so it lands inside FJ's run on the worker's own thread: at
+    // the last poll of the run an unstopped call makes, once FJ has found
+    // what it offers.
+    const HighsLp model = read("lseu.mps");
+    const auto run = [&](std::size_t stop_at, std::size_t& seen) {
+        std::size_t submits = 0;
+        const std::function<bool(const std::vector<double>&, bool)> count =
+            [&](const std::vector<double>& /*x*/, bool /*local_mip*/) {
+                ++submits;
+                return true;
+            };
+        std::jthread([&] {
+            SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue, TreeLocalSearch::kFj);
+            const std::function<bool()> terminator = [&] {
+                if (++seen == stop_at) {
+                    search.stop();
+                }
+                return false;
+            };
+            search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/1, terminator,
+                       count);
+        }).join();
+        return submits;
+    };
+    std::size_t unstopped = 0;
+    REQUIRE(run(0, unstopped) == 1);
+    REQUIRE(unstopped >= 1);
+    std::size_t stopped = 0;
+    CHECK(run(unstopped, stopped) == 0);
+    CHECK(stopped == unstopped);
 }
 
 TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][local-search]") {
@@ -381,7 +429,7 @@ TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][lo
         SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
         search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never, keep);
         REQUIRE_FALSE(found.empty());
-        // A box around FJ's first solution over every other column: a node
+        // A box around the call's first offer over every other column: a node
         // of a tree that solution lies in.
         const std::vector<double> anchor = found.front();
         std::vector<double> lower = model.col_lower_;
