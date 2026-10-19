@@ -25,10 +25,13 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 
 using Submit = std::function<bool(const std::vector<double>&, bool)>;
 
-// Offers HiGHS the first solution the call's own pool accepts that beats
-// `below`, in the view's minimisation form, and then ends the heuristic
-// through `done`, its `ExecutionContext::stop`.  One heuristic, one thread;
-// only the worker's thread stores to `done` here.
+// For LocalMIP, offers HiGHS the first solution the call's own pool accepts
+// that beats `below`, in the view's minimisation form, and then ends the
+// heuristic through `done`, its `ExecutionContext::stop`.  For FJ, keeps the
+// last solution the pool accepts, FJ's best (upstream FJ reports only a
+// strict improvement on its own best), for the call to offer once FJ's run
+// ends.  One heuristic, one thread; only the worker's thread stores to
+// `done` here.
 class SubmitSink final : public SolutionSink {
 public:
     SubmitSink(const ProblemView& view, const Submit& submit, bool local_mip, double below,
@@ -45,15 +48,24 @@ protected:
         if (!(objective < below_) || done_.load(std::memory_order_relaxed)) {
             return;
         }
+        if (!local_mip_) {
+            last_ = solution;
+            return;
+        }
         static_cast<void>(submit_(solution, local_mip_));
         done_.store(true, std::memory_order_relaxed);
     }
+
+public:
+    // FJ's last solution, empty if it found none.
+    [[nodiscard]] const std::vector<double>& last() const { return last_; }
 
 private:
     const Submit& submit_;
     const bool local_mip_;
     const double below_;
     std::atomic<bool>& done_;
+    std::vector<double> last_;
 };
 
 // Effort between two of the runner's checks: a tenth of a patience, or
@@ -148,11 +160,19 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
     if (run_fj) {
         arm();
         SubmitSink sink(view, submit, /*local_mip=*/false, kInf, done_);
+        // A fresh start, SCIP's `useinitialsol` false, not HiGHS's start from
+        // the incumbent: from the incumbent FJ tends to stay stuck near it
+        // (Simon's choice, #73).
         const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) {
             return false;
         };
         static_cast<void>(fj::run_until_stopped(view, fj_budget(view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
+        // As HiGHS's FJ hands its last solution to `trySolution` once its
+        // run ends.
+        if (!sink.last().empty()) {
+            static_cast<void>(submit(sink.last(), /*local_mip=*/false));
+        }
     }
     if (!run_local_mip || stopped_.load() || stopped()) {
         return;

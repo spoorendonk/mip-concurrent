@@ -27,17 +27,16 @@ namespace mip_concurrent {
 // own thread, over the presolved model within the bounds HiGHS hands over,
 // and offers what they find to HiGHS as its own heuristics' solutions; its
 // improving-solution callback then publishes them to the race like any other
-// incumbent.  Following SCIP's feasjump and localsearch (heur_feasjump.c,
-// heur_localsearch.c), each stops at its first solution or after an effort
-// without progress, and FJ also after an effort in all; for FJ's effort
-// limits HiGHS's own FJ (HighsFeasibilityJump.cpp) ranks above SCIP:
-// - FJ starts afresh (SCIP's `useinitialsol` is false for it) and stops at
-//   its first feasible solution, whether HiGHS takes it or not (`maxsols`
-//   1; SCIP also stops on a rejection), or, as HiGHS's FJ does, after
-//   `kFjStall` x nnz of its effort without progress (upstream FJ's
-//   `effortSinceLastImprovement`: neither a better solution nor a new low
-//   in violated rows) or `kFjTotal` x nnz in all (mip-heuristics'
-//   `fj_stall_ends_run`, with `per_worker` as the total).
+// incumbent.  FJ follows HiGHS's own FJ (HighsFeasibilityJump.cpp), which
+// ranks above SCIP's feasjump for FJ, except for its start; LocalMIP
+// follows SCIP's localsearch (heur_localsearch.c):
+// - FJ starts afresh, as SCIP's (`useinitialsol` false), not from the
+//   incumbent as HiGHS's: from there it tends to stay stuck near it.  As
+//   HiGHS's FJ, it runs until `kFjStall` x nnz of its effort without
+//   progress (upstream FJ's `effortSinceLastImprovement`: neither a better
+//   solution nor a new low in violated rows) or `kFjTotal` x nnz in all
+//   (mip-heuristics' `fj_stall_ends_run`, with `per_worker` as the total),
+//   and then offers HiGHS its last solution, its best, if it found one.
 // - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
 //   solutions better than it (SCIP's objective target, the cutoff); it stops
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
@@ -105,7 +104,7 @@ private:
     // Shared with `stop`'s thread.  `stopped_`: the race has stopped, set
     // by `stop` only.  `done_`: the core's `ExecutionContext::stop` for the
     // running heuristic, set by `stop` and by the call's sink at its first
-    // solution, cleared by `arm` before each heuristic.  Sequentially
+    // LocalMIP solution, cleared by `arm` before each heuristic.  Sequentially
     // consistent, so `arm` never clears a stop away (see `arm`).
     std::atomic<bool> stopped_{false};
     std::atomic<bool> done_{false};
