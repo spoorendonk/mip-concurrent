@@ -12,6 +12,7 @@
 #include "race.h"
 #include "rng.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -225,6 +226,70 @@ TEST_CASE("the minimal presolve refuses bounds crossed beyond their tolerances",
         } catch (const std::invalid_argument& refused) {
             CHECK(std::string(refused.what()).contains("bounds crossed"));
         }
+    }
+}
+
+TEST_CASE("the minimal presolve keeps every source of a bound it meets crossed bounds with",
+          "[heuristics][presolve]") {
+    // x continuous in [lower, 10] with the rows of `rows`, each `coef x`
+    // against its bounds, plus x + y <= 5; every queue order of the rows.
+    struct Row {
+        double coef;
+        double lower;
+        double upper;
+    };
+    const auto model = [](double col_lower, const std::vector<Row>& rows) {
+        HighsLp lp;
+        lp.num_col_ = 2;
+        lp.num_row_ = static_cast<HighsInt>(rows.size()) + 1;
+        lp.col_cost_ = {1.0, 1.0};
+        lp.col_lower_ = {col_lower, 0.0};
+        lp.col_upper_ = {10.0, 10.0};
+        lp.row_lower_ = {-kHighsInf};
+        lp.row_upper_ = {5.0};
+        lp.a_matrix_.format_ = MatrixFormat::kColwise;
+        lp.a_matrix_.num_col_ = 2;
+        lp.a_matrix_.num_row_ = lp.num_row_;
+        lp.a_matrix_.start_ = {0};
+        lp.a_matrix_.index_ = {0};
+        lp.a_matrix_.value_ = {1.0};
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            lp.row_lower_.push_back(rows[r].lower);
+            lp.row_upper_.push_back(rows[r].upper);
+            lp.a_matrix_.index_.push_back(static_cast<HighsInt>(r) + 1);
+            lp.a_matrix_.value_.push_back(rows[r].coef);
+        }
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+        lp.a_matrix_.index_.push_back(0);
+        lp.a_matrix_.value_.push_back(1.0);
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+        lp.integrality_ = {HighsVarType::kContinuous, HighsVarType::kContinuous};
+        return lp;
+    };
+    const auto refused = [](const HighsLp& lp) {
+        try {
+            const HeuristicModel reduced(lp, kFeasTol, kSmallMatrixValue);
+            return false;
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+    };
+    // 1000 x >= 1000 (allowance 1e-9), then x >= 1 + 1e-10, a tighter bound
+    // with a looser tolerance: 1000 x <= 999.9995 crosses it by 5e-7, which
+    // the first row does not allow.
+    std::vector<Row> tightened = {{1000.0, 1000.0, kHighsInf},
+                                  {1.0, 1.0000000001, kHighsInf},
+                                  {1000.0, -kHighsInf, 999.9995}};
+    // x >= 1 (allowance 1e-6) and a looser 1000 x >= 999.9999 that does
+    // not bind but leaves it 1e-7 + 1e-9, crossed by 5e-7 by 1000 x <=
+    // 999.9995 (allowance 1e-9): x = 0.9999995 would break the looser row.
+    std::vector<Row> slack = {{1000.0, 999.9999, kHighsInf}, {1000.0, -kHighsInf, 999.9995}};
+    for (std::vector<Row>* rows : {&tightened, &slack}) {
+        std::ranges::sort(*rows, {}, &Row::lower);
+        const double col_lower = rows == &slack ? 1.0 : 0.0;
+        do {
+            CHECK(refused(model(col_lower, *rows)));
+        } while (std::ranges::next_permutation(*rows, {}, &Row::lower).found);
     }
 }
 

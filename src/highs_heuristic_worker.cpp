@@ -169,14 +169,18 @@ Reduced unreduced(const HighsLp& model) {
 // (`make_problem` refuses it).  Bounds at or beyond mip-heuristics' infinity
 // (1e20) are infinite from the start, as `make_problem` reads them.
 //
-// Each column bound carries the tolerance its source allows, on the
-// column's scale: `feastol` for the column's own, `feastol / |coef|` for one
-// from a row.  Our readings: crossed bounds meet at the lower one when the
-// upper one's source tolerates the gap, else at the upper one when the
-// lower one's does, else the model is infeasible; a continuous column counts
-// as fixed only when its bounds are equal; an integer one's bounds are
-// rounded inward at the smaller of `feastol` and the bound's tolerance, as
-// `make_problem` rounds them at `feastol`.
+// Each column bound carries an allowance, on the column's scale: how far a
+// point may pass the bound and still hold every source it absorbed, at the
+// source's own tolerance (`feastol` for the column's own bound,
+// `feastol / |coef|` for a row's), the minimum over them.  Our readings:
+// crossed bounds meet at the lower one when the upper one's allowance covers
+// the gap, else at the upper one when the lower one's does, else the model
+// is infeasible; a continuous column counts as fixed only when its bounds
+// are equal; an integer one's bounds are rounded inward at the smaller of
+// `feastol` and the bound's allowance, as `make_problem` rounds them at
+// `feastol`.  Shifting a row's bounds by a fixed column's activity is exact
+// only up to the bounds' magnitude, as in HiGHS's presolve; the pool checks
+// every point against the original model.
 class Reduction {
 public:
     Reduction(const HighsLp& original, double feastol)
@@ -243,10 +247,13 @@ private:
             }
         };
         for (std::vector<double>* bounds : {&lower_, &upper_, &row_lower_, &row_upper_}) {
+            if (std::ranges::any_of(*bounds, [](double b) { return std::isnan(b); })) {
+                refuse_infeasible("a bound that is not a number");
+            }
             infinite(*bounds);
         }
-        lower_tol_.assign(cols, feastol_);
-        upper_tol_.assign(cols, feastol_);
+        lower_allowance_.assign(cols, feastol_);
+        upper_allowance_.assign(cols, feastol_);
         highsSparseTranspose(nrow, ncol, a_.start_, a_.index_, a_.value_, ar_start_, ar_index_,
                              ar_value_);
         col_gone_.assign(cols, 0);
@@ -275,14 +282,26 @@ private:
             return;
         }
         if (type(j) != HighsVarType::kContinuous) {
-            lower_[j] = std::ceil(lower_[j] - std::min(feastol_, lower_tol_[j])) + 0.0;
-            upper_[j] = std::floor(upper_[j] + std::min(feastol_, upper_tol_[j])) + 0.0;
+            // A bound moved inward widens its allowance by the move, one
+            // moved out within it narrows it as much.
+            const double lower =
+                std::ceil(lower_[j] - std::min(feastol_, lower_allowance_[j])) + 0.0;
+            const double upper =
+                std::floor(upper_[j] + std::min(feastol_, upper_allowance_[j])) + 0.0;
+            if (std::isfinite(lower)) {
+                lower_allowance_[j] += lower - lower_[j];
+            }
+            if (std::isfinite(upper)) {
+                upper_allowance_[j] += upper_[j] - upper;
+            }
+            lower_[j] = lower;
+            upper_[j] = upper;
         }
         if (lower_[j] > upper_[j]) {
             const double gap = lower_[j] - upper_[j];
-            if (gap <= upper_tol_[j]) {
+            if (gap <= upper_allowance_[j]) {
                 upper_[j] = lower_[j];
-            } else if (gap <= lower_tol_[j]) {
+            } else if (gap <= lower_allowance_[j]) {
                 lower_[j] = upper_[j];
             } else {
                 refuse_infeasible(std::format("column {}'s bounds crossed", j));
@@ -342,13 +361,24 @@ private:
         const double from_upper = row_upper_[i] / coef;
         const double new_lower = coef > 0.0 ? from_lower : from_upper;
         const double new_upper = coef > 0.0 ? from_upper : from_lower;
-        if (new_lower > lower_[j]) {
-            lower_[j] = new_lower;
-            lower_tol_[j] = tol;
+        // A source tighter than the bound replaces it, its allowance capped
+        // by the old bound's plus the move; a looser one caps the allowance
+        // at its own plus its slack.
+        if (std::isfinite(new_lower)) {
+            if (new_lower > lower_[j]) {
+                lower_allowance_[j] = std::min(tol, lower_allowance_[j] + (new_lower - lower_[j]));
+                lower_[j] = new_lower;
+            } else {
+                lower_allowance_[j] = std::min(lower_allowance_[j], tol + (lower_[j] - new_lower));
+            }
         }
-        if (new_upper < upper_[j]) {
-            upper_[j] = new_upper;
-            upper_tol_[j] = tol;
+        if (std::isfinite(new_upper)) {
+            if (new_upper < upper_[j]) {
+                upper_allowance_[j] = std::min(tol, upper_allowance_[j] + (upper_[j] - new_upper));
+                upper_[j] = new_upper;
+            } else {
+                upper_allowance_[j] = std::min(upper_allowance_[j], tol + (new_upper - upper_[j]));
+            }
         }
         row_gone_[i] = 1;
         settle(j);
@@ -359,8 +389,8 @@ private:
     HighsSparseMatrix a_;
     std::vector<double> lower_;
     std::vector<double> upper_;
-    std::vector<double> lower_tol_;
-    std::vector<double> upper_tol_;
+    std::vector<double> lower_allowance_;
+    std::vector<double> upper_allowance_;
     std::vector<double> row_lower_;
     std::vector<double> row_upper_;
     // The row-wise copy, for a singleton row's one column.
