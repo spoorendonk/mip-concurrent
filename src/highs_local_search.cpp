@@ -79,7 +79,8 @@ HeuristicBudget patience_budget(std::size_t patience) {
 // HiGHS's single FJ run: FJ's own stall counter, reset by a new low in
 // violated rows as well as by a better solution, crossing `kFjStall` x nnz,
 // or its effort crossing `kFjTotal` x nnz, ends the run, as do the caller's
-// stop and the terminator.  At least 1: a limit of 0 would mean no gate.
+// stop and the terminator.  Both at least 1, for the stall because 0 would
+// mean no gate.
 HeuristicBudget SeatLocalSearch::fj_budget(std::size_t nnz) {
     const std::size_t stall = std::max<std::size_t>(kFjStall * nnz, 1);
     HeuristicBudget budget = make_until_stopped_budget(check_interval(stall), stall);

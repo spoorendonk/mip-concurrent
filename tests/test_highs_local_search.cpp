@@ -251,8 +251,8 @@ TEST_CASE("SeatLocalSearch's FJ stops at HiGHS's FJ limits", "[highs][local-sear
     CHECK(budget.fj_stall_ends_run);
     CHECK(budget.stale == std::numeric_limits<std::size_t>::max());
     CHECK(budget.total == std::numeric_limits<std::size_t>::max());
-    CHECK(SeatLocalSearch::fj_budget(0).worker_stale >= 1);
-    CHECK(SeatLocalSearch::fj_budget(0).per_worker >= 1);
+    CHECK(SeatLocalSearch::fj_budget(0).worker_stale == 1);
+    CHECK(SeatLocalSearch::fj_budget(0).per_worker == 1);
 }
 
 TEST_CASE("SeatLocalSearch's FJ finds a root solution from scratch", "[highs][local-search]") {

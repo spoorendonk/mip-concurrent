@@ -29,8 +29,8 @@ namespace mip_concurrent {
 // improving-solution callback then publishes them to the race like any other
 // incumbent.  Following SCIP's feasjump and localsearch (heur_feasjump.c,
 // heur_localsearch.c), each stops at its first solution or after an effort
-// without progress; for FJ's effort limits HiGHS's own FJ
-// (HighsFeasibilityJump.cpp) ranks above SCIP:
+// without progress, and FJ also after an effort in all; for FJ's effort
+// limits HiGHS's own FJ (HighsFeasibilityJump.cpp) ranks above SCIP:
 // - FJ starts afresh (SCIP's `useinitialsol` is false for it) and stops at
 //   its first feasible solution, whether HiGHS takes it or not (`maxsols`
 //   1; SCIP also stops on a rejection), or, as HiGHS's FJ does, after
