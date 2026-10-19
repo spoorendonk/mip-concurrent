@@ -29,12 +29,15 @@ namespace mip_concurrent {
 // improving-solution callback then publishes them to the race like any other
 // incumbent.  Following SCIP's feasjump and localsearch (heur_feasjump.c,
 // heur_localsearch.c), each stops at its first solution or after an effort
-// without progress:
+// without progress; for FJ's effort limits HiGHS's own FJ
+// (HighsFeasibilityJump.cpp) ranks above SCIP:
 // - FJ starts afresh (SCIP's `useinitialsol` is false for it) and stops at
 //   its first feasible solution, whether HiGHS takes it or not (`maxsols`
-//   1; SCIP also stops on a rejection), or after `kFjPatience` x nnz of its
-//   effort without progress: neither a better solution nor a new low in
-//   violated rows (mip-heuristics' `fj_stall_ends_run`).
+//   1; SCIP also stops on a rejection), or, as HiGHS's FJ does, after
+//   `kFjStall` x nnz of its effort without progress (upstream FJ's
+//   `effortSinceLastImprovement`: neither a better solution nor a new low
+//   in violated rows) or `kFjTotal` x nnz in all (mip-heuristics'
+//   `fj_stall_ends_run`, with `per_worker` as the total).
 // - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
 //   solutions better than it (SCIP's objective target, the cutoff); it stops
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
@@ -42,12 +45,11 @@ namespace mip_concurrent {
 // Our readings where the two differ:
 // - mip-heuristics' effort units (FJ steps, LocalMIP coefficient accesses)
 //   stand in for SCIP's.
-// - FJ's progress is any new low in violated rows, upstream FJ's
-//   `effortSinceLastImprovement`, not SCIP's 10% drop (`mindecreaserel`).
-//   FJ checks it only at upstream FJ's callbacks, a new solution or every
-//   500000 units of effort (`CALLBACK_EFFORT`), so below about 3900
-//   nonzeros its patience is that, not `kFjPatience` x nnz.
-//   LocalMIP's patience restarts on a better solution of the call's own:
+// - FJ checks both limits only at upstream FJ's callbacks, a new solution
+//   or every 500000 units of effort (`CALLBACK_EFFORT`), as HiGHS's FJ
+//   does, so below about 1950 nonzeros its stall limit is that, not
+//   `kFjStall` x nnz (and below about 490 its total).
+// - LocalMIP's patience restarts on a better solution of the call's own:
 //   it starts from the incumbent and searches below it, so that is SCIP's
 //   rule (the cutoff is its one violated row).
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
@@ -66,9 +68,14 @@ namespace mip_concurrent {
 // `hook` holds this by reference, so it must outlive the run.
 class SeatLocalSearch {
 public:
-    // SCIP's `maxeffortfac` for feasjump and localsearch.
-    static constexpr std::size_t kFjPatience = 128;
+    // HiGHS's FJ limits: effort without progress, and in all.
+    static constexpr std::size_t kFjStall = 256;
+    static constexpr std::size_t kFjTotal = 1024;
+    // SCIP's `maxeffortfac` for localsearch.
     static constexpr std::size_t kLocalMipPatience = 256;
+
+    // The budget of one FJ call over a view of `nnz` nonzeros.
+    [[nodiscard]] static HeuristicBudget fj_budget(std::size_t nnz);
 
     // `seed` is the worker's; `feastol` its `mip_feasibility_tolerance`,
     // `epsilon` HiGHS's `small_matrix_value`; `tree` what runs below the

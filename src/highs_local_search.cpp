@@ -74,18 +74,19 @@ HeuristicBudget patience_budget(std::size_t patience) {
                            .worker_stale = kUnbounded};
 }
 
-// SCIP's single feasjump run as an FJ budget: FJ's own stall counter, reset
-// by a new low in violated rows as well as by a better solution, crossing
-// `patience` ends the run, as do the caller's stop and the terminator.  At
-// least 1: a patience of 0 would mean no gate at all.
-HeuristicBudget fj_budget(std::size_t patience) {
-    patience = std::max<std::size_t>(patience, 1);
-    HeuristicBudget budget = make_until_stopped_budget(check_interval(patience), patience);
+}  // namespace
+
+// HiGHS's single FJ run: FJ's own stall counter, reset by a new low in
+// violated rows as well as by a better solution, crossing `kFjStall` x nnz,
+// or its effort crossing `kFjTotal` x nnz, ends the run, as do the caller's
+// stop and the terminator.  At least 1: a limit of 0 would mean no gate.
+HeuristicBudget SeatLocalSearch::fj_budget(std::size_t nnz) {
+    const std::size_t stall = std::max<std::size_t>(kFjStall * nnz, 1);
+    HeuristicBudget budget = make_until_stopped_budget(check_interval(stall), stall);
+    budget.per_worker = std::max<std::size_t>(kFjTotal * nnz, 1);
     budget.fj_stall_ends_run = true;
     return budget;
 }
-
-}  // namespace
 
 SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon, TreeLocalSearch tree)
     : seed_(heuristic_base_seed(seed)), feastol_(feastol), epsilon_(epsilon), tree_(tree) {
@@ -149,7 +150,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) {
             return false;
         };
-        static_cast<void>(fj::run_until_stopped(view, fj_budget(kFjPatience * view.nnz), exec,
+        static_cast<void>(fj::run_until_stopped(view, fj_budget(view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
     }
     if (!run_local_mip || stopped_.load() || stopped()) {

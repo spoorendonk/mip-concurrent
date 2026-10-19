@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -238,6 +239,20 @@ TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only bett
         }
     }
     CHECK(after.solutions >= 1);
+}
+
+TEST_CASE("SeatLocalSearch's FJ stops at HiGHS's FJ limits", "[highs][local-search]") {
+    // HighsFeasibilityJump.cpp: nnz << 8 without improvement, nnz << 10 in
+    // all, and either ends the one run.
+    constexpr std::size_t kNnz = 1000;
+    const auto budget = SeatLocalSearch::fj_budget(kNnz);
+    CHECK(budget.worker_stale == kNnz << 8);
+    CHECK(budget.per_worker == kNnz << 10);
+    CHECK(budget.fj_stall_ends_run);
+    CHECK(budget.stale == std::numeric_limits<std::size_t>::max());
+    CHECK(budget.total == std::numeric_limits<std::size_t>::max());
+    CHECK(SeatLocalSearch::fj_budget(0).worker_stale >= 1);
+    CHECK(SeatLocalSearch::fj_budget(0).per_worker >= 1);
 }
 
 TEST_CASE("SeatLocalSearch's FJ finds a root solution from scratch", "[highs][local-search]") {
