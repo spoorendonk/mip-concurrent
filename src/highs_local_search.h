@@ -33,7 +33,8 @@ namespace mip_concurrent {
 // - FJ starts afresh (SCIP's `useinitialsol` is false for it) and stops at
 //   its first feasible solution, whether HiGHS takes it or not (`maxsols`
 //   1; SCIP also stops on a rejection), or after `kFjPatience` x nnz of its
-//   effort without improving.
+//   effort without progress: neither a better solution nor a new low in
+//   violated rows (mip-heuristics' `fj_stall_ends_run`).
 // - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
 //   solutions better than it (SCIP's objective target, the cutoff); it stops
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
@@ -41,14 +42,11 @@ namespace mip_concurrent {
 // Our readings where the two differ:
 // - mip-heuristics' effort units (FJ steps, LocalMIP coefficient accesses)
 //   stand in for SCIP's.
-// - Patience restarts on a better solution of the call's own, not on a 10%
-//   drop in violated rows.  For LocalMIP, which starts from the incumbent
-//   and searches below it, that is SCIP's rule (the cutoff is its one
-//   violated row).  For FJ, which starts afresh, it is far stricter: before
-//   its first solution the patience is its whole run, and FJ rarely finds
-//   one in 128 x nnz.  mip-heuristics' core has no gate on FJ's violations
-//   alone yet (its worker also retires on effort without a better
-//   solution); github.com/spoorendonk/mip-heuristics/issues/191 adds one.
+// - FJ's progress is any new low in violated rows, upstream FJ's
+//   `effortSinceLastImprovement`, not SCIP's 10% drop (`mindecreaserel`).
+//   LocalMIP's patience restarts on a better solution of the call's own:
+//   it starts from the incumbent and searches below it, so that is SCIP's
+//   rule (the cutoff is its one violated row).
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.

@@ -240,6 +240,26 @@ TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only bett
     CHECK(after.solutions >= 1);
 }
 
+TEST_CASE("SeatLocalSearch's FJ makes the first offer at a root", "[highs][local-search]") {
+    // FJ runs first and ends at its first solution, so on a model where it
+    // finds one (as on lseu) LocalMIP from scratch never offers ahead of it.
+    const HighsLp model = read("lseu.mps");
+    std::vector<Submitted> submitted;
+    const std::function<bool(const std::vector<double>&, bool)> keep =
+        [&](const std::vector<double>& x, bool local_mip) {
+            submitted.push_back({.x = x, .local_mip = local_mip});
+            return true;
+        };
+    const std::function<bool()> never = [] { return false; };
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never, keep);
+    }).join();
+    REQUIRE_FALSE(submitted.empty());
+    CHECK_FALSE(submitted.front().local_mip);
+    CHECK(is_feasible(model, submitted.front().x));
+}
+
 TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][local-search]") {
     const HighsLp model = read("p0548.mps");
     const auto ncol = static_cast<std::size_t>(model.num_col_);

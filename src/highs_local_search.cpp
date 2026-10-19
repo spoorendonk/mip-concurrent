@@ -56,17 +56,30 @@ private:
     std::atomic<bool>& done_;
 };
 
-// A `run_until_stopped` budget that only `patience` of effort without
-// improvement, the caller's stop or the terminator ends: no ceiling on the
-// run, a slot never rebuilt for staleness, and the runner's checks a tenth
-// of the patience apart.
+// The runner's checks a tenth of a patience apart.
+std::size_t attempt_cap(std::size_t patience) {
+    return std::max<std::size_t>(patience / 10, 1);
+}
+
+// A LocalMIP `run_until_stopped` budget that only `patience` of effort
+// without a better solution, the caller's stop or the terminator ends: no
+// ceiling on the run, a slot never rebuilt for staleness.
 HeuristicBudget patience_budget(std::size_t patience) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
     return HeuristicBudget{.total = kUnbounded,
                            .per_worker = kUnbounded,
-                           .attempt_cap = std::max<std::size_t>(patience / 10, 1),
+                           .attempt_cap = attempt_cap(patience),
                            .stale = patience,
                            .worker_stale = kUnbounded};
+}
+
+// SCIP's single feasjump run as an FJ budget: FJ's own stall counter, reset
+// by a new low in violated rows as well as by a better solution, crossing
+// `patience` ends the run, as do the caller's stop and the terminator.
+HeuristicBudget fj_budget(std::size_t patience) {
+    HeuristicBudget budget = make_until_stopped_budget(attempt_cap(patience), patience);
+    budget.fj_stall_ends_run = true;
+    return budget;
 }
 
 }  // namespace
@@ -133,7 +146,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) {
             return false;
         };
-        static_cast<void>(fj::run_until_stopped(view, patience_budget(kFjPatience * view.nnz), exec,
+        static_cast<void>(fj::run_until_stopped(view, fj_budget(kFjPatience * view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
     }
     if (!run_local_mip || stopped_.load() || stopped()) {
