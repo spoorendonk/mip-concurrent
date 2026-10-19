@@ -376,7 +376,9 @@ TEST_CASE("SeatLocalSearch's FJ starts afresh, not from the incumbent", "[highs]
     const std::vector<double> fresh = fj_offer({});
     std::vector<double> incumbent = model.col_upper_;
     std::ranges::replace_if(incumbent, [](double u) { return !std::isfinite(u); }, 0.0);
-    REQUIRE(fj_solutions(model, incumbent).back() != fresh);
+    const std::vector<std::vector<double>> from_incumbent = fj_solutions(model, incumbent);
+    REQUIRE_FALSE(from_incumbent.empty());
+    REQUIRE(from_incumbent.back() != fresh);
     CHECK(fj_offer(incumbent) == fresh);
 }
 

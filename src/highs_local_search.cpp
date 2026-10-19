@@ -153,9 +153,9 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         static_cast<void>(fj::run_until_stopped(view, fj_budget(view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
         // As HiGHS's FJ hands its last solution to `trySolution` once its
-        // run ends; but nothing once the race has stopped, so no incumbent
-        // reaches the race after its stop (our choice: HiGHS's FJ has no such
-        // stop).
+        // run ends; but nothing once the race's stop is seen here (our
+        // choice: HiGHS's FJ has no such stop).  A stop after this check
+        // still lets the offer through, as it does LocalMIP's.
         if (!stopped_.load() && sink.copy_best(fj_best_)) {
             static_cast<void>(submit(fj_best_, /*local_mip=*/false));
         }

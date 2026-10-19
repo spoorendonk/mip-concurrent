@@ -60,7 +60,7 @@ namespace mip_concurrent {
 // periodic local search seats run one heuristic each (#67).
 // The race's stop (`stop`), which the race also requests at its deadline,
 // ends a call inside the core's attempts, at FJ's or LocalMIP's own polls,
-// and FJ then offers nothing.
+// and FJ then offers nothing unless the stop comes after its last check.
 // HiGHS's terminator and time limit are polled only between attempts, a
 // tenth of a patience each, and only every other one, so they end a call
 // within two attempts.
