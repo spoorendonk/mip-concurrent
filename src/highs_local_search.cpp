@@ -27,7 +27,8 @@ using Submit = std::function<bool(const std::vector<double>&, bool)>;
 
 // Offers HiGHS the first solution the call's own pool accepts that beats
 // `below`, in the view's minimisation form, and then ends the heuristic
-// through `done`, its `ExecutionContext::stop`.  One heuristic, one thread.
+// through `done`, its `ExecutionContext::stop`.  One heuristic, one thread;
+// only the worker's thread stores to `done` here.
 class SubmitSink final : public SolutionSink {
 public:
     SubmitSink(const ProblemView& view, const Submit& submit, bool local_mip, double below,
@@ -75,6 +76,20 @@ SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon)
     quiet_.output_flag = false;
 }
 
+void SeatLocalSearch::stop() {
+    stopped_.store(true);
+    done_.store(true);
+}
+
+void SeatLocalSearch::arm() {
+    // After the clear, not before: a `stop` between the two leaves `done_`
+    // set by its own second store, one before the clear is seen here.
+    done_.store(false);
+    if (stopped_.load()) {
+        done_.store(true);
+    }
+}
+
 HighsLocalSearchHook SeatLocalSearch::hook() {
     HighsLocalSearchHook hook;
     hook.run = [this](const HighsLp& model, const std::vector<double>& col_lower,
@@ -90,6 +105,9 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
                           const std::vector<double>& col_upper,
                           const std::vector<double>& incumbent,
                           const std::function<bool()>& stopped, const Submit& submit) {
+    if (stopped_.load()) {
+        return;
+    }
     model_ = model;
     model_.col_lower_ = col_lower;
     model_.col_upper_ = col_upper;
@@ -100,23 +118,23 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
     const ProblemView& view = *made;
     // A seed of its own for every call, as SCIP's generator moves on.
     const std::uint32_t base_seed = seed_ + calls_++;
-    std::atomic<bool> done{false};
     const ExecutionContext exec{.num_workers = 1,
                                 .base_seed = base_seed,
                                 .deadline = {},
                                 .log_options = quiet_.log_options,
                                 .terminator = stopped,
-                                .stop = &done};
+                                .stop = &done_};
 
+    arm();
     {
-        SubmitSink sink(view, submit, /*local_mip=*/false, kInf, done);
+        SubmitSink sink(view, submit, /*local_mip=*/false, kInf, done_);
         const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) {
             return false;
         };
         static_cast<void>(fj::run_until_stopped(view, patience_budget(kFjPatience * view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
     }
-    if (stopped()) {
+    if (stopped_.load() || stopped()) {
         return;
     }
 
@@ -128,8 +146,8 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
     const auto objective_nnz = static_cast<std::size_t>(
         std::ranges::count_if(*view.col_cost, [](double c) { return c != 0.0; }));
     const double below = has_incumbent() ? tightened(view.objective(incumbent)) : kInf;
-    done.store(false, std::memory_order_relaxed);
-    SubmitSink sink(view, submit, /*local_mip=*/true, below, done);
+    arm();
+    SubmitSink sink(view, submit, /*local_mip=*/true, below, done_);
     const RestartSource from_incumbent = [&](Rng& /*rng*/, std::vector<double>& out) {
         if (!has_incumbent()) {
             return false;

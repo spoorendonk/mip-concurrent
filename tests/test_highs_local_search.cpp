@@ -46,7 +46,8 @@ struct Call {
 // is `model` itself, the mip-heuristics presolve chain off, and at most
 // `max_nodes` nodes; returns the hook as the run left it.
 HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearchHook hook,
-                           HighsInt max_nodes) {
+                           HighsInt max_nodes, bool allow_restart = true,
+                           double* objective_out = nullptr) {
     HighsLocalSearchHook after;
     std::jthread([&] {
         Highs highs;
@@ -58,11 +59,15 @@ HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearch
         highs.setOptionValue("mip_heuristic_fpr_effort", 0.0);
         highs.setOptionValue("mip_heuristic_local_mip_effort", 0.0);
         highs.setOptionValue("mip_max_nodes", max_nodes);
+        highs.setOptionValue("mip_allow_restart", allow_restart);
         REQUIRE(highs.setOptionValue("mip_local_search_freq", freq) == HighsStatus::kOk);
         REQUIRE(highs.passModel(model) != HighsStatus::kError);
         highs.setLocalSearchHook(std::move(hook));
         REQUIRE(highs.run() != HighsStatus::kError);
         after = highs.getLocalSearchHook();
+        if (objective_out != nullptr) {
+            *objective_out = highs.getInfo().objective_function_value;
+        }
     }).join();
     return after;
 }
@@ -130,6 +135,61 @@ TEST_CASE("the local search hook runs at the root only at frequency 0", "[highs]
     }
     CHECK(after.tree_calls == 0);
     CHECK(std::cmp_equal(after.root_calls, calls.size()));
+}
+
+TEST_CASE("the local search hook runs once at a root, not again in the first dive",
+          "[highs][local-search]") {
+    // Without restarts there is one run, so one root: the dive that starts
+    // at the root node must not call the hook a second time.
+    std::vector<Call> calls;
+    const HighsLocalSearchHook after =
+        solve(read("flugpl.mps"), 0, counting(calls), 2000, /*allow_restart=*/false);
+    CHECK(calls.size() == 1);
+    CHECK(after.root_calls == 1);
+    CHECK(after.tree_calls == 0);
+}
+
+TEST_CASE("an incumbent the hook finds in the tree is the solver's and ends the search there",
+          "[highs][local-search]") {
+    // The optimum handed over at the first tree call: it becomes the
+    // incumbent there (a root call would let the root's own cutoff settle it),
+    // the node it was found at is checked against the new cutoff, and the
+    // search finishes at the optimum with no further improvement.
+    const HighsLp model = read("flugpl.mps");
+    double optimum = 0.0;
+    std::vector<double> best;
+    {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        std::jthread([&] {
+            highs.setOptionValue("threads", HighsInt{1});
+            highs.setOptionValue("presolve", "off");
+            REQUIRE(highs.passModel(model) != HighsStatus::kError);
+            REQUIRE(highs.run() != HighsStatus::kError);
+            best = highs.getSolution().col_value;
+            optimum = highs.getInfo().objective_function_value;
+        }).join();
+    }
+    bool handed = false;
+    std::vector<bool> taken;
+    HighsLocalSearchHook hook;
+    hook.run = [&](const HighsLp& /*model*/, const std::vector<double>& /*lower*/,
+                   const std::vector<double>& /*upper*/, const std::vector<double>& /*incumbent*/,
+                   HighsInt depth, const std::function<bool()>& /*stopped*/,
+                   const std::function<bool(const std::vector<double>&, bool)>& submit) {
+        if (depth > 0 && !handed) {
+            handed = true;
+            taken.push_back(submit(best, /*local_mip=*/true));
+            // The same point again does not improve.
+            taken.push_back(submit(best, /*local_mip=*/true));
+        }
+    };
+    double objective = 0.0;
+    const HighsLocalSearchHook after = solve(model, 1, std::move(hook), 100000, true, &objective);
+    REQUIRE(handed);
+    CHECK(taken == std::vector<bool>{true, false});
+    CHECK(after.solutions == 1);
+    CHECK(objective == optimum);
 }
 
 TEST_CASE("the local search hook never runs at HiGHS's default frequency",

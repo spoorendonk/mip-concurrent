@@ -1972,8 +1972,8 @@ endif()
 # Where: at the top of evaluateRootNode's restart label, after its
 # external-solution query, which every run's root passes (the first, a root
 # restart's goto, and a tree restart through HighsMipSolver::run's restart
-# label); in HighsSearch::dive once a node is evaluated and still open, not in
-# a heuristic's dive.  SCIP's BEFORENODE is before the node's propagation and
+# label); in HighsSearch::dive once a node below the root is evaluated and
+# still open, not in a heuristic's dive (the first dive starts at the root).  SCIP's BEFORENODE is before the node's propagation and
 # LP; after evaluation the node's bounds are propagated and a pruned node
 # costs nothing, which is our reading.  Never in a sub-MIP (SCIP runs them in
 # sub-SCIPs too) or under the parallel lock, as the exchange poll.
@@ -2117,8 +2117,11 @@ bool HighsMipSolverData::runLocalSearchHook(const HighsDomain& domain,
   };
   const std::function<bool(const std::vector<double>&, bool)> submit =
       [this, &hook](const std::vector<double>& x, bool local_mip) {
-        const bool taken = trySolution(
-            x, local_mip ? kSolutionSourceLocalMIP : kSolutionSourceFJ);
+        // trySolution is true for any feasible point; only a better one
+        // counts.
+        const double before = upper_bound;
+        trySolution(x, local_mip ? kSolutionSourceLocalMIP : kSolutionSourceFJ);
+        const bool taken = upper_bound < before;
         hook.solutions += taken;
         return taken;
       };
@@ -2152,8 +2155,10 @@ string(FIND "${SEARCH_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "    if (checkLimits(nnodes)) return result;\n")
     set(_call [=[
-    // mip-concurrent #66: FJ and LocalMIP at this node's depth.
-    if (result == NodeResult::kOpen && !inheuristic &&
+    // mip-concurrent #66: FJ and LocalMIP at this node's depth, below the
+    // root only: a dive's first node is the root, which evaluateRootNode's
+    // call has already searched.
+    if (result == NodeResult::kOpen && !inheuristic && getCurrentDepth() > 1 &&
         mipsolver.mipdata_->runLocalSearchHook(localdom,
                                                getCurrentDepth() - 1)) {
       NodeData& currnode = nodestack.back();

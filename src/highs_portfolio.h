@@ -67,8 +67,9 @@ inline constexpr std::string_view kDefaultPortfolio =
 mip_local_search_freq = 0
 
 [default]
-# HiGHS's defaults with the chain: exactly the single-thread patched baseline,
-# so a race always contains it.
+# HiGHS's defaults with the chain: the single-thread patched baseline, so a
+# race always contains it, but for FJ and LocalMIP at its roots (the common
+# setting above).
 
 [feasibility]
 # SCIP's feasibility emphasis turns primal heuristics up and separation down.

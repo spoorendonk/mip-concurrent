@@ -376,6 +376,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     SeatLocalSearch local_search(config.seed, highs.getOptions().mip_feasibility_tolerance,
                                  highs.getOptions().small_matrix_value);
     highs.setLocalSearchHook(local_search.hook());
+    // The race's stop reaches a running call inside its attempts, before the
+    // terminator's poll between them.
+    const std::stop_callback stop_local_search(stop, [&local_search] { local_search.stop(); });
 
     // The race's stop, as HiGHS's MIP terminator; the deadline below covers
     // what it does not reach.
