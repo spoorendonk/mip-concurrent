@@ -142,11 +142,15 @@ struct Reduced {
     std::vector<double> values;
 };
 
+// mip-heuristics' infinity: `make_problem` reads a bound this large as
+// none.
+constexpr double kInfiniteBound = 1e20;
+
 Reduced unreduced(const HighsLp& model) {
     Reduced reduced{.model = model,
                     .kept = std::vector<HighsInt>(static_cast<std::size_t>(model.num_col_)),
                     .values = std::vector<double>(static_cast<std::size_t>(model.num_col_), 0.0)};
-    std::iota(reduced.kept.begin(), reduced.kept.end(), HighsInt{0});
+    std::ranges::iota(reduced.kept, HighsInt{0});
     return reduced;
 }
 
@@ -162,181 +166,251 @@ Reduced unreduced(const HighsLp& model) {
 // an integer one, and the row is dropped, which may fix the column.  Each
 // column is fixed once and each row dropped once, so the whole is O(nnz).
 // A semi-continuous or semi-integer column is never fixed and keeps its rows
-// (`make_problem` refuses it), as does a model whose arrays disagree with its
-// dimensions, which is left to `make_problem` to refuse.
+// (`make_problem` refuses it).  Bounds at or beyond mip-heuristics' infinity
+// (1e20) are infinite from the start, as `make_problem` reads them.
 //
-// Our readings: a continuous column counts as fixed only when its bounds are
-// equal, and crossing bounds within `feastol` become equal; an integer one's
-// bounds are rounded inward at `feastol` first, as `make_problem` rounds them.
-Reduced minimal_presolve(const HighsLp& original, double feastol) {
-    const HighsInt ncol = original.num_col_;
-    const HighsInt nrow = original.num_row_;
-    const auto cols = static_cast<std::size_t>(ncol);
-    const auto rows = static_cast<std::size_t>(nrow);
-    HighsSparseMatrix a = original.a_matrix_;
-    a.ensureColwise();
-    const bool shaped = original.col_cost_.size() == cols && original.col_lower_.size() == cols &&
-                        original.col_upper_.size() == cols && original.row_lower_.size() == rows &&
-                        original.row_upper_.size() == rows &&
-                        (original.integrality_.empty() || original.integrality_.size() == cols) &&
-                        a.start_.size() == cols + 1;
-    if (!shaped) {
-        return unreduced(original);
+// Each column bound carries the tolerance its source allows, on the
+// column's scale: `feastol` for the column's own, `feastol / |coef|` for one
+// from a row.  Our readings: crossed bounds meet at the lower one when the
+// upper one's source tolerates the gap, else at the upper one when the
+// lower one's does, else the model is infeasible; a continuous column counts
+// as fixed only when its bounds are equal; an integer one's bounds are
+// rounded inward at the smaller of `feastol` and the bound's tolerance, as
+// `make_problem` rounds them at `feastol`.
+class Reduction {
+public:
+    Reduction(const HighsLp& original, double feastol)
+        : original_(original),
+          feastol_(feastol),
+          a_(original.a_matrix_),
+          lower_(original.col_lower_),
+          upper_(original.col_upper_),
+          row_lower_(original.row_lower_),
+          row_upper_(original.row_upper_) {
+        a_.ensureColwise();
     }
-    const auto type = [&](HighsInt j) {
-        return original.integrality_.empty() ? HighsVarType::kContinuous : original.integrality_[j];
-    };
-    const auto semi = [&](HighsInt j) {
-        return type(j) == HighsVarType::kSemiContinuous || type(j) == HighsVarType::kSemiInteger;
-    };
-    std::vector<double> lower = original.col_lower_;
-    std::vector<double> upper = original.col_upper_;
-    std::vector<double> row_lower = original.row_lower_;
-    std::vector<double> row_upper = original.row_upper_;
-    // The row-wise copy, for a singleton row's one column.
-    std::vector<HighsInt> ar_start;
-    std::vector<HighsInt> ar_index;
-    std::vector<double> ar_value;
-    highsSparseTranspose(nrow, ncol, a.start_, a.index_, a.value_, ar_start, ar_index, ar_value);
 
-    std::vector<uint8_t> col_gone(cols, 0);
-    std::vector<uint8_t> row_gone(rows, 0);
-    std::vector<HighsInt> row_count(rows, 0);
-    for (HighsInt i = 0; i < nrow; ++i) {
-        for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
-            row_count[i] += static_cast<HighsInt>(ar_value[k] != 0.0);
+    // Whether the arrays have the sizes the dimensions give; only then can
+    // the reductions run.  Indices within them are not checked: a model read
+    // through HiGHS has valid ones.
+    [[nodiscard]] bool shaped() const {
+        const auto cols = static_cast<std::size_t>(original_.num_col_);
+        const auto rows = static_cast<std::size_t>(original_.num_row_);
+        return original_.col_cost_.size() == cols && lower_.size() == cols &&
+               upper_.size() == cols && row_lower_.size() == rows && row_upper_.size() == rows &&
+               (original_.integrality_.empty() || original_.integrality_.size() == cols) &&
+               a_.start_.size() == cols + 1;
+    }
+
+    void run() {
+        start();
+        while (!fix_queue_.empty() || !row_queue_.empty()) {
+            while (!fix_queue_.empty()) {
+                const HighsInt j = fix_queue_.back();
+                fix_queue_.pop_back();
+                remove_column(j);
+            }
+            while (!row_queue_.empty() && fix_queue_.empty()) {
+                const HighsInt i = row_queue_.back();
+                row_queue_.pop_back();
+                remove_row(i);
+            }
         }
     }
-    std::vector<HighsInt> fix_queue;
-    std::vector<HighsInt> row_queue;
-    fix_queue.reserve(cols);
-    row_queue.reserve(rows);
-    // Rounds `j`'s bounds inward at `tol` if it is integer, refuses crossed
+
+    // The reduced model and its column map.
+    [[nodiscard]] Reduced result() const;
+
+private:
+    [[nodiscard]] HighsVarType type(HighsInt j) const {
+        return original_.integrality_.empty() ? HighsVarType::kContinuous
+                                              : original_.integrality_[j];
+    }
+    [[nodiscard]] bool semi(HighsInt j) const {
+        return type(j) == HighsVarType::kSemiContinuous || type(j) == HighsVarType::kSemiInteger;
+    }
+
+    void start() {
+        const HighsInt ncol = original_.num_col_;
+        const HighsInt nrow = original_.num_row_;
+        const auto cols = static_cast<std::size_t>(ncol);
+        const auto rows = static_cast<std::size_t>(nrow);
+        const auto infinite = [](std::vector<double>& bounds) {
+            for (double& b : bounds) {
+                if (std::abs(b) >= kInfiniteBound) {
+                    b = std::copysign(kHighsInf, b);
+                }
+            }
+        };
+        for (std::vector<double>* bounds : {&lower_, &upper_, &row_lower_, &row_upper_}) {
+            infinite(*bounds);
+        }
+        lower_tol_.assign(cols, feastol_);
+        upper_tol_.assign(cols, feastol_);
+        highsSparseTranspose(nrow, ncol, a_.start_, a_.index_, a_.value_, ar_start_, ar_index_,
+                             ar_value_);
+        col_gone_.assign(cols, 0);
+        row_gone_.assign(rows, 0);
+        row_count_.assign(rows, 0);
+        fix_queue_.reserve(cols);
+        row_queue_.reserve(rows);
+        for (HighsInt i = 0; i < nrow; ++i) {
+            for (HighsInt k = ar_start_[i]; k < ar_start_[i + 1]; ++k) {
+                row_count_[i] += static_cast<HighsInt>(ar_value_[k] != 0.0);
+            }
+            if (row_count_[i] <= 1) {
+                row_queue_.push_back(i);
+            }
+        }
+        for (HighsInt j = 0; j < ncol; ++j) {
+            settle(j);
+        }
+    }
+
+    // Rounds `j`'s bounds inward if it is integer, meets or refuses crossed
     // ones, and queues `j` once they meet.  `+ 0.0` turns a `ceil` of -0.0
     // into 0.0, as `make_problem` does.
-    const auto settle = [&](HighsInt j, double tol) {
+    void settle(HighsInt j) {
         if (semi(j)) {
             return;
         }
         if (type(j) != HighsVarType::kContinuous) {
-            lower[j] = std::ceil(lower[j] - tol) + 0.0;
-            upper[j] = std::floor(upper[j] + tol) + 0.0;
+            lower_[j] = std::ceil(lower_[j] - std::min(feastol_, lower_tol_[j])) + 0.0;
+            upper_[j] = std::floor(upper_[j] + std::min(feastol_, upper_tol_[j])) + 0.0;
         }
-        if (lower[j] > upper[j]) {
-            if (lower[j] - upper[j] > tol) {
+        if (lower_[j] > upper_[j]) {
+            const double gap = lower_[j] - upper_[j];
+            if (gap <= upper_tol_[j]) {
+                upper_[j] = lower_[j];
+            } else if (gap <= lower_tol_[j]) {
+                lower_[j] = upper_[j];
+            } else {
                 refuse_infeasible(std::format("column {}'s bounds crossed", j));
             }
-            upper[j] = lower[j];
         }
-        if (lower[j] == upper[j] && std::isfinite(lower[j])) {
-            fix_queue.push_back(j);
-        }
-    };
-    for (HighsInt j = 0; j < ncol; ++j) {
-        settle(j, feastol);
-    }
-    for (HighsInt i = 0; i < nrow; ++i) {
-        if (row_count[i] <= 1) {
-            row_queue.push_back(i);
-        }
-    }
-    while (!fix_queue.empty() || !row_queue.empty()) {
-        while (!fix_queue.empty()) {
-            const HighsInt j = fix_queue.back();
-            fix_queue.pop_back();
-            if (col_gone[j] != 0) {
-                continue;
-            }
-            col_gone[j] = 1;
-            const double value = lower[j];
-            for (HighsInt k = a.start_[j]; k < a.start_[j + 1]; ++k) {
-                const HighsInt i = a.index_[k];
-                if (row_gone[i] != 0 || a.value_[k] == 0.0) {
-                    continue;
-                }
-                // inf - finite stays inf.
-                row_lower[i] -= a.value_[k] * value;
-                row_upper[i] -= a.value_[k] * value;
-                if (--row_count[i] <= 1) {
-                    row_queue.push_back(i);
-                }
-            }
-        }
-        while (!row_queue.empty() && fix_queue.empty()) {
-            const HighsInt i = row_queue.back();
-            row_queue.pop_back();
-            if (row_gone[i] != 0) {
-                continue;
-            }
-            if (row_count[i] == 0) {
-                if (row_lower[i] > feastol || row_upper[i] < -feastol) {
-                    refuse_infeasible(std::format("row {} empty and violated", i));
-                }
-                row_gone[i] = 1;
-                continue;
-            }
-            HighsInt k = ar_start[i];
-            while (col_gone[ar_index[k]] != 0 || ar_value[k] == 0.0) {
-                ++k;
-            }
-            const HighsInt j = ar_index[k];
-            if (semi(j)) {
-                continue;
-            }
-            const double coef = ar_value[k];
-            const double from_lower = row_lower[i] / coef;
-            const double from_upper = row_upper[i] / coef;
-            lower[j] = std::max(lower[j], coef > 0.0 ? from_lower : from_upper);
-            upper[j] = std::min(upper[j], coef > 0.0 ? from_upper : from_lower);
-            row_gone[i] = 1;
-            // The row's own tolerance, on the column's scale: rounded at
-            // `feastol` alone, a large coefficient would let the row's
-            // violation grow by that factor.
-            settle(j, std::min(feastol, feastol / std::abs(coef)));
+        if (lower_[j] == upper_[j] && std::isfinite(lower_[j])) {
+            fix_queue_.push_back(j);
         }
     }
 
+    // Moves fixed column `j`'s value into its rows' bounds.
+    void remove_column(HighsInt j) {
+        if (col_gone_[j] != 0) {
+            return;
+        }
+        col_gone_[j] = 1;
+        const double value = lower_[j];
+        for (HighsInt k = a_.start_[j]; k < a_.start_[j + 1]; ++k) {
+            const HighsInt i = a_.index_[k];
+            if (row_gone_[i] != 0 || a_.value_[k] == 0.0) {
+                continue;
+            }
+            // inf - finite stays inf.
+            row_lower_[i] -= a_.value_[k] * value;
+            row_upper_[i] -= a_.value_[k] * value;
+            if (--row_count_[i] <= 1) {
+                row_queue_.push_back(i);
+            }
+        }
+    }
+
+    // Drops row `i`, empty or a singleton, its bounds checked or moved onto
+    // its one column.
+    void remove_row(HighsInt i) {
+        if (row_gone_[i] != 0) {
+            return;
+        }
+        if (row_count_[i] == 0) {
+            if (row_lower_[i] > feastol_ || row_upper_[i] < -feastol_) {
+                refuse_infeasible(std::format("row {} empty and violated", i));
+            }
+            row_gone_[i] = 1;
+            return;
+        }
+        HighsInt k = ar_start_[i];
+        while (col_gone_[ar_index_[k]] != 0 || ar_value_[k] == 0.0) {
+            ++k;
+        }
+        const HighsInt j = ar_index_[k];
+        if (semi(j)) {
+            return;
+        }
+        const double coef = ar_value_[k];
+        // The row's own tolerance, on the column's scale.
+        const double tol = feastol_ / std::abs(coef);
+        const double from_lower = row_lower_[i] / coef;
+        const double from_upper = row_upper_[i] / coef;
+        const double new_lower = coef > 0.0 ? from_lower : from_upper;
+        const double new_upper = coef > 0.0 ? from_upper : from_lower;
+        if (new_lower > lower_[j]) {
+            lower_[j] = new_lower;
+            lower_tol_[j] = tol;
+        }
+        if (new_upper < upper_[j]) {
+            upper_[j] = new_upper;
+            upper_tol_[j] = tol;
+        }
+        row_gone_[i] = 1;
+        settle(j);
+    }
+
+    const HighsLp& original_;
+    const double feastol_;
+    HighsSparseMatrix a_;
+    std::vector<double> lower_;
+    std::vector<double> upper_;
+    std::vector<double> lower_tol_;
+    std::vector<double> upper_tol_;
+    std::vector<double> row_lower_;
+    std::vector<double> row_upper_;
+    // The row-wise copy, for a singleton row's one column.
+    std::vector<HighsInt> ar_start_;
+    std::vector<HighsInt> ar_index_;
+    std::vector<double> ar_value_;
+    std::vector<uint8_t> col_gone_;
+    std::vector<uint8_t> row_gone_;
+    std::vector<HighsInt> row_count_;
+    std::vector<HighsInt> fix_queue_;
+    std::vector<HighsInt> row_queue_;
+};
+
+Reduced Reduction::result() const {
+    const HighsInt ncol = original_.num_col_;
+    const HighsInt nrow = original_.num_row_;
     Reduced reduced;
-    reduced.values.assign(cols, 0.0);
-    std::vector<HighsInt> row_map(rows, -1);
-    HighsInt kept_rows = 0;
-    for (HighsInt i = 0; i < nrow; ++i) {
-        if (row_gone[i] == 0) {
-            row_map[i] = kept_rows++;
-        }
-    }
+    reduced.values.assign(static_cast<std::size_t>(ncol), 0.0);
+    std::vector<HighsInt> row_map(static_cast<std::size_t>(nrow), -1);
     HighsLp& model = reduced.model;
-    model.sense_ = original.sense_;
-    model.offset_ = original.offset_;
-    model.num_row_ = kept_rows;
-    model.row_lower_.reserve(static_cast<std::size_t>(kept_rows));
-    model.row_upper_.reserve(static_cast<std::size_t>(kept_rows));
+    model.sense_ = original_.sense_;
+    model.offset_ = original_.offset_;
     for (HighsInt i = 0; i < nrow; ++i) {
-        if (row_gone[i] == 0) {
-            model.row_lower_.push_back(row_lower[i]);
-            model.row_upper_.push_back(row_upper[i]);
+        if (row_gone_[i] == 0) {
+            row_map[i] = static_cast<HighsInt>(model.row_lower_.size());
+            model.row_lower_.push_back(row_lower_[i]);
+            model.row_upper_.push_back(row_upper_[i]);
         }
     }
+    model.num_row_ = static_cast<HighsInt>(model.row_lower_.size());
     model.a_matrix_.format_ = MatrixFormat::kColwise;
-    model.a_matrix_.num_row_ = kept_rows;
+    model.a_matrix_.num_row_ = model.num_row_;
     model.a_matrix_.start_.assign(1, 0);
     for (HighsInt j = 0; j < ncol; ++j) {
-        if (col_gone[j] != 0) {
-            reduced.values[j] = lower[j];
-            model.offset_ += original.col_cost_[j] * lower[j];
+        if (col_gone_[j] != 0) {
+            reduced.values[j] = lower_[j];
+            model.offset_ += original_.col_cost_[j] * lower_[j];
             continue;
         }
         reduced.kept.push_back(j);
-        model.col_cost_.push_back(original.col_cost_[j]);
-        model.col_lower_.push_back(lower[j]);
-        model.col_upper_.push_back(upper[j]);
-        if (!original.integrality_.empty()) {
-            model.integrality_.push_back(original.integrality_[j]);
+        model.col_cost_.push_back(original_.col_cost_[j]);
+        model.col_lower_.push_back(lower_[j]);
+        model.col_upper_.push_back(upper_[j]);
+        if (!original_.integrality_.empty()) {
+            model.integrality_.push_back(original_.integrality_[j]);
         }
-        for (HighsInt k = a.start_[j]; k < a.start_[j + 1]; ++k) {
-            if (row_map[a.index_[k]] >= 0) {
-                model.a_matrix_.index_.push_back(row_map[a.index_[k]]);
-                model.a_matrix_.value_.push_back(a.value_[k]);
+        for (HighsInt k = a_.start_[j]; k < a_.start_[j + 1]; ++k) {
+            if (row_map[a_.index_[k]] >= 0) {
+                model.a_matrix_.index_.push_back(row_map[a_.index_[k]]);
+                model.a_matrix_.value_.push_back(a_.value_[k]);
             }
         }
         model.a_matrix_.start_.push_back(static_cast<HighsInt>(model.a_matrix_.index_.size()));
@@ -344,6 +418,15 @@ Reduced minimal_presolve(const HighsLp& original, double feastol) {
     model.num_col_ = static_cast<HighsInt>(reduced.kept.size());
     model.a_matrix_.num_col_ = model.num_col_;
     return reduced;
+}
+
+Reduced minimal_presolve(const HighsLp& original, double feastol) {
+    Reduction reduction(original, feastol);
+    if (!reduction.shaped()) {
+        return unreduced(original);
+    }
+    reduction.run();
+    return reduction.result();
 }
 
 }  // namespace

@@ -94,8 +94,10 @@ TEST_CASE("the minimal presolve removes fixed columns and empty and singleton ro
     // objective.
     std::vector<double> original;
     std::vector<double> back;
-    for (double x2 = 0.0; x2 <= 4.0; x2 += 1.0) {
-        for (double x4 = 0.0; x4 <= 10.0; x4 += 1.0) {
+    for (int i2 = 0; i2 <= 4; ++i2) {
+        for (int i4 = 0; i4 <= 10; ++i4) {
+            const double x2 = i2;
+            const double x4 = i4;
             const std::vector<double> point = {x2, x4};
             model.to_original(point, original);
             REQUIRE(original.size() == 5);
@@ -160,6 +162,70 @@ TEST_CASE("the minimal presolve refuses a model it proves infeasible", "[heurist
     const HeuristicModel unreduced(lp, kFeasTol, kSmallMatrixValue, /*presolve=*/false);
     CHECK(unreduced.removed_columns() == 0);
     CHECK(unreduced.view().ncol == lp.num_col_);
+}
+
+namespace {
+
+// x and y continuous in [0, 10], rows x + y <= 5 and two singleton rows on
+// x, `upper_row` 1000 x <= `scaled_upper` and `lower_row` x >= `lower`, in
+// the order `upper_first` gives: the two bounds cross by
+// `lower - scaled_upper / 1000`, on x's scale.
+HighsLp crossing(double scaled_upper, double lower, bool upper_first) {
+    HighsLp lp;
+    lp.num_col_ = 2;
+    lp.num_row_ = 3;
+    lp.col_cost_ = {1.0, 1.0};
+    lp.col_lower_ = {0.0, 0.0};
+    lp.col_upper_ = {10.0, 10.0};
+    const HighsInt up = upper_first ? 1 : 2;
+    const HighsInt low = upper_first ? 2 : 1;
+    lp.row_lower_.assign(3, -kHighsInf);
+    lp.row_upper_.assign(3, kHighsInf);
+    lp.row_upper_[0] = 5.0;
+    lp.row_upper_[up] = scaled_upper;
+    lp.row_lower_[low] = lower;
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = 2;
+    lp.a_matrix_.num_row_ = 3;
+    // x: r0, r1, r2; y: r0.
+    lp.a_matrix_.start_ = {0, 3, 4};
+    lp.a_matrix_.index_ = {0, 1, 2, 0};
+    lp.a_matrix_.value_ = {1.0, upper_first ? 1000.0 : 1.0, upper_first ? 1.0 : 1000.0, 1.0};
+    lp.integrality_ = {HighsVarType::kContinuous, HighsVarType::kContinuous};
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("the minimal presolve meets crossed bounds within their rows' tolerances",
+          "[heuristics][presolve]") {
+    // x <= 1 at the tolerance 1e-9 of 1000 x <= 1000 and x >= 1 + 5e-7 at
+    // 1e-6: x = 1 holds both, at either queue order.
+    for (const bool upper_first : {true, false}) {
+        INFO(upper_first);
+        const HighsLp lp = crossing(1000.0, 1.0000005, upper_first);
+        const HeuristicModel model(lp, kFeasTol, kSmallMatrixValue);
+        CHECK(model.removed_columns() == 1);
+        REQUIRE(model.view().ncol == 1);
+        std::vector<double> original;
+        model.to_original(std::vector<double>{0.0}, original);
+        CHECK(original[0] == 1.0);
+        CHECK(is_feasible(lp, original));
+    }
+}
+
+TEST_CASE("the minimal presolve refuses bounds crossed beyond their tolerances",
+          "[heuristics][presolve]") {
+    for (const bool upper_first : {true, false}) {
+        INFO(upper_first);
+        try {
+            const HeuristicModel model(crossing(1000.0, 1.001, upper_first), kFeasTol,
+                                       kSmallMatrixValue);
+            FAIL("crossed bounds were accepted");
+        } catch (const std::invalid_argument& refused) {
+            CHECK(std::string(refused.what()).contains("bounds crossed"));
+        }
+    }
 }
 
 TEST_CASE("without the minimal presolve the view is the original model", "[heuristics][presolve]") {

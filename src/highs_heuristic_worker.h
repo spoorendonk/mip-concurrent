@@ -30,7 +30,10 @@ class ExchangePool;
 // point of the view becomes one of the original model by putting the
 // removed columns' values back, and a pooled point becomes one of the view
 // by dropping them, both in O(columns), and every solution reaches the pool
-// in its space.
+// in its space.  A model the reductions leave without nonzeros (every row a
+// singleton, say) gives the workers nothing to search: they end as on a
+// model without nonzeros, publishing nothing, and the HiGHS workers, whose
+// presolve removes the same, solve it.
 class HeuristicModel {
 public:
     // `feastol` is the tolerance the workers search to: at most every HiGHS
