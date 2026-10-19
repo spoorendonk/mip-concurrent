@@ -346,6 +346,9 @@ TEST_CASE("SeatLocalSearch's stop from another thread ends a running call",
                 return true;
             };
         search.run(model, model.col_lower_, model.col_upper_, {}, never, stopped_elsewhere);
+        // The call submits once either way; that the stop landed shows in a
+        // later call, which an unstopped search would submit from.
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, stopped_elsewhere);
     }).join();
     CHECK(submits == 1);
 }
