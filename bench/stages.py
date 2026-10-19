@@ -106,6 +106,7 @@ STAGE_ARMS = {
     "stage4-nosolx": ("--no-solution-exchange",),
     "stage4-noexchange": ("--no-exchange",),
     "stage4-noseatls": ("--no-seat-local-search",),
+    "stage4-nohpresolve": ("--no-heuristic-presolve",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -141,6 +142,7 @@ COMPARISONS = (
     ("stage4", "stage4-nosolx"),
     ("stage4", "stage4-noexchange"),
     ("stage4", "stage4-noseatls"),
+    ("stage4", "stage4-nohpresolve"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes

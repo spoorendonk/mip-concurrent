@@ -446,7 +446,8 @@ TEST_CASE("a model the heuristics refuse is raced by the HiGHS workers alone",
 TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
     Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
     double seconds = 0.0;
-    const RestartSource source = mip_concurrent::pool_restart_source(race.pool, seconds);
+    const RestartSource source =
+        mip_concurrent::pool_restart_source(race.heuristics, race.pool, seconds);
     Rng rng(1);
     std::vector<double> out;
     CHECK_FALSE(source(rng, out));  // an empty pool

@@ -12,6 +12,7 @@
 #include "race.h"
 #include "rng.h"
 #include "solution_sink.h"
+#include "util/HighsUtils.h"
 #include "worker_base.h"
 
 #include <algorithm>
@@ -19,10 +20,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
 #include <limits>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -45,13 +49,15 @@ public:
     PoolSink(const HeuristicModel& model, ExchangePool& pool, int worker,
              const std::function<void()>& on_new_best)
         : SolutionSink(*model.view().integrality, worker),
+          model_(model),
           pool_(pool),
           sense_(model.sense()),
           worker_(worker),
           on_new_best_(on_new_best) {}
 
     // The best solution, by the view's objective, it published that the pool
-    // did not refuse as invalid; empty for none.
+    // did not refuse as invalid, in the original model's columns; empty for
+    // none.
     [[nodiscard]] std::vector<double>& best() { return best_; }
     // Its publishes, counted as a HiGHS worker's are; a heuristic imports
     // nothing, it restarts from the pool instead.
@@ -70,12 +76,14 @@ protected:
         if (!improves_on_pool(pool_, sense_, objective)) {
             return;
         }
-        // The pool checks the vector against the original model and computes
-        // its objective there; `objective` is the view's, in minimisation
-        // form, and serves only to rank this worker's own best.
+        // The pool checks the vector, put back into the original model's
+        // columns, against that model and computes its objective there;
+        // `objective` is the view's, in minimisation form, and serves only to
+        // rank this worker's own best.
         const PublishResult result = [&] {
             const ExchangeTimer timer(counts_.publish_s);
-            return pool_.publish(worker_, solution);
+            model_.to_original(solution, original_);
+            return pool_.publish(worker_, original_);
         }();
         counts_.published += static_cast<std::size_t>(result == PublishResult::kAccepted ||
                                                       result == PublishResult::kNewBest);
@@ -86,7 +94,7 @@ protected:
         }
         if (objective < best_objective_) {
             best_objective_ = objective;
-            best_ = solution;
+            best_ = original_;
         }
         if (result == PublishResult::kNewBest && on_new_best_) {
             on_new_best_();
@@ -94,6 +102,7 @@ protected:
     }
 
 private:
+    const HeuristicModel& model_;
     ExchangePool& pool_;
     const double sense_;
     const int worker_;
@@ -101,6 +110,8 @@ private:
     double best_objective_ = std::numeric_limits<double>::infinity();
     bool found_ = false;
     std::vector<double> best_;
+    // The solution being published, in the original model's columns.
+    std::vector<double> original_;
     ExchangeCounts counts_;
 };
 
@@ -124,12 +135,231 @@ std::expected<HeuristicBudget, std::string> until_stopped_budget(const ProblemVi
     return make_until_stopped_budget(make_budget(total, 1, stale).attempt_cap, stale);
 }
 
+// A model, reduced or not, and how its columns map onto the original's.
+struct Reduced {
+    HighsLp model;
+    std::vector<HighsInt> kept;
+    std::vector<double> values;
+};
+
+Reduced unreduced(const HighsLp& model) {
+    Reduced reduced{.model = model,
+                    .kept = std::vector<HighsInt>(static_cast<std::size_t>(model.num_col_)),
+                    .values = std::vector<double>(static_cast<std::size_t>(model.num_col_), 0.0)};
+    std::iota(reduced.kept.begin(), reduced.kept.end(), HighsInt{0});
+    return reduced;
+}
+
+[[noreturn]] void refuse_infeasible(std::string_view what) {
+    throw std::invalid_argument(std::format(
+        "heuristic workers cannot search this model: its minimal presolve finds {}", what));
+}
+
+// The reductions of `HeuristicModel`, in two queues: columns whose bounds
+// have met, and rows with at most one column left.  A fixed column's value
+// moves into its rows' bounds; an empty row is checked at `feastol` and
+// dropped; a singleton row's bounds move onto its column, rounded inward on
+// an integer one, and the row is dropped, which may fix the column.  Each
+// column is fixed once and each row dropped once, so the whole is O(nnz).
+// A semi-continuous or semi-integer column is never fixed and keeps its rows
+// (`make_problem` refuses it), as does a model whose arrays disagree with its
+// dimensions, which is left to `make_problem` to refuse.
+//
+// Our readings: a continuous column counts as fixed only when its bounds are
+// equal, and crossing bounds within `feastol` become equal; an integer one's
+// bounds are rounded inward at `feastol` first, as `make_problem` rounds them.
+Reduced minimal_presolve(const HighsLp& original, double feastol) {
+    const HighsInt ncol = original.num_col_;
+    const HighsInt nrow = original.num_row_;
+    const auto cols = static_cast<std::size_t>(ncol);
+    const auto rows = static_cast<std::size_t>(nrow);
+    HighsSparseMatrix a = original.a_matrix_;
+    a.ensureColwise();
+    const bool shaped = original.col_cost_.size() == cols && original.col_lower_.size() == cols &&
+                        original.col_upper_.size() == cols && original.row_lower_.size() == rows &&
+                        original.row_upper_.size() == rows &&
+                        (original.integrality_.empty() || original.integrality_.size() == cols) &&
+                        a.start_.size() == cols + 1;
+    if (!shaped) {
+        return unreduced(original);
+    }
+    const auto type = [&](HighsInt j) {
+        return original.integrality_.empty() ? HighsVarType::kContinuous : original.integrality_[j];
+    };
+    const auto semi = [&](HighsInt j) {
+        return type(j) == HighsVarType::kSemiContinuous || type(j) == HighsVarType::kSemiInteger;
+    };
+    std::vector<double> lower = original.col_lower_;
+    std::vector<double> upper = original.col_upper_;
+    std::vector<double> row_lower = original.row_lower_;
+    std::vector<double> row_upper = original.row_upper_;
+    // The row-wise copy, for a singleton row's one column.
+    std::vector<HighsInt> ar_start;
+    std::vector<HighsInt> ar_index;
+    std::vector<double> ar_value;
+    highsSparseTranspose(nrow, ncol, a.start_, a.index_, a.value_, ar_start, ar_index, ar_value);
+
+    std::vector<uint8_t> col_gone(cols, 0);
+    std::vector<uint8_t> row_gone(rows, 0);
+    std::vector<HighsInt> row_count(rows, 0);
+    for (HighsInt i = 0; i < nrow; ++i) {
+        for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
+            row_count[i] += static_cast<HighsInt>(ar_value[k] != 0.0);
+        }
+    }
+    std::vector<HighsInt> fix_queue;
+    std::vector<HighsInt> row_queue;
+    fix_queue.reserve(cols);
+    row_queue.reserve(rows);
+    // Rounds `j`'s bounds inward at `tol` if it is integer, refuses crossed
+    // ones, and queues `j` once they meet.  `+ 0.0` turns a `ceil` of -0.0
+    // into 0.0, as `make_problem` does.
+    const auto settle = [&](HighsInt j, double tol) {
+        if (semi(j)) {
+            return;
+        }
+        if (type(j) != HighsVarType::kContinuous) {
+            lower[j] = std::ceil(lower[j] - tol) + 0.0;
+            upper[j] = std::floor(upper[j] + tol) + 0.0;
+        }
+        if (lower[j] > upper[j]) {
+            if (lower[j] - upper[j] > tol) {
+                refuse_infeasible(std::format("column {}'s bounds crossed", j));
+            }
+            upper[j] = lower[j];
+        }
+        if (lower[j] == upper[j] && std::isfinite(lower[j])) {
+            fix_queue.push_back(j);
+        }
+    };
+    for (HighsInt j = 0; j < ncol; ++j) {
+        settle(j, feastol);
+    }
+    for (HighsInt i = 0; i < nrow; ++i) {
+        if (row_count[i] <= 1) {
+            row_queue.push_back(i);
+        }
+    }
+    while (!fix_queue.empty() || !row_queue.empty()) {
+        while (!fix_queue.empty()) {
+            const HighsInt j = fix_queue.back();
+            fix_queue.pop_back();
+            if (col_gone[j] != 0) {
+                continue;
+            }
+            col_gone[j] = 1;
+            const double value = lower[j];
+            for (HighsInt k = a.start_[j]; k < a.start_[j + 1]; ++k) {
+                const HighsInt i = a.index_[k];
+                if (row_gone[i] != 0 || a.value_[k] == 0.0) {
+                    continue;
+                }
+                // inf - finite stays inf.
+                row_lower[i] -= a.value_[k] * value;
+                row_upper[i] -= a.value_[k] * value;
+                if (--row_count[i] <= 1) {
+                    row_queue.push_back(i);
+                }
+            }
+        }
+        while (!row_queue.empty() && fix_queue.empty()) {
+            const HighsInt i = row_queue.back();
+            row_queue.pop_back();
+            if (row_gone[i] != 0) {
+                continue;
+            }
+            if (row_count[i] == 0) {
+                if (row_lower[i] > feastol || row_upper[i] < -feastol) {
+                    refuse_infeasible(std::format("row {} empty and violated", i));
+                }
+                row_gone[i] = 1;
+                continue;
+            }
+            HighsInt k = ar_start[i];
+            while (col_gone[ar_index[k]] != 0 || ar_value[k] == 0.0) {
+                ++k;
+            }
+            const HighsInt j = ar_index[k];
+            if (semi(j)) {
+                continue;
+            }
+            const double coef = ar_value[k];
+            const double from_lower = row_lower[i] / coef;
+            const double from_upper = row_upper[i] / coef;
+            lower[j] = std::max(lower[j], coef > 0.0 ? from_lower : from_upper);
+            upper[j] = std::min(upper[j], coef > 0.0 ? from_upper : from_lower);
+            row_gone[i] = 1;
+            // The row's own tolerance, on the column's scale: rounded at
+            // `feastol` alone, a large coefficient would let the row's
+            // violation grow by that factor.
+            settle(j, std::min(feastol, feastol / std::abs(coef)));
+        }
+    }
+
+    Reduced reduced;
+    reduced.values.assign(cols, 0.0);
+    std::vector<HighsInt> row_map(rows, -1);
+    HighsInt kept_rows = 0;
+    for (HighsInt i = 0; i < nrow; ++i) {
+        if (row_gone[i] == 0) {
+            row_map[i] = kept_rows++;
+        }
+    }
+    HighsLp& model = reduced.model;
+    model.sense_ = original.sense_;
+    model.offset_ = original.offset_;
+    model.num_row_ = kept_rows;
+    model.row_lower_.reserve(static_cast<std::size_t>(kept_rows));
+    model.row_upper_.reserve(static_cast<std::size_t>(kept_rows));
+    for (HighsInt i = 0; i < nrow; ++i) {
+        if (row_gone[i] == 0) {
+            model.row_lower_.push_back(row_lower[i]);
+            model.row_upper_.push_back(row_upper[i]);
+        }
+    }
+    model.a_matrix_.format_ = MatrixFormat::kColwise;
+    model.a_matrix_.num_row_ = kept_rows;
+    model.a_matrix_.start_.assign(1, 0);
+    for (HighsInt j = 0; j < ncol; ++j) {
+        if (col_gone[j] != 0) {
+            reduced.values[j] = lower[j];
+            model.offset_ += original.col_cost_[j] * lower[j];
+            continue;
+        }
+        reduced.kept.push_back(j);
+        model.col_cost_.push_back(original.col_cost_[j]);
+        model.col_lower_.push_back(lower[j]);
+        model.col_upper_.push_back(upper[j]);
+        if (!original.integrality_.empty()) {
+            model.integrality_.push_back(original.integrality_[j]);
+        }
+        for (HighsInt k = a.start_[j]; k < a.start_[j + 1]; ++k) {
+            if (row_map[a.index_[k]] >= 0) {
+                model.a_matrix_.index_.push_back(row_map[a.index_[k]]);
+                model.a_matrix_.value_.push_back(a.value_[k]);
+            }
+        }
+        model.a_matrix_.start_.push_back(static_cast<HighsInt>(model.a_matrix_.index_.size()));
+    }
+    model.num_col_ = static_cast<HighsInt>(reduced.kept.size());
+    model.a_matrix_.num_col_ = model.num_col_;
+    return reduced;
+}
+
 }  // namespace
 
-RestartSource pool_restart_source(ExchangePool& pool, double& seconds) {
-    return [&pool, &seconds](Rng& rng, std::vector<double>& out) {
+RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool,
+                                  double& seconds) {
+    // The pooled point, in the original model's columns, reused from call to
+    // call.
+    return [&model, &pool, &seconds, original = std::vector<double>()](
+               Rng& rng, std::vector<double>& out) mutable {
         const ExchangeTimer timer(seconds);
-        return pool.get_restart(rng, out);
+        if (!pool.get_restart(rng, original)) {
+            return false;
+        }
+        model.to_view(original, out);
+        return true;
     };
 }
 
@@ -144,14 +374,32 @@ bool improves_on_pool(const ExchangePool& pool, double sense, double view_object
     return view_objective < tightened(sense * pool.best_objective());
 }
 
-HeuristicModel::HeuristicModel(const HighsLp& model, double feastol, double epsilon)
+HeuristicModel::HeuristicModel(const HighsLp& model, double feastol, double epsilon, bool presolve)
     : sense_(model.sense_ == ObjSense::kMaximize ? -1.0 : 1.0) {
-    auto made = make_problem(model, storage_, feastol, epsilon);
+    Reduced reduced = presolve ? minimal_presolve(model, feastol) : unreduced(model);
+    model_ = std::move(reduced.model);
+    kept_ = std::move(reduced.kept);
+    values_ = std::move(reduced.values);
+    auto made = make_problem(model_, storage_, feastol, epsilon);
     if (!made) {
         throw std::invalid_argument(
             std::format("heuristic workers cannot search this model: {}", made.error().message));
     }
     view_ = *made;
+}
+
+void HeuristicModel::to_original(std::span<const double> view_x, std::vector<double>& out) const {
+    out = values_;
+    for (std::size_t j = 0; j < kept_.size(); ++j) {
+        out[kept_[j]] = view_x[j];
+    }
+}
+
+void HeuristicModel::to_view(std::span<const double> original_x, std::vector<double>& out) const {
+    out.resize(kept_.size());
+    for (std::size_t j = 0; j < kept_.size(); ++j) {
+        out[j] = original_x[kept_[j]];
+    }
 }
 
 WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfig& config,
@@ -178,7 +426,7 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     // Without solution exchange (#68) the worker restarts as with an empty
     // pool: from its heuristic's own pool, its own best solutions.
     const RestartSource from_pool =
-        config.reads_pool ? pool_restart_source(pool, pool_read_s)
+        config.reads_pool ? pool_restart_source(model, pool, pool_read_s)
                           : [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
     const uint32_t base_seed = heuristic_base_seed(config.seed);
     // A model without nonzeros gives every effort a budget of no work: no

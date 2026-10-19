@@ -621,7 +621,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     std::string heuristics_refused;
     if (std::ranges::any_of(configs, is_local_search)) {
         try {
-            heuristics.emplace(model, heuristic_feastol, HighsOptions{}.small_matrix_value);
+            heuristics.emplace(model, heuristic_feastol, HighsOptions{}.small_matrix_value,
+                               settings.local_search_presolve);
         } catch (const std::invalid_argument& refused) {
             // The HiGHS workers race alone and decide the model as they
             // would without the heuristic workers, which report the refusal.

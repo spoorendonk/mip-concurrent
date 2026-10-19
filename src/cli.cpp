@@ -183,6 +183,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& i
         cli.permute_rows = false;
     } else if (arg == "--no-seat-local-search") {
         cli.seat_local_search = false;
+    } else if (arg == "--no-heuristic-presolve") {
+        cli.heuristics.local_search_presolve = false;
     } else if (arg == "--lns-live-cutoff") {
         cli.heuristics.lns_live_cutoff = true;
     } else if (arg == "--no-lns-pool-bounds") {

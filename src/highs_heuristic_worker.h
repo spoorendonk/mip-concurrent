@@ -6,31 +6,41 @@
 // HiGHS's model types.
 
 #include "heuristic_context.h"
+#include "lp_data/HighsLp.h"
 #include "race.h"
 
+#include <cstddef>
 #include <functional>
+#include <span>
 #include <stop_token>
-
-class HighsLp;
+#include <vector>
 
 namespace mip_concurrent {
 
 class ExchangePool;
 
 // The model the heuristic workers search, built once per race and read by
-// all of them: mip-heuristics' view over the original model, not a presolved
-// one.  The paper's perpetual local search (Race, Exchange, Improve, section
-// 2.3) runs on a minimally presolved problem; running on the original model
-// is this repository's deviation, which keeps every solution in the pool's
-// space as it is found.
+// all of them: mip-heuristics' view over the original model, minimally
+// presolved.  The paper's perpetual local search (Race, Exchange, Improve,
+// section 2.3) runs on a minimally presolved problem, which here means the
+// reductions whose postsolve only puts values back (mip-concurrent #69):
+// fixed columns are removed, empty rows dropped and singleton rows turned
+// into bounds on their column, until none is left; a bound that fixes a
+// column removes it in turn.  No aggregation and no dual reduction.  So a
+// point of the view becomes one of the original model by putting the
+// removed columns' values back, and a pooled point becomes one of the view
+// by dropping them, both in O(columns), and every solution reaches the pool
+// in its space.
 class HeuristicModel {
 public:
-    // `model` must outlive this.  `feastol` is the tolerance the workers
-    // search to: at most every HiGHS worker's `mip_feasibility_tolerance`,
-    // so what a heuristic publishes every HiGHS worker can import.
-    // `epsilon` is HiGHS's `small_matrix_value`.  Throws
-    // `std::invalid_argument` on a model mip-heuristics refuses.
-    HeuristicModel(const HighsLp& model, double feastol, double epsilon);
+    // `feastol` is the tolerance the workers search to: at most every HiGHS
+    // worker's `mip_feasibility_tolerance`, so what a heuristic publishes
+    // every HiGHS worker can import; the reductions round integer bounds and
+    // check removed rows with it.  `epsilon` is HiGHS's `small_matrix_value`.
+    // `presolve` false searches the original model as it is.  Throws
+    // `std::invalid_argument` on a model mip-heuristics refuses, or one the
+    // reductions prove infeasible.
+    HeuristicModel(const HighsLp& model, double feastol, double epsilon, bool presolve = true);
     HeuristicModel(const HeuristicModel&) = delete;
     HeuristicModel& operator=(const HeuristicModel&) = delete;
     HeuristicModel(HeuristicModel&&) = delete;
@@ -41,8 +51,23 @@ public:
     // +1 for a minimisation, -1 for a maximisation: the view is in
     // minimisation form, the pool and the results in the model's own sense.
     [[nodiscard]] double sense() const { return sense_; }
+    // How many of the original model's columns the reductions removed.
+    [[nodiscard]] std::size_t removed_columns() const { return values_.size() - kept_.size(); }
+
+    // `view_x`, a point of the view, as a point of the original model, in
+    // `out`: the removed columns at their fixed values.
+    void to_original(std::span<const double> view_x, std::vector<double>& out) const;
+    // `original_x`, a point of the original model, as a point of the view,
+    // in `out`: the removed columns dropped.
+    void to_view(std::span<const double> original_x, std::vector<double>& out) const;
 
 private:
+    // The model the view is over, the original one reduced.
+    HighsLp model_;
+    // View column j is the original model's column `kept_[j]`; `values_`,
+    // one per original column, holds each removed one's value.
+    std::vector<HighsInt> kept_;
+    std::vector<double> values_;
     ProblemStorage storage_;
     ProblemView view_;
     double sense_;
@@ -50,11 +75,12 @@ private:
 
 // The restart source a heuristic worker hands mip-heuristics: a crossover of
 // pooled entries or a copy of one drawn towards the better ones
-// (`ExchangePool::get_restart`), false while the pool is empty.  Each call
-// adds its seconds, the pool's lock and the copy, to `seconds`
-// (`ExchangeCounts::pool_read_s`); the source must be called on the thread
-// that owns `seconds`, and both `pool` and `seconds` must outlive it.
-RestartSource pool_restart_source(ExchangePool& pool, double& seconds);
+// (`ExchangePool::get_restart`), mapped into `model`'s view, false while the
+// pool is empty.  Each call adds its seconds, the pool's lock, the copy and
+// the mapping, to `seconds` (`ExchangeCounts::pool_read_s`); the source must
+// be called on the thread that owns `seconds`, and `model`, `pool` and
+// `seconds` must outlive it.
+RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool, double& seconds);
 
 // Whether a solution with objective `view_objective`, in the heuristic
 // view's minimisation form, beats the pool's best; `sense` is the model's,

@@ -74,6 +74,10 @@ struct HeuristicSettings {
     double lns_min_improve = 0.01;
     bool lns_live_cutoff = false;
     bool lns_pool_bounds = true;
+    // mip-concurrent #69: the LocalMIP and FJ workers search the model
+    // minimally presolved (`HeuristicModel`), as the paper's local search
+    // does; off, the original model as it is.
+    bool local_search_presolve = true;
     // In mip-heuristics' unit, multiples of nnz << 10 of counted work.  Only
     // the race's stop ends a search, so the effort is no budget: a tenth of
     // it is one attempt, between which the stop is polled, and a quarter of
