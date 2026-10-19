@@ -82,7 +82,7 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 - **ctest's 120 s per-case timeout is a hang guard**, and a case's time alone can grow about 6x under parallel load. Keep each case to a few seconds alone: never repeat an identical solve within a case, and give a heavy instance a case of its own so ctest runs it beside the rest; never raise the timeout.
 - Concurrency code is tested for its mechanism (versions, visibility, ordering of publish/pull), not for wall-clock outcomes.
 - Concurrency tests carry `[race]` and must pass under ThreadSanitizer (Build & Test).
-- A change to how the race's stop reaches HiGHS, or a new HiGHS solve path under it (an LNS sub-solve), is also stress-run before push: many short races at once on a bundled model (e.g. 60 parallel `egout --threads 2 --time-limit 5`, three rounds), counting hangs and crashes. A stop landing mid-root only happens under load, and TSan does not find a HiGHS state machine bug; turn what it finds into a timeless test (a log-line trigger, as the termination tests do).
+- A change to how the race's stop reaches HiGHS, or a new HiGHS solve path under it (an LNS sub-solve), is also stress-run before push: many short races at once on a bundled model (e.g. 60 parallel `egout --threads 10 --time-limit 5`, three rounds), counting hangs and crashes. A stop landing mid-root only happens under load, and TSan does not find a HiGHS state machine bug; turn what it finds into a timeless test (a log-line trigger, as the termination tests do).
 
 ## Development Workflow
 

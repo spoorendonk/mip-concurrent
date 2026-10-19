@@ -289,10 +289,6 @@ int run(std::span<const std::string_view> args) {
     }
     const std::size_t cores = mip_concurrent::physical_cores();
     mip_concurrent::resolve_threads(*cli, cores);
-    if (cli->threads > cores) {
-        std::println(stderr, "mip-concurrent: warning: {} threads on {} physical cores",
-                     cli->threads, cores);
-    }
 
     const auto portfolio = load_portfolio(*cli);
     if (!portfolio) {
@@ -314,6 +310,11 @@ int run(std::span<const std::string_view> args) {
     auto configs = worker_configs(*cli, *portfolio, fit_to_memory(*cli, *model));
     if (!configs) {
         return fail(configs.error());
+    }
+    // The threads that run: after the ablations and the memory guard.
+    if (configs->size() > cores) {
+        std::println(stderr, "mip-concurrent: warning: {} threads on {} physical cores",
+                     configs->size(), cores);
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, *configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps,

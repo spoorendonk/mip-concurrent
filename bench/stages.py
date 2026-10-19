@@ -795,9 +795,10 @@ def race_command(
     binary: str, model: str, args: argparse.Namespace, arm: str, seed: int
 ) -> list[str]:
     # The same threads either way: --workers seats and two heuristic threads,
-    # or the first --workers + 2 entries of the list.
+    # or the first --workers + 2 entries of the list, whose last two are the
+    # heuristic workers; without heuristics, --workers seats either way.
     threads = (
-        ["--threads", str(highs_threads(args.workers))]
+        ["--threads", str(race_threads(arm, args.workers))]
         if takes_threads(binary)
         else ["--workers", str(args.workers)]
     )

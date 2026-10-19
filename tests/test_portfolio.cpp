@@ -334,6 +334,8 @@ TEST_CASE("the worker keys are checked", "[portfolio]") {
     refused("[a]\npresolve = off\nworker = lns\n", "only a highs seat");
     refused("[a]\ntree_local_search = fj\nworker = lns\n", "only a highs seat");
     refused("[a]\nworker = local-mip\ntree_local_search = fj\n", "only a highs seat");
+    // A mode taken through `like` is the seat's too.
+    refused("[a]\ntree_local_search = fj\n[b]\nlike = a\nworker = lns\n", "only a highs seat");
     refused("[a]\ntree_local_search = all\n", "takes both, fj or local-mip");
     refused("[a]\ntree_local_search = fj\ntree_local_search = fj\n", "twice");
     refused("[a]\nlike = a\n", "names no earlier seat");

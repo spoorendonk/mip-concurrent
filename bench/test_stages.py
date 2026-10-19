@@ -358,9 +358,10 @@ class DryRun(StagesCase):
                     model,
                     "--time-limit",
                     "7",
-                    # This build takes the portfolio's first 5 + 2 entries.
+                    # This build takes the portfolio's first 5 + 2 entries,
+                    # or 5 without heuristics.
                     "--threads",
-                    "7",
+                    "5" if "--no-heuristics" in extra else "7",
                     "--seed",
                     seed,
                     *extra,

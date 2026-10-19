@@ -94,6 +94,10 @@ TEST_CASE("the per-kind counts are gone, pointing at --threads", "[cli]") {
         const auto gone = parse({"m.mps", flag, "1"});
         REQUIRE_FALSE(gone.has_value());
         CHECK(gone.error().contains("--threads"));
+        // Last on the line too, where it has no value.
+        const auto trailing = parse({"m.mps", flag});
+        REQUIRE_FALSE(trailing.has_value());
+        CHECK(trailing.error().contains("--threads"));
     }
 }
 

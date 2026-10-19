@@ -165,14 +165,14 @@ std::expected<void, std::string> set_like(Portfolio& portfolio, std::string_view
 }
 
 // `seat`'s worker kind from `value`; only a HiGHS seat keeps engine options
-// or a tree local search (`has_tree`: set by its own line).
-std::expected<void, std::string> set_worker(WorkerConfig& seat, std::string_view value,
-                                            bool has_tree) {
+// or a tree local search, its own or one taken through `like`.
+std::expected<void, std::string> set_worker(WorkerConfig& seat, std::string_view value) {
     const auto kind = lookup(kWorkerKinds, value);
     if (!kind) {
         return std::unexpected("'worker' takes highs, lns, local-mip or fj");
     }
-    if (*kind != WorkerKind::kMip && (!seat.options.empty() || has_tree)) {
+    if (*kind != WorkerKind::kMip &&
+        (!seat.options.empty() || seat.tree_local_search != TreeLocalSearch::kBoth)) {
         return std::unexpected(std::format(
             "seat '{}': only a highs seat takes engine options and '{}'", seat.name, kTreeKey));
     }
@@ -223,7 +223,7 @@ std::expected<void, std::string> set_seat_key(Portfolio& portfolio, const Option
     if (line.name == kSeedKey) {
         set = set_seed(seat, line.value);
     } else if (line.name == kWorkerKey) {
-        set = set_worker(seat, line.value, seen.tree);
+        set = set_worker(seat, line.value);
     } else if (line.name == kTreeKey) {
         set = set_tree(seat, line.value);
     } else {

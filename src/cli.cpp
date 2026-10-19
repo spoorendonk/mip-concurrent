@@ -8,16 +8,17 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
+#include <sched.h>
+#include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
-#include <vector>
 
 namespace mip_concurrent {
 
@@ -132,12 +133,6 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         }
         cli.memory_limit_mb = mb;
         return {};
-    }
-    if (arg == "--workers" || arg == "--lns" || arg == "--local-mip" || arg == "--fj") {
-        return std::unexpected(
-            std::format("{} is gone: --threads t takes the portfolio's first t entries, and a "
-                        "--config with 'worker =' seats sets another split",
-                        arg));
     }
     if (arg == "--seed") {
         const auto seed = parse_number<int>(value);
@@ -257,6 +252,12 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
         if (set_switch(cli, arg, integers_only)) {
             continue;
         }
+        if (arg == "--workers" || arg == "--lns" || arg == "--local-mip" || arg == "--fj") {
+            return std::unexpected(
+                std::format("{} is gone: --threads t takes the portfolio's first t entries, and "
+                            "a --config with 'worker =' seats sets another split",
+                            arg));
+        }
         if (i + 1 == args.size()) {
             return std::unexpected(std::format("{} needs a value", arg));
         }
@@ -280,8 +281,13 @@ void resolve_threads(CliArgs& cli, std::size_t physical_cores) {
 }
 
 std::size_t physical_cores() {
-    // (package, core) of every online CPU: an offline one has no topology.
-    std::vector<std::pair<long, long>> cores;
+    // The physical cores this process may run on: the distinct sibling lists
+    // of the CPUs in its affinity mask.  A sibling list names one core on any
+    // layout, where core_id restarts on each die of a package.
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    const bool has_mask = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
+    std::set<std::string> cores;
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
         const std::string name = entry.path().filename().string();
@@ -289,31 +295,34 @@ std::size_t physical_cores() {
             !std::ranges::all_of(name.substr(3), [](char c) { return c >= '0' && c <= '9'; })) {
             continue;
         }
-        long package = -1;
-        long core = -1;
-        std::ifstream(entry.path() / "topology/physical_package_id") >> package;
-        std::ifstream(entry.path() / "topology/core_id") >> core;
-        if (package >= 0 && core >= 0) {
-            cores.emplace_back(package, core);
+        const int cpu = std::stoi(name.substr(3));
+        if (has_mask && (cpu >= CPU_SETSIZE || !CPU_ISSET(cpu, &allowed))) {
+            continue;
+        }
+        // An offline CPU has no topology.
+        std::string siblings;
+        std::ifstream(entry.path() / "topology/thread_siblings_list") >> siblings;
+        if (!siblings.empty()) {
+            cores.insert(std::move(siblings));
         }
     }
-    std::ranges::sort(cores);
-    const auto unique =
-        static_cast<std::size_t>(std::distance(cores.begin(), std::ranges::unique(cores).begin()));
-    if (unique > 0) {
-        return unique;
+    if (!cores.empty()) {
+        return cores.size();
     }
     return std::max(1U, std::thread::hardware_concurrency());
 }
 
 std::optional<double> available_memory_mb() {
+    // Line by line: some lines (HugePages_*) carry no unit.
     std::ifstream meminfo("/proc/meminfo");
-    std::string key;
-    double kb = 0.0;
-    std::string unit;
-    while (meminfo >> key >> kb >> unit) {
-        if (key == "MemAvailable:") {
-            return kb / 1024.0;
+    std::string line;
+    while (std::getline(meminfo, line)) {
+        if (line.starts_with("MemAvailable:")) {
+            double kb = 0.0;
+            if (std::istringstream(line.substr(13)) >> kb) {
+                return kb / 1024.0;
+            }
+            return std::nullopt;
         }
     }
     return std::nullopt;
