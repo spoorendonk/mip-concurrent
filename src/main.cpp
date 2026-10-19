@@ -214,7 +214,9 @@ int fail(std::string_view message) {
 
 // The threads of `cli` whose estimated memory fits its limit, or the memory
 // available now (SCIP's cap, see `thread_memory_mb`); says on stderr what it
-// dropped.
+// dropped.  It counts the entries before the ablations drop any, so with
+// `--no-heuristics` under memory pressure it may keep fewer than would fit:
+// the safe side, and rare enough not to fit twice.
 std::size_t fit_to_memory(const CliArgs& cli, const HighsLp& model) {
     const std::optional<double> budget =
         cli.memory_limit_mb ? cli.memory_limit_mb : mip_concurrent::available_memory_mb();

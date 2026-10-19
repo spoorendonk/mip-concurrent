@@ -796,7 +796,9 @@ def race_command(
 ) -> list[str]:
     # The same threads either way: --workers seats and two heuristic threads,
     # or the first --workers + 2 entries of the list, whose last two are the
-    # heuristic workers; without heuristics, --workers seats either way.
+    # heuristic workers.  Without heuristics the counts match but not the
+    # seats: an older binary ran --workers - 1 seats and LNS, this one the
+    # list's first --workers entries, all HiGHS seats.
     threads = (
         ["--threads", str(race_threads(arm, args.workers))]
         if takes_threads(binary)
