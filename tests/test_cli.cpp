@@ -5,7 +5,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <expected>
 #include <format>
 #include <initializer_list>
 #include <limits>
@@ -29,12 +28,12 @@ auto parse(std::initializer_list<std::string_view> args) {
 
 TEST_CASE("parse_args takes the documented options", "[cli]") {
     const auto cli =
-        parse({"m.mps", "--time-limit", "2.5", "--workers", "8", "--seed", "7", "--config", "c.opt",
+        parse({"m.mps", "--time-limit", "2.5", "--threads", "8", "--seed", "7", "--config", "c.opt",
                "--log-dir", "logs", "--mip-rel-gap", "0.01", "--mip-abs-gap", "0"});
     REQUIRE(cli.has_value());
     CHECK(cli->model_path == "m.mps");
     CHECK(cli->time_limit_s == 2.5);
-    CHECK(cli->workers == 8);
+    CHECK(cli->threads == 8);
     CHECK(cli->seed == 7);
     CHECK(cli->config_path == "c.opt");
     CHECK(cli->log_dir == "logs");
@@ -47,7 +46,9 @@ TEST_CASE("parse_args defaults", "[cli]") {
     const auto cli = parse({"m.mps"});
     REQUIRE(cli.has_value());
     CHECK(cli->time_limit_s == std::numeric_limits<double>::infinity());
-    CHECK(cli->workers == 0);  // resolved by the caller
+    CHECK(cli->threads == 0);  // resolved by the caller
+    CHECK_FALSE(cli->memory_limit_mb.has_value());
+    CHECK_FALSE(cli->no_heuristics);
     CHECK(cli->seed == 0);
     CHECK(cli->config_path.empty());
     CHECK(cli->log_dir.empty());
@@ -59,48 +60,55 @@ TEST_CASE("parse_args defaults", "[cli]") {
 TEST_CASE("parse_args refuses bad input", "[cli]") {
     CHECK_FALSE(parse({}).has_value());
     CHECK_FALSE(parse({"a.mps", "b.mps"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--workers"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--workers", "0"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--workers", "-1"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--workers", "4x"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--threads"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--threads", "0"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--threads", "-1"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--threads", "4x"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--memory-limit", "0"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--memory-limit", "inf"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--memory-limit", "x"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--time-limit", "0"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--time-limit", "nan"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--seed", "-1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--seed", "2147483648"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--threads", "4"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--mip-rel-gap", "-0.1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--mip-abs-gap", "inf"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--mip-abs-gap", "nan"}).has_value());
 }
 
-TEST_CASE("parse_args takes the heuristic worker counts", "[cli]") {
-    const auto defaults = parse({"m.mps"});
-    REQUIRE(defaults.has_value());
-    CHECK(defaults->local_mip == 1);
-    CHECK(defaults->fj == 1);
-
-    const auto counts = parse({"m.mps", "--local-mip", "2", "--fj", "0"});
-    REQUIRE(counts.has_value());
-    CHECK(counts->local_mip == 2);
-    CHECK(counts->fj == 0);
-
-    // A switch without a value that wins over the counts wherever it
-    // stands, and needs no time limit, having no heuristic workers left.
+TEST_CASE("parse_args takes the thread count, the memory limit and --no-heuristics", "[cli]") {
+    const auto set = parse({"m.mps", "--threads", "24", "--memory-limit", "4096.5"});
+    REQUIRE(set.has_value());
+    CHECK(set->threads == 24);
+    CHECK(set->memory_limit_mb == 4096.5);
     for (const auto& none :
-         {parse({"m.mps", "--local-mip", "2", "--fj", "1", "--no-heuristics"}),
-          parse({"--no-heuristics", "m.mps", "--local-mip", "2", "--fj", "1"}),
-          parse({"m.mps", "--local-mip", "2", "--no-heuristics", "--fj", "1"})}) {
+         {parse({"m.mps", "--no-heuristics"}), parse({"--no-heuristics", "m.mps"})}) {
         REQUIRE(none.has_value());
-        CHECK(none->local_mip == 0);
-        CHECK(none->fj == 0);
+        CHECK(none->no_heuristics);
     }
+}
 
-    // No time limit needed: the race ends when its last MIP worker returns.
-    CHECK(parse({"m.mps", "--local-mip", "3"}).has_value());
+TEST_CASE("the per-kind counts are gone, pointing at --threads", "[cli]") {
+    for (const char* const flag : {"--workers", "--lns", "--local-mip", "--fj"}) {
+        INFO(flag);
+        const auto gone = parse({"m.mps", flag, "1"});
+        REQUIRE_FALSE(gone.has_value());
+        CHECK(gone.error().contains("--threads"));
+    }
+}
 
-    CHECK_FALSE(parse({"m.mps", "--local-mip", "-1"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--fj", "x"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--fj"}).has_value());
+TEST_CASE("resolve_threads defaults the threads to the physical cores", "[cli]") {
+    auto cli = parse({"m.mps"});
+    REQUIRE(cli.has_value());
+    mip_concurrent::resolve_threads(*cli, 6);
+    CHECK(cli->threads == 6);
+    auto none = parse({"m.mps"});
+    mip_concurrent::resolve_threads(*none, 0);
+    CHECK(none->threads == 1);
+    auto given = parse({"m.mps", "--threads", "10"});
+    mip_concurrent::resolve_threads(*given, 6);
+    CHECK(given->threads == 10);
+    CHECK(mip_concurrent::physical_cores() >= 1);
 }
 
 TEST_CASE("parse_args takes the LNS time limit and the heuristic budgets", "[cli]") {
@@ -169,8 +177,7 @@ TEST_CASE("parse_args takes the paper's exchange ablations at equal threads", "[
     REQUIRE(no_solutions.has_value());
     CHECK_FALSE(no_solutions->solution_exchange);
     CHECK(no_solutions->bound_sharing == BoundSharing::kAll);
-    CHECK(no_solutions->local_mip == 1);
-    CHECK(no_solutions->fj == 1);
+    CHECK_FALSE(no_solutions->no_heuristics);
     // Without bound exchange, under either name, solutions stay.
     for (const char* const flag : {"--no-bound-sharing", "--no-bound-exchange"}) {
         const auto no_bounds = parse({"m.mps", flag});
@@ -183,11 +190,10 @@ TEST_CASE("parse_args takes the paper's exchange ablations at equal threads", "[
     REQUIRE(neither.has_value());
     CHECK_FALSE(neither->solution_exchange);
     CHECK(neither->bound_sharing == BoundSharing::kOff);
-    CHECK(neither->local_mip == 1);
+    CHECK_FALSE(neither->no_heuristics);
     const auto alone = parse({"m.mps", "--no-exchange", "--no-heuristics"});
     REQUIRE(alone.has_value());
-    CHECK(alone->local_mip == 0);
-    CHECK(alone->fj == 0);
+    CHECK(alone->no_heuristics);
 }
 
 TEST_CASE("parse_args turns bound sharing off on request and without the exchange", "[cli]") {
@@ -297,71 +303,6 @@ TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());
     CHECK(cli->help);
-}
-
-namespace {
-
-// `parse`, then `resolve_counts` on `hardware` threads.
-std::expected<mip_concurrent::CliArgs, std::string> resolve(
-    std::initializer_list<std::string_view> args, unsigned hardware = 16) {
-    auto cli = parse(args);
-    REQUIRE(cli.has_value());
-    return mip_concurrent::resolve_counts(*cli, hardware).transform([&] { return *cli; });
-}
-
-}  // namespace
-
-TEST_CASE("resolve_counts defaults the workers and the LNS seat", "[cli]") {
-    CHECK_FALSE(parse({"m.mps"})->lns.has_value());  // resolved by the caller
-
-    const auto half = resolve({"m.mps"}, 16);
-    REQUIRE(half.has_value());
-    CHECK(half->workers == 8);
-    CHECK(half->lns == 1);
-    CHECK(resolve({"m.mps"}, 3)->workers == 2);
-    CHECK(resolve({"m.mps"}, 0)->workers == 1);
-
-    // One seat stays a HiGHS worker, and without solution exchange the LNS
-    // seat is a default seat: the paper's ablation at equal threads.
-    CHECK(resolve({"m.mps", "--workers", "1"})->lns == 0);
-    CHECK(resolve({"m.mps"}, 1)->lns == 0);
-    CHECK(resolve({"m.mps", "--workers", "2"})->lns == 1);
-    CHECK(resolve({"m.mps", "--workers", "2"})->default_seats == 0);
-    for (const char* const flag : {"--no-solution-exchange", "--no-exchange"}) {
-        INFO(flag);
-        const auto ablation = resolve({"m.mps", flag});
-        REQUIRE(ablation.has_value());
-        CHECK(ablation->lns == 0);
-        CHECK(ablation->default_seats == 1);
-        CHECK(resolve({"m.mps", flag, "--workers", "1"})->default_seats == 0);
-        // An explicit --lns 0 leaves the last seat as the portfolio has it.
-        CHECK(resolve({"m.mps", flag, "--lns", "0"})->default_seats == 0);
-    }
-    // LNS is its own switch: --no-heuristics drops LocalMIP and FJ only.
-    CHECK(resolve({"m.mps", "--no-heuristics"})->lns == 1);
-}
-
-TEST_CASE("LNS workers take seats and leave at least one HiGHS worker", "[cli]") {
-    CHECK(parse({"m.mps", "--lns", "3"})->lns == 3);
-    CHECK(resolve({"m.mps", "--workers", "4", "--lns", "3"})->lns == 3);
-    CHECK(resolve({"m.mps", "--workers", "4", "--lns", "0"})->lns == 0);
-    CHECK(resolve({"m.mps", "--no-exchange", "--no-heuristics", "--lns", "0"})->lns == 0);
-
-    for (const auto& none : {resolve({"m.mps", "--workers", "4", "--lns", "4"}),
-                             resolve({"m.mps", "--workers", "1", "--lns", "1"}),
-                             resolve({"m.mps", "--lns", "8"}, 16)}) {
-        REQUIRE_FALSE(none.has_value());
-        CHECK(none.error().contains("at least one must remain"));
-    }
-
-    CHECK_FALSE(parse({"m.mps", "--lns", "-1"}).has_value());
-    CHECK_FALSE(parse({"m.mps", "--lns"}).has_value());
-    // Refused, not dropped: LNS works on the pool's solutions.
-    for (const char* const flag : {"--no-solution-exchange", "--no-exchange"}) {
-        const auto refused = parse({"m.mps", flag, "--lns", "1"});
-        REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().contains("--lns"));
-    }
 }
 
 TEST_CASE("parse_args turns the seats' own local search off on request", "[cli]") {

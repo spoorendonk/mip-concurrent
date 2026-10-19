@@ -10,6 +10,7 @@
 #include "lp_data/HighsCallback.h"
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsOptions.h"
+#include "race.h"
 
 #include <atomic>
 #include <cstddef>
@@ -51,6 +52,9 @@ namespace mip_concurrent {
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.
+// Below the root a call runs only FJ or only LocalMIP when the worker's
+// `TreeLocalSearch` says so, as the paper's periodic feasibility jump and
+// periodic local search seats run one heuristic each (#67).
 // The race's stop (`stop`), which the race also requests at its deadline,
 // ends a call inside the core's attempts, at FJ's or LocalMIP's own polls.
 // HiGHS's terminator and time limit are polled only between attempts, a
@@ -66,8 +70,10 @@ public:
     static constexpr std::size_t kLocalMipPatience = 256;
 
     // `seed` is the worker's; `feastol` its `mip_feasibility_tolerance`,
-    // `epsilon` HiGHS's `small_matrix_value`.
-    SeatLocalSearch(int seed, double feastol, double epsilon);
+    // `epsilon` HiGHS's `small_matrix_value`; `tree` what runs below the
+    // root.
+    SeatLocalSearch(int seed, double feastol, double epsilon,
+                    TreeLocalSearch tree = TreeLocalSearch::kBoth);
 
     [[nodiscard]] HighsLocalSearchHook hook();
 
@@ -75,10 +81,10 @@ public:
     // call it (the race's stop callback does).
     void stop();
 
-    // The hook's `run` (see `HighsLocalSearchHook`); `depth` is not read.
+    // The hook's `run` (see `HighsLocalSearchHook`); `depth` 0 is a root.
     void run(const HighsLp& model, const std::vector<double>& col_lower,
              const std::vector<double>& col_upper, const std::vector<double>& incumbent,
-             const std::function<bool()>& stopped,
+             HighsInt depth, const std::function<bool()>& stopped,
              const std::function<bool(const std::vector<double>&, bool)>& submit);
 
 private:
@@ -101,6 +107,7 @@ private:
     std::uint32_t calls_ = 0;
     double feastol_;
     double epsilon_;
+    TreeLocalSearch tree_;
 };
 
 }  // namespace mip_concurrent

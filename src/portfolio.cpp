@@ -1,7 +1,9 @@
 #include "portfolio.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -28,6 +30,35 @@ constexpr std::size_t kNpos = std::string_view::npos;
 constexpr std::string_view kTrimmed = "\t\n\v\f\r\"' ";
 
 constexpr std::string_view kSeedKey = "seed";
+constexpr std::string_view kLikeKey = "like";
+constexpr std::string_view kWorkerKey = "worker";
+constexpr std::string_view kTreeKey = "tree_local_search";
+
+// The `worker` and `tree_local_search` values, as `WorkerKind` and
+// `TreeLocalSearch` hold them.
+constexpr std::array<std::pair<std::string_view, WorkerKind>, 4> kWorkerKinds{{
+    {"highs", WorkerKind::kMip},
+    {"lns", WorkerKind::kLns},
+    {"local-mip", WorkerKind::kLocalMip},
+    {"fj", WorkerKind::kFj},
+}};
+constexpr std::array<std::pair<std::string_view, TreeLocalSearch>, 3> kTreeModes{{
+    {"both", TreeLocalSearch::kBoth},
+    {"fj", TreeLocalSearch::kFj},
+    {"local-mip", TreeLocalSearch::kLocalMip},
+}};
+
+// The value `text` names in `table`, if any.
+template <typename T, std::size_t N>
+std::optional<T> lookup(const std::array<std::pair<std::string_view, T>, N>& table,
+                        std::string_view text) {
+    for (const auto& [name, value] : table) {
+        if (name == text) {
+            return value;
+        }
+    }
+    return std::nullopt;
+}
 
 std::string_view trim(std::string_view text, std::string_view chars = kTrimmed) {
     const std::size_t first = text.find_first_not_of(chars);
@@ -97,23 +128,114 @@ std::optional<int> parse_seed(std::string_view text) {
     return seed;
 }
 
-// The newest seat's seed offset from `value`, refused outside a seat, out
-// of range, or a second time in one seat (`already_set`).
-std::expected<void, std::string> set_seed(Portfolio& portfolio, std::string_view value,
-                                          bool already_set) {
-    if (portfolio.seats.empty()) {
-        return std::unexpected("'seed' belongs to a seat: put it after a '[seat]' header");
-    }
-    if (already_set) {
-        return std::unexpected(
-            std::format("seat '{}' has 'seed' twice", portfolio.seats.back().name));
-    }
+// Which of a seat's own lines it has had, so each comes at most once and
+// `like` first.
+struct SeatLines {
+    bool any = false;
+    bool seed = false;
+    bool worker = false;
+    bool tree = false;
+};
+
+// `seat`'s seed offset from `value`.
+std::expected<void, std::string> set_seed(WorkerConfig& seat, std::string_view value) {
     const auto seed = parse_seed(value);
     if (!seed) {
         return std::unexpected(
             std::format("'seed' takes an integer from 0 to {}", kMaxSeedOffset - 1));
     }
-    portfolio.seats.back().seed = *seed;
+    seat.seed = *seed;
+    return {};
+}
+
+// The newest seat of `portfolio` as the earlier seat `value` names: its
+// worker kind, options and tree local search.
+std::expected<void, std::string> set_like(Portfolio& portfolio, std::string_view value) {
+    WorkerConfig& seat = portfolio.seats.back();
+    const auto earlier = std::span(portfolio.seats).first(portfolio.seats.size() - 1);
+    const auto base = std::ranges::find(earlier, value, &WorkerConfig::name);
+    if (base == earlier.end()) {
+        return std::unexpected(
+            std::format("seat '{}': 'like' names no earlier seat, got '{}'", seat.name, value));
+    }
+    seat.kind = base->kind;
+    seat.options = base->options;
+    seat.tree_local_search = base->tree_local_search;
+    return {};
+}
+
+// `seat`'s worker kind from `value`; only a HiGHS seat keeps engine options
+// or a tree local search (`has_tree`: set by its own line).
+std::expected<void, std::string> set_worker(WorkerConfig& seat, std::string_view value,
+                                            bool has_tree) {
+    const auto kind = lookup(kWorkerKinds, value);
+    if (!kind) {
+        return std::unexpected("'worker' takes highs, lns, local-mip or fj");
+    }
+    if (*kind != WorkerKind::kMip && (!seat.options.empty() || has_tree)) {
+        return std::unexpected(std::format(
+            "seat '{}': only a highs seat takes engine options and '{}'", seat.name, kTreeKey));
+    }
+    seat.kind = *kind;
+    return {};
+}
+
+// A HiGHS `seat`'s tree local search from `value`.
+std::expected<void, std::string> set_tree(WorkerConfig& seat, std::string_view value) {
+    const auto tree = lookup(kTreeModes, value);
+    if (!tree) {
+        return std::unexpected(std::format("'{}' takes both, fj or local-mip", kTreeKey));
+    }
+    if (seat.kind != WorkerKind::kMip) {
+        return std::unexpected(
+            std::format("seat '{}': only a highs seat takes '{}'", seat.name, kTreeKey));
+    }
+    seat.tree_local_search = *tree;
+    return {};
+}
+
+// One of the portfolio's own lines (`seed`, `like`, `worker`,
+// `tree_local_search`) for the newest seat; refused outside a seat, twice in
+// one seat, `like` after another line, or as its setter refuses it.
+std::expected<void, std::string> set_seat_key(Portfolio& portfolio, const OptionSetting& line,
+                                              SeatLines& seen) {
+    if (portfolio.seats.empty()) {
+        return std::unexpected(
+            std::format("'{}' belongs to a seat: put it after a '[seat]' header", line.name));
+    }
+    WorkerConfig& seat = portfolio.seats.back();
+    // The flag of a key that may come once; `like` is held to the first line.
+    bool* once = nullptr;
+    if (line.name == kSeedKey) {
+        once = &seen.seed;
+    } else if (line.name == kWorkerKey) {
+        once = &seen.worker;
+    } else if (line.name == kTreeKey) {
+        once = &seen.tree;
+    } else if (seen.any) {
+        return std::unexpected(
+            std::format("seat '{}': 'like' must be the seat's first line", seat.name));
+    }
+    if (once != nullptr && *once) {
+        return std::unexpected(std::format("seat '{}' has '{}' twice", seat.name, line.name));
+    }
+    std::expected<void, std::string> set;
+    if (line.name == kSeedKey) {
+        set = set_seed(seat, line.value);
+    } else if (line.name == kWorkerKey) {
+        set = set_worker(seat, line.value, seen.tree);
+    } else if (line.name == kTreeKey) {
+        set = set_tree(seat, line.value);
+    } else {
+        set = set_like(portfolio, line.value);
+    }
+    if (!set) {
+        return set;
+    }
+    if (once != nullptr) {
+        *once = true;
+    }
+    seen.any = true;
     return {};
 }
 
@@ -130,7 +252,7 @@ std::expected<Portfolio, std::string> parse_portfolio(std::string_view text) {
     Portfolio portfolio;
     // Where the next setting goes: the common options, then the newest seat's.
     std::vector<OptionSetting>* target = &portfolio.common;
-    bool seat_has_seed = false;
+    SeatLines seen;
     for (std::size_t line_number = 1; !text.empty(); ++line_number) {
         const std::size_t end = text.find('\n');
         const std::string_view line = text.substr(0, end);
@@ -147,21 +269,26 @@ std::expected<Portfolio, std::string> parse_portfolio(std::string_view text) {
                 return error(added.error());
             }
             target = &portfolio.seats.back().options;
-            seat_has_seed = false;
+            seen = {};
             continue;
         }
         auto parsed = setting(line);
         if (!parsed) {
             return error("expected 'name = value' or '[seat]'");
         }
-        if (parsed->name == kSeedKey) {
-            if (auto set = set_seed(portfolio, parsed->value, seat_has_seed); !set) {
+        if (parsed->name == kSeedKey || parsed->name == kLikeKey || parsed->name == kWorkerKey ||
+            parsed->name == kTreeKey) {
+            if (auto set = set_seat_key(portfolio, *parsed, seen); !set) {
                 return error(set.error());
             }
-            seat_has_seed = true;
             continue;
         }
+        if (!portfolio.seats.empty() && portfolio.seats.back().kind != WorkerKind::kMip) {
+            return error(std::format("seat '{}' is not a highs seat and takes no engine options",
+                                     portfolio.seats.back().name));
+        }
         target->push_back(std::move(*parsed));
+        seen.any = true;
     }
     return portfolio;
 }
@@ -188,7 +315,9 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config) {
     }
     // After each seat's own options, so they win over a seat's setting.
     for (WorkerConfig& seat : defaults.seats) {
-        seat.options.insert(seat.options.end(), config.common.begin(), config.common.end());
+        if (seat.kind == WorkerKind::kMip) {
+            seat.options.insert(seat.options.end(), config.common.begin(), config.common.end());
+        }
     }
     if (defaults.seats.empty()) {
         defaults.common.insert(defaults.common.end(), config.common.begin(), config.common.end());
@@ -196,7 +325,7 @@ Portfolio with_config(Portfolio defaults, const Portfolio& config) {
     return defaults;
 }
 
-std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t workers,
+std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t threads,
                                        int base_seed) {
     const WorkerConfig plain;
     const std::span<const WorkerConfig> seats =
@@ -205,60 +334,67 @@ std::vector<WorkerConfig> assign_seats(const Portfolio& portfolio, std::size_t w
     const std::int64_t stride =
         std::max(static_cast<std::int64_t>(seats.size()),
                  std::int64_t{std::ranges::max(seats, {}, &WorkerConfig::seed).seed} + 1);
-    std::vector<WorkerConfig> configs(workers);
-    for (std::size_t i = 0; i < workers; ++i) {
+    std::vector<WorkerConfig> configs(threads);
+    bool dual_assigned = false;
+    for (std::size_t i = 0; i < threads; ++i) {
         const WorkerConfig& seat = seats[i % seats.size()];
         const auto cycle = static_cast<std::int64_t>(i / seats.size());
         const std::int64_t seed = std::int64_t{base_seed} + seat.seed + (stride * cycle);
-        configs[i].name = seat.name;
-        configs[i].seed = wrap_seed(seed);
-        configs[i].row_permutation = static_cast<std::uint32_t>(i);
-        configs[i].options.reserve(portfolio.common.size() + seat.options.size());
-        configs[i].options.assign(portfolio.common.begin(), portfolio.common.end());
-        configs[i].options.insert(configs[i].options.end(), seat.options.begin(),
-                                  seat.options.end());
-    }
-    if (!configs.empty()) {
-        configs.front().dual_worker = true;
+        WorkerConfig& config = configs[i];
+        config.name = seat.name;
+        config.kind = seat.kind;
+        config.tree_local_search = seat.tree_local_search;
+        config.seed = wrap_seed(seed);
+        config.row_permutation = static_cast<std::uint32_t>(i);
+        if (seat.kind != WorkerKind::kMip) {
+            continue;
+        }
+        config.options.reserve(portfolio.common.size() + seat.options.size());
+        config.options.assign(portfolio.common.begin(), portfolio.common.end());
+        config.options.insert(config.options.end(), seat.options.begin(), seat.options.end());
+        config.dual_worker = !dual_assigned;
+        dual_assigned = true;
     }
     return configs;
 }
 
-void add_lns_workers(std::vector<WorkerConfig>& configs, std::size_t lns) {
-    for (WorkerConfig& config : std::span(configs).last(std::min(lns, configs.size()))) {
-        config.name = "lns";
-        config.kind = WorkerKind::kLns;
-        config.options.clear();
-        config.dual_worker = false;
-    }
+bool has_mip_worker(std::span<const WorkerConfig> configs) {
+    return std::ranges::any_of(
+        configs, [](const WorkerConfig& config) { return config.kind == WorkerKind::kMip; });
 }
 
-void add_default_seats(std::vector<WorkerConfig>& configs, std::size_t seats) {
-    if (configs.empty()) {
+void lns_to_default_seats(std::vector<WorkerConfig>& configs) {
+    const auto first = std::ranges::find(configs, WorkerKind::kMip, &WorkerConfig::kind);
+    if (first == configs.end()) {
         return;
     }
-    const WorkerConfig& first = configs.front();
-    for (WorkerConfig& config :
-         std::span(configs).subspan(1).last(std::min(seats, configs.size() - 1))) {
-        config.name = first.name;
-        config.kind = first.kind;
-        config.options = first.options;
-        config.dual_worker = false;
+    for (WorkerConfig& config : configs) {
+        if (config.kind == WorkerKind::kLns) {
+            config.name = first->name;
+            config.kind = WorkerKind::kMip;
+            config.options = first->options;
+            config.tree_local_search = first->tree_local_search;
+            config.dual_worker = false;
+        }
     }
 }
 
-void add_heuristic_workers(std::vector<WorkerConfig>& configs, std::size_t local_mip,
-                           std::size_t fj, int base_seed) {
-    configs.reserve(configs.size() + local_mip + fj);
-    const auto add = [&](std::size_t count, WorkerKind kind, std::string_view name) {
-        for (std::size_t k = 0; k < count; ++k) {
-            const std::int64_t seed =
-                std::int64_t{base_seed} + static_cast<std::int64_t>(configs.size());
-            configs.push_back({.name = std::string(name), .kind = kind, .seed = wrap_seed(seed)});
-        }
-    };
-    add(local_mip, WorkerKind::kLocalMip, "local-mip");
-    add(fj, WorkerKind::kFj, "fj");
+void drop_heuristic_workers(std::vector<WorkerConfig>& configs) {
+    std::erase_if(configs, [](const WorkerConfig& config) {
+        return config.kind == WorkerKind::kLocalMip || config.kind == WorkerKind::kFj;
+    });
+}
+
+double thread_memory_mb(double rows, double cols, double nonzeros) {
+    return std::max(1.0, (8.5e-4 * rows) + (7.6e-4 * cols) + (3.5e-5 * nonzeros));
+}
+
+std::size_t threads_within_memory(std::size_t threads, double per_thread_mb, double budget_mb) {
+    const double fit = std::floor(budget_mb / per_thread_mb);
+    if (!(fit >= 1.0)) {
+        return std::min<std::size_t>(threads, 1);
+    }
+    return fit >= static_cast<double>(threads) ? threads : static_cast<std::size_t>(fit);
 }
 
 }  // namespace mip_concurrent

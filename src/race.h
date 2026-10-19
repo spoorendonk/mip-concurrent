@@ -106,6 +106,12 @@ enum class WorkerKind {
     kLns,
 };
 
+// Which of FJ and LocalMIP a HiGHS worker runs inside its search below the
+// root node, when its `mip_local_search_freq` reaches the tree; at a root it
+// runs both (see `SeatLocalSearch`).  The paper's periodic-FJ and
+// periodic-LS seats run one each (mip-concurrent #67).
+enum class TreeLocalSearch : std::uint8_t { kBoth, kFj, kLocalMip };
+
 // What sets one worker apart from the others.  A settings portfolio fills one
 // per worker (see portfolio.h).
 struct WorkerConfig {
@@ -116,14 +122,15 @@ struct WorkerConfig {
     int seed = 0;
     // Applied on top of the engine's defaults, in order.
     std::vector<OptionSetting> options;
+    // A MIP worker's FJ and LocalMIP below the root (see `TreeLocalSearch`).
+    TreeLocalSearch tree_local_search = TreeLocalSearch::kBoth;
     // The worker's own log file; empty turns its output off.
     std::string log_file;
     // Whether this is the race's one MIP worker allowed dual reductions and
     // symmetry handling once bounds are shared: together, those of two
     // workers could cut off every optimal solution.  `assign_seats` marks
-    // the first worker and `add_lns_workers` unmarks one it converts; the
-    // worker adapter switches them off in every other MIP worker (see
-    // `confine_dual_reductions`).
+    // the first HiGHS worker; the worker adapter switches them off in every
+    // other MIP worker (see `confine_dual_reductions`).
     bool dual_worker = false;
     // Whether a MIP worker hands its bounds to the race's bound pool, when
     // the race shares bounds.  Every one does by default, the dual worker

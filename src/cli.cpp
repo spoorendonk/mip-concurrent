@@ -5,14 +5,19 @@
 #include <cmath>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace mip_concurrent {
 
@@ -116,8 +121,23 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
     if (arg == "--time-limit") {
         return set_seconds(cli.time_limit_s, arg, value);
     }
-    if (arg == "--workers") {
-        return set_count(cli.workers, arg, value, 1);
+    if (arg == "--threads") {
+        return set_count(cli.threads, arg, value, 1);
+    }
+    if (arg == "--memory-limit") {
+        const auto mb = parse_number<double>(value);
+        if (!mb || !std::isfinite(*mb) || *mb <= 0.0) {
+            return std::unexpected(
+                std::format("--memory-limit must be a positive number of MB, got '{}'", value));
+        }
+        cli.memory_limit_mb = mb;
+        return {};
+    }
+    if (arg == "--workers" || arg == "--lns" || arg == "--local-mip" || arg == "--fj") {
+        return std::unexpected(
+            std::format("{} is gone: --threads t takes the portfolio's first t entries, and a "
+                        "--config with 'worker =' seats sets another split",
+                        arg));
     }
     if (arg == "--seed") {
         const auto seed = parse_number<int>(value);
@@ -137,16 +157,6 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         cli.config_path = value;
     } else if (arg == "--log-dir") {
         cli.log_dir = value;
-    } else if (arg == "--lns") {
-        std::size_t lns = 0;
-        if (auto set = set_count(lns, arg, value, 0); !set) {
-            return set;
-        }
-        cli.lns = lns;
-    } else if (arg == "--local-mip") {
-        return set_count(cli.local_mip, arg, value, 0);
-    } else if (arg == "--fj") {
-        return set_count(cli.fj, arg, value, 0);
     } else if (arg == "--import-tries") {
         return set_count(cli.import_tries, arg, value, 0);
     } else {
@@ -156,14 +166,13 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 }
 
 // Sets what switch `arg`, an option without a value, names, and says whether
-// it was one.  `--no-heuristics` only sets `no_heuristics`: it wins over any
-// count, wherever it stands on the command line; `--integer-bounds-only`
-// only sets `integers_only`, checked against bound sharing once all are
-// read, as are `--confine-dual-reductions`, `--dual-worker-import-only` and
+// it was one.  `--integer-bounds-only` only sets `integers_only`, checked
+// against bound sharing once all are read, as are
+// `--confine-dual-reductions`, `--dual-worker-import-only` and
 // `--bound-import-any`.
-bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& integers_only) {
+bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
     if (arg == "--no-heuristics") {
-        no_heuristics = true;
+        cli.no_heuristics = true;
     } else if (arg == "--no-exchange") {
         cli.solution_exchange = false;
         cli.bound_sharing = BoundSharing::kOff;
@@ -195,14 +204,9 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& no_heuristics, bool& i
     return true;
 }
 
-// Reconciles the switches once every argument is read: `no_heuristics` and
-// `integers_only` imply what they set, and combinations the race cannot run
-// are refused.
-std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, bool integers_only) {
-    if (no_heuristics) {
-        cli.local_mip = 0;
-        cli.fj = 0;
-    }
+// Reconciles the switches once every argument is read: `integers_only`
+// implies what it sets, and combinations the race cannot run are refused.
+std::expected<void, std::string> reconcile(CliArgs& cli, bool integers_only) {
     // Refused: asked for bounds the race does not share.
     if (integers_only) {
         if (cli.bound_sharing == BoundSharing::kOff) {
@@ -229,13 +233,6 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
             "--dual-worker-import-only changes who shares bounds, which --no-bound-sharing and "
             "--no-exchange turn off");
     }
-    // Without solution exchange the default is 0, so only an explicit count
-    // can ask for LNS workers there.
-    if (!cli.solution_exchange && cli.lns.value_or(0) > 0) {
-        return std::unexpected(
-            "LNS workers only work on the pool's solutions, which --no-solution-exchange and "
-            "--no-exchange keep from every worker: drop --lns (or give --lns 0)");
-    }
     return {};
 }
 
@@ -243,8 +240,6 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool no_heuristics, boo
 
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
     CliArgs cli;
-    // Wins over any count, wherever it stands on the command line.
-    bool no_heuristics = false;
     bool integers_only = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
@@ -259,7 +254,7 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             cli.model_path = arg;
             continue;
         }
-        if (set_switch(cli, arg, no_heuristics, integers_only)) {
+        if (set_switch(cli, arg, integers_only)) {
             continue;
         }
         if (i + 1 == args.size()) {
@@ -272,28 +267,56 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (cli.model_path.empty()) {
         return std::unexpected("no model given");
     }
-    if (auto reconciled = reconcile(cli, no_heuristics, integers_only); !reconciled) {
+    if (auto reconciled = reconcile(cli, integers_only); !reconciled) {
         return std::unexpected(std::move(reconciled.error()));
     }
     return cli;
 }
 
-std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_threads) {
-    if (cli.workers == 0) {
-        cli.workers = std::max<std::size_t>(1, (std::size_t{hardware_threads} + 1) / 2);
+void resolve_threads(CliArgs& cli, std::size_t physical_cores) {
+    if (cli.threads == 0) {
+        cli.threads = std::max<std::size_t>(1, physical_cores);
     }
-    if (!cli.lns) {
-        const std::size_t slot = cli.workers >= 2 ? 1 : 0;
-        cli.lns = cli.solution_exchange ? slot : 0;
-        cli.default_seats = cli.solution_exchange ? 0 : slot;
+}
+
+std::size_t physical_cores() {
+    // (package, core) of every online CPU: an offline one has no topology.
+    std::vector<std::pair<long, long>> cores;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 4 || !name.starts_with("cpu") ||
+            !std::ranges::all_of(name.substr(3), [](char c) { return c >= '0' && c <= '9'; })) {
+            continue;
+        }
+        long package = -1;
+        long core = -1;
+        std::ifstream(entry.path() / "topology/physical_package_id") >> package;
+        std::ifstream(entry.path() / "topology/core_id") >> core;
+        if (package >= 0 && core >= 0) {
+            cores.emplace_back(package, core);
+        }
     }
-    if (*cli.lns >= cli.workers) {
-        return std::unexpected(std::format(
-            "--lns {} leaves no HiGHS worker of {}: LNS workers take the place of HiGHS seats, "
-            "and at least one must remain",
-            *cli.lns, cli.workers));
+    std::ranges::sort(cores);
+    const auto unique =
+        static_cast<std::size_t>(std::distance(cores.begin(), std::ranges::unique(cores).begin()));
+    if (unique > 0) {
+        return unique;
     }
-    return {};
+    return std::max(1U, std::thread::hardware_concurrency());
+}
+
+std::optional<double> available_memory_mb() {
+    std::ifstream meminfo("/proc/meminfo");
+    std::string key;
+    double kb = 0.0;
+    std::string unit;
+    while (meminfo >> key >> kb >> unit) {
+        if (key == "MemAvailable:") {
+            return kb / 1024.0;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace mip_concurrent

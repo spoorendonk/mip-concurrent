@@ -115,13 +115,10 @@ std::string last_value(const std::vector<OptionSetting>& options, std::string_vi
     return value;
 }
 
-std::vector<WorkerConfig> built_in_race(std::size_t workers, std::size_t lns) {
+std::vector<WorkerConfig> built_in_race(std::size_t threads) {
     auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
     REQUIRE(portfolio.has_value());
-    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, workers, 0);
-    mip_concurrent::add_lns_workers(configs, lns);
-    mip_concurrent::add_heuristic_workers(configs, 1, 1, 0);
-    return configs;
+    return mip_concurrent::assign_seats(*portfolio, threads, 0);
 }
 
 }  // namespace
@@ -190,27 +187,27 @@ TEST_CASE("switched off, no dual presolve rule is logged on bundled LPs", "[high
     CHECK(fired > 0);
 }
 
-TEST_CASE("only the first worker is the dual worker", "[portfolio][highs]") {
-    for (std::size_t workers = 1; workers <= 10; ++workers) {
-        for (const std::size_t lns : {std::size_t{0}, std::size_t{1}, workers}) {
-            INFO("workers " << workers << ", lns " << lns);
-            const std::vector<WorkerConfig> configs = built_in_race(workers, lns);
-            const auto dual = std::ranges::count_if(configs, &WorkerConfig::dual_worker);
-            if (lns < workers) {
-                CHECK(dual == 1);
-                CHECK(configs.front().dual_worker);
-                CHECK(configs.front().kind == WorkerKind::kMip);
-                CHECK(configs.front().name == "default");
-            } else {
-                CHECK(dual == 0);
-            }
-        }
+TEST_CASE("only the first HiGHS worker is the dual worker", "[portfolio][highs]") {
+    for (std::size_t threads = 1; threads <= 30; ++threads) {
+        INFO("threads " << threads);
+        const std::vector<WorkerConfig> configs = built_in_race(threads);
+        CHECK(std::ranges::count_if(configs, &WorkerConfig::dual_worker) == 1);
+        CHECK(configs.front().dual_worker);
+        CHECK(configs.front().kind == WorkerKind::kMip);
+        CHECK(configs.front().name == "default");
     }
+    // A list that starts with an LNS worker: the first HiGHS seat is it.
+    const auto lns_first = mip_concurrent::parse_portfolio("[lns]\nworker = lns\n[a]\n[b]\n");
+    REQUIRE(lns_first.has_value());
+    const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*lns_first, 3, 0);
+    CHECK_FALSE(configs[0].dual_worker);
+    CHECK(configs[1].dual_worker);
+    CHECK_FALSE(configs[2].dual_worker);
 }
 
 TEST_CASE("confined workers keep their own presolve rules off and lose symmetry",
           "[portfolio][highs]") {
-    std::vector<WorkerConfig> configs = built_in_race(8, 1);
+    std::vector<WorkerConfig> configs = built_in_race(10);
     const std::vector<WorkerConfig> seats = configs;
     mip_concurrent::confine_dual_reductions(configs, mip_concurrent::DualConfinement::kAll);
     REQUIRE(configs.size() == seats.size());
@@ -231,8 +228,8 @@ TEST_CASE("confined workers keep their own presolve rules off and lose symmetry"
             CHECK(expected == (114688 | kDualPresolveRules));
         }
     }
-    // Seven seats are MIP workers and one of them the dual worker.
-    CHECK(confined == 6);
+    // Eight of the ten are MIP workers and one of them the dual worker.
+    CHECK(confined == 7);
 
     // The value a seat runs with is its last, and a common one counts too.
     std::vector<WorkerConfig> twice(2);

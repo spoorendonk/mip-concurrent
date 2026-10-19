@@ -555,7 +555,9 @@ TEST_CASE("a race without solution exchange only records the workers' solutions"
     INFO(name);
     const HighsLp model = read(kInstancesDir + "/" + name + ".mps");
     std::vector<WorkerConfig> configs = seeded_configs(3);
-    mip_concurrent::add_heuristic_workers(configs, 1, 1, 0);
+    configs.push_back(
+        {.name = "local-mip", .kind = mip_concurrent::WorkerKind::kLocalMip, .seed = 3});
+    configs.push_back({.name = "fj", .kind = mip_concurrent::WorkerKind::kFj, .seed = 4});
     for (WorkerConfig& config : configs) {
         config.reads_pool = false;
     }

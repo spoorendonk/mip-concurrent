@@ -1,0 +1,56 @@
+# The race's split before mip-concurrent #67, as a portfolio for the plan's
+# binary: the bench arm stage4-split7 runs it at 10 threads.  The built-in
+# portfolio of 03b3c3e at --workers 8 (its default --lns 1, --local-mip 1,
+# --fj 1): seven HiGHS seats with the options they had then, an LNS worker in
+# the eighth seat's place, then the LocalMIP and FJ workers.  The seeds are
+# the same (each entry's index), and so are the row permutations (each
+# thread's index).
+
+mip_local_search_freq = 0
+
+[default]
+
+[feasibility]
+mip_heuristic_effort = 0.2
+mip_allow_cut_separation_at_nodes = false
+mip_pscost_minreliable = 0
+mip_local_search_freq = 20
+
+[no-presolve]
+presolve = off
+mip_heuristic_fj_effort = 0
+mip_heuristic_fpr_effort = 0
+mip_heuristic_local_mip_effort = 0
+
+[default-2]
+mip_heuristic_fj_effort = 0
+mip_heuristic_fpr_effort = 0
+mip_heuristic_local_mip_effort = 0
+
+[light-separation]
+mip_allow_cut_separation_at_nodes = false
+presolve_rule_off = 114688
+mip_allow_restart = false
+mip_heuristic_fj_effort = 0
+mip_heuristic_fpr_effort = 0
+mip_heuristic_local_mip_effort = 0
+
+[feasibility-2]
+like = feasibility
+
+[heuristic-heavy]
+mip_heuristic_effort = 0.5
+mip_heuristic_run_zi_round = true
+mip_heuristic_run_shifting = true
+mip_heuristic_fj_effort = 0
+mip_heuristic_fpr_effort = 0
+mip_heuristic_local_mip_effort = 0
+
+[lns]
+worker = lns
+
+[local-mip]
+worker = local-mip
+
+[fj]
+worker = fj

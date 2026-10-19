@@ -46,6 +46,7 @@ INSTANCES = os.environ.get(
 )
 PATCHED = os.path.join(BUILD, "bin", "highs")
 RACE = os.path.join(BUILD, "mip-concurrent")
+SPLIT7 = os.path.join(HERE, "configs", "split7.txt")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
 HARNESS_ARMS = ("all", "vanilla")
@@ -70,6 +71,7 @@ RACE_ARMS = (
     "stage4-noexchange",
     "stage4-noseatls",
     "stage4-nohpresolve",
+    "stage4-split7",
 )
 
 
@@ -297,7 +299,7 @@ class DryRun(StagesCase):
             "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive"
             " stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds"
             " stage4-importany stage4-nosolx stage4-noexchange"
-            " stage4-noseatls stage4-nohpresolve",
+            " stage4-noseatls stage4-nohpresolve stage4-split7",
             proc.stdout.splitlines(),
         )
 
@@ -340,6 +342,7 @@ class DryRun(StagesCase):
                 ("3", ["--no-exchange"]),
                 ("3", ["--no-seat-local-search"]),
                 ("3", ["--no-heuristic-presolve"]),
+                ("3", ["--config", SPLIT7]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -355,8 +358,9 @@ class DryRun(StagesCase):
                     model,
                     "--time-limit",
                     "7",
-                    "--workers",
-                    "5",
+                    # This build takes the portfolio's first 5 + 2 entries.
+                    "--threads",
+                    "7",
                     "--seed",
                     seed,
                     *extra,
@@ -599,7 +603,29 @@ class Resume(StagesCase):
         self.assertEqual(set(arms), {*HARNESS_ARMS, *RACE_ARMS})
         for arm, threads in zip(
             RACE_ARMS,
-            (10, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10),
+            (
+                10,
+                8,
+                8,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+                10,
+            ),
             strict=True,
         ):
             record = arms[arm]

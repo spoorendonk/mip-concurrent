@@ -1,6 +1,7 @@
 // The built-in portfolio against the linked HiGHS: every seat's options exist
-// and take their values, the mip-heuristics chain runs in three seats only,
-// and eight workers on the eight seats each solve a bundled model.
+// and take their values, the first 10, 16 and 24 entries are #67's plan, the
+// mip-heuristics chain runs in the default and feasibility seats only, and
+// eight workers on the first eight entries each solve a bundled model.
 
 #include "feasibility.h"
 #include "Highs.h"
@@ -24,6 +25,7 @@
 using mip_concurrent::OptionSetting;
 using mip_concurrent::Portfolio;
 using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerKind;
 using mip_concurrent::WorkerResult;
 using mip_concurrent::WorkerStatus;
 
@@ -55,24 +57,84 @@ bool runs_chain(const WorkerConfig& seat) {
 
 }  // namespace
 
-TEST_CASE("the built-in portfolio's eight seats are valid HiGHS options", "[portfolio][highs]") {
+TEST_CASE("the built-in portfolio's seats are valid HiGHS options", "[portfolio][highs]") {
     const Portfolio portfolio = built_in();
     // FJ and LocalMIP at every seat's roots (#66).
     REQUIRE(portfolio.common.size() == 1);
     CHECK(portfolio.common[0].name == "mip_local_search_freq");
     CHECK(portfolio.common[0].value == "0");
     CHECK(mip_concurrent::check_options(portfolio.common).has_value());
-    std::vector<std::string> names;
     for (const WorkerConfig& seat : portfolio.seats) {
         INFO(seat.name);
-        names.push_back(seat.name);
         const auto checked = mip_concurrent::check_options(seat.options);
         INFO((checked ? std::string() : checked.error()));
         CHECK(checked.has_value());
+        if (seat.kind != WorkerKind::kMip) {
+            CHECK(seat.options.empty());
+        }
     }
-    CHECK(names == std::vector<std::string>{"default", "feasibility", "no-presolve", "default-2",
-                                            "light-separation", "feasibility-2", "heuristic-heavy",
-                                            "fast-branching"});
+}
+
+namespace {
+
+std::string_view kind_name(WorkerKind kind) {
+    switch (kind) {
+        case WorkerKind::kMip:
+            return "highs";
+        case WorkerKind::kLns:
+            return "lns";
+        case WorkerKind::kLocalMip:
+            return "local-mip";
+        case WorkerKind::kFj:
+            return "fj";
+    }
+    return "?";
+}
+
+// The first `threads` entries of the built-in list, as "name/kind".
+std::vector<std::string> first_entries(std::size_t threads) {
+    std::vector<std::string> entries;
+    for (const WorkerConfig& config : mip_concurrent::assign_seats(built_in(), threads, 0)) {
+        entries.push_back(config.name + "/" + std::string(kind_name(config.kind)));
+    }
+    return entries;
+}
+
+// The confirmed plan of mip-concurrent #67, by thread count.
+const std::vector<std::string> kPaperTen = {"default/highs",       "light-separation/highs",
+                                            "feasibility/highs",   "feasibility-2/highs",
+                                            "no-presolve/highs",   "periodic-fj/highs",
+                                            "periodic-ls/highs",   "heuristic-heavy/highs",
+                                            "local-mip/local-mip", "lns/lns"};
+const std::vector<std::string> kScipSix = {
+    "fast-branching/highs",   "default-2/highs", "lns-improver/highs",
+    "heavy-separation/highs", "lns-2/lns",       "local-mip-2/local-mip"};
+const std::vector<std::string> kCopiesEight = {
+    "default-3/highs",         "feasibility-3/highs",
+    "no-presolve-2/highs",     "light-separation-2/highs",
+    "periodic-fj-2/highs",     "periodic-ls-2/highs",
+    "heuristic-heavy-2/highs", "lns-3/lns"};
+
+}  // namespace
+
+TEST_CASE("10 threads: the paper's eight seats, ReXiLS and ReXiLNS", "[portfolio][highs]") {
+    CHECK(first_entries(10) == kPaperTen);
+}
+
+TEST_CASE("16 threads add SCIP's extra seats, a second LNS and LocalMIP", "[portfolio][highs]") {
+    std::vector<std::string> expected = kPaperTen;
+    expected.insert(expected.end(), kScipSix.begin(), kScipSix.end());
+    CHECK(first_entries(16) == expected);
+}
+
+TEST_CASE("24 threads add copies of the paper's seats and a third LNS", "[portfolio][highs]") {
+    std::vector<std::string> expected = kPaperTen;
+    expected.insert(expected.end(), kScipSix.begin(), kScipSix.end());
+    expected.insert(expected.end(), kCopiesEight.begin(), kCopiesEight.end());
+    CHECK(first_entries(24) == expected);
+    CHECK(built_in().seats.size() == 24);
+    // Past the list, the cycle starts again with the default seat.
+    CHECK(first_entries(25).back() == "default/highs");
 }
 
 TEST_CASE("the built-in seats set exactly their documented options", "[portfolio][highs]") {
@@ -88,50 +150,83 @@ TEST_CASE("the built-in seats set exactly their documented options", "[portfolio
                                  {"mip_allow_cut_separation_at_nodes", "false"},
                                  {"mip_pscost_minreliable", "0"},
                                  {"mip_local_search_freq", "20"}};
-    const std::vector<std::pair<std::string, Options>> expected = {
+    const Options light_separation = with_chain_off({{"mip_allow_cut_separation_at_nodes", "false"},
+                                                     {"presolve_rule_off", "114688"},
+                                                     {"mip_allow_restart", "false"}});
+    const Options no_presolve = with_chain_off({{"presolve", "off"}});
+    const Options periodic = with_chain_off({{"mip_local_search_freq", "20"}});
+    const Options heuristic_heavy = with_chain_off({{"mip_heuristic_effort", "0.5"},
+                                                    {"mip_heuristic_run_zi_round", "true"},
+                                                    {"mip_heuristic_run_shifting", "true"}});
+    using mip_concurrent::TreeLocalSearch;
+    struct Seat {
+        std::string name;
+        Options options;
+        TreeLocalSearch tree = TreeLocalSearch::kBoth;
+    };
+    const std::vector<Seat> expected = {
         {"default", {}},
+        {"light-separation", light_separation},
         {"feasibility", feasibility},
-        {"no-presolve", with_chain_off({{"presolve", "off"}})},
-        {"default-2", chain_off},
-        {"light-separation", with_chain_off({{"mip_allow_cut_separation_at_nodes", "false"},
-                                             {"presolve_rule_off", "114688"},
-                                             {"mip_allow_restart", "false"}})},
         {"feasibility-2", feasibility},
-        {"heuristic-heavy", with_chain_off({{"mip_heuristic_effort", "0.5"},
-                                            {"mip_heuristic_run_zi_round", "true"},
-                                            {"mip_heuristic_run_shifting", "true"}})},
+        {"no-presolve", no_presolve},
+        {"periodic-fj", periodic, TreeLocalSearch::kFj},
+        {"periodic-ls", periodic, TreeLocalSearch::kLocalMip},
+        {"heuristic-heavy", heuristic_heavy},
+        {"local-mip", {}},
+        {"lns", {}},
         {"fast-branching",
          with_chain_off({{"mip_pscost_minreliable", "0"}, {"mip_detect_symmetry", "false"}})},
+        {"default-2", chain_off},
+        {"lns-improver", with_chain_off({{"mip_heuristic_effort", "0.25"},
+                                         {"mip_allow_cut_separation_at_nodes", "false"}})},
+        {"heavy-separation", with_chain_off({{"mip_pscost_minreliable", "16"},
+                                             {"mip_lp_age_limit", "20"},
+                                             {"mip_pool_age_limit", "60"},
+                                             {"mip_pool_soft_limit", "20000"}})},
+        {"lns-2", {}},
+        {"local-mip-2", {}},
+        {"default-3", {}},
+        {"feasibility-3", feasibility},
+        {"no-presolve-2", no_presolve},
+        {"light-separation-2", light_separation},
+        {"periodic-fj-2", periodic, TreeLocalSearch::kFj},
+        {"periodic-ls-2", periodic, TreeLocalSearch::kLocalMip},
+        {"heuristic-heavy-2", heuristic_heavy},
+        {"lns-3", {}},
     };
     const Portfolio portfolio = built_in();
     REQUIRE(portfolio.seats.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const WorkerConfig& seat = portfolio.seats[i];
         INFO(seat.name);
-        CHECK(seat.name == expected[i].first);
+        CHECK(seat.name == expected[i].name);
         CHECK(std::cmp_equal(seat.seed, i));
+        CHECK(seat.tree_local_search == expected[i].tree);
         Options actual;
         actual.reserve(seat.options.size());
         for (const OptionSetting& option : seat.options) {
             actual.emplace_back(option.name, option.value);
         }
-        CHECK(actual == expected[i].second);
+        CHECK(actual == expected[i].options);
     }
 }
 
-TEST_CASE("the built-in portfolio runs the chain in three seats", "[portfolio][highs]") {
+TEST_CASE("the built-in portfolio runs the chain in the default and feasibility seats",
+          "[portfolio][highs]") {
     std::vector<std::string> chain;
     for (const WorkerConfig& seat : built_in().seats) {
-        if (runs_chain(seat)) {
+        if (seat.kind == WorkerKind::kMip && runs_chain(seat)) {
             chain.push_back(seat.name);
         }
     }
-    CHECK(chain == std::vector<std::string>{"default", "feasibility", "feasibility-2"});
+    CHECK(chain == std::vector<std::string>{"default", "feasibility", "feasibility-2", "default-3",
+                                            "feasibility-3"});
     // The first seat is the single-thread baseline: HiGHS's defaults.
     CHECK(built_in().seats.front().options.empty());
 }
 
-TEST_CASE("eight workers on the built-in seats race flugpl to optimality",
+TEST_CASE("eight workers on the built-in list's first entries race flugpl to optimality",
           "[portfolio][highs][race]") {
     const auto model = mip_concurrent::read_model(kInstancesDir + "/flugpl.mps");
     REQUIRE(model.has_value());

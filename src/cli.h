@@ -13,10 +13,9 @@
 namespace mip_concurrent {
 
 inline constexpr std::string_view kUsage =
-    "usage: mip-concurrent <model> [--time-limit s] [--workers k] [--seed s]\n"
-    "                      [--config file] [--log-dir dir]\n"
-    "                      [--mip-rel-gap g] [--mip-abs-gap g]\n"
-    "                      [--lns n] [--local-mip n] [--fj n] [--no-heuristics]\n"
+    "usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]\n"
+    "                      [--memory-limit mb] [--config file] [--log-dir dir]\n"
+    "                      [--mip-rel-gap g] [--mip-abs-gap g] [--no-heuristics]\n"
     "                      [--no-exchange] [--no-solution-exchange] [--no-bound-sharing]\n"
     "                      [--integer-bounds-only]\n"
     "                      [--bound-import-any]\n"
@@ -29,33 +28,33 @@ inline constexpr std::string_view kUsage =
     "                      [--local-mip-effort e] [--local-mip-patience p]\n"
     "\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
-    "  --workers k     solver threads: the portfolio's first k seats, cycling when k\n"
-    "                  exceeds them, the last --lns of them LNS workers (default: half\n"
-    "                  the hardware threads)\n"
+    "  --threads t     the portfolio's first t entries, a thread each: HiGHS seats,\n"
+    "                  LocalMIP and LNS workers in one priority list, cycling with new\n"
+    "                  seeds past its end (the built-in list's 24 entries are in the\n"
+    "                  README); warns above the physical cores (default: the physical\n"
+    "                  cores)\n"
     "  --seed s        base random seed; each seat adds its own offset (default: 0)\n"
-    "  --config file   a portfolio: '[seat]' sections of 'name = value' engine options,\n"
-    "                  replacing the built-in seats, with options before the first\n"
-    "                  section shared by its seats; a file without sections overrides\n"
-    "                  every built-in seat with its options\n"
+    "  --memory-limit mb\n"
+    "                  drop trailing entries until each thread's estimated memory\n"
+    "                  fits in mb megabytes, at least one thread kept (default: the\n"
+    "                  memory available at the start)\n"
+    "  --config file   a portfolio: '[seat]' sections of 'name = value' engine options\n"
+    "                  and 'worker = highs | lns | local-mip | fj', replacing the\n"
+    "                  built-in list, with options before the first section shared by\n"
+    "                  its HiGHS seats; a file without sections overrides every\n"
+    "                  built-in HiGHS seat with its options\n"
     "  --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)\n"
     "  --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option\n"
     "                  (default: 1e-4); a config may not set it per seat\n"
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
-    "  --lns n         LNS workers in place of the last n of the k seats, so at least\n"
-    "                  one HiGHS worker remains (default: 1 when k is 2 or more and\n"
-    "                  solutions are exchanged, else 0)\n"
-    "  --local-mip n   LocalMIP worker threads beside the k workers (default: 1)\n"
-    "  --fj n          FJ worker threads, LocalMIP once the race has a solution\n"
-    "                  (default: 1)\n"
-    "  --no-heuristics neither LocalMIP nor FJ, whatever --local-mip and --fj say;\n"
-    "                  LNS workers stay (--lns 0 drops them)\n"
+    "  --no-heuristics drop the LocalMIP and FJ workers among the t entries, so fewer\n"
+    "                  threads run; LNS workers stay\n"
     "  --no-solution-exchange\n"
     "                  the paper's ablation without solution exchange: every worker\n"
     "                  still publishes to the pool, the race's record, but none reads\n"
     "                  it (HiGHS imports no solution and no cutoff, LocalMIP and FJ\n"
-    "                  restart from their own best); the LNS seat a default HiGHS seat\n"
-    "                  instead, so the thread count stays; a usage error with --lns\n"
-    "                  above 0\n"
+    "                  restart from their own best); each LNS entry a default HiGHS\n"
+    "                  seat instead, so the thread count stays\n"
     "  --no-bound-sharing, --no-bound-exchange\n"
     "                  the paper's ablation without bound exchange: the HiGHS workers\n"
     "                  share no variable bounds, and every one keeps its dual presolve\n"
@@ -93,8 +92,9 @@ inline constexpr std::string_view kUsage =
     "  --no-seat-local-search\n"
     "                  no FJ and LocalMIP inside the HiGHS workers' own searches:\n"
     "                  by default every built-in seat runs them before each root\n"
-    "                  node, and the feasibility seats also every 20 levels of the\n"
-    "                  tree, as SCIP's B&B seats do (HiGHS's mip_local_search_freq)\n"
+    "                  node, and the feasibility and periodic seats also every 20\n"
+    "                  levels of the tree, as SCIP's B&B seats do (HiGHS's\n"
+    "                  mip_local_search_freq)\n"
     "  --no-heuristic-presolve\n"
     "                  the LocalMIP and FJ workers search the original model as it\n"
     "                  is (default: minimally presolved, fixed columns removed and\n"
@@ -179,25 +179,23 @@ inline constexpr std::string_view kUsage =
 struct CliArgs {
     std::string model_path;
     double time_limit_s = std::numeric_limits<double>::infinity();
-    // Solver threads, HiGHS and LNS workers together; 0 until
-    // `resolve_counts`.
-    std::size_t workers = 0;
-    // Of `workers`, the LNS workers; unset until `resolve_counts`.
-    std::optional<std::size_t> lns;
+    // The portfolio's first `threads` entries; 0 until `resolve_threads`.
+    std::size_t threads = 0;
+    // The memory the race's threads may take, in MB; unset: what the
+    // machine has available at the start.
+    std::optional<double> memory_limit_mb;
     int seed = 0;
     std::string config_path;
     std::string log_dir;
     GapLimits gaps;
     HeuristicSettings heuristics;
-    // Heuristic worker threads beside the HiGHS workers.
-    std::size_t local_mip = 1;
-    std::size_t fj = 1;
+    // Whether the LocalMIP and FJ entries are dropped
+    // (`drop_heuristic_workers`).
+    bool no_heuristics = false;
     // Whether the workers read the pool's solutions
     // (`WorkerConfig::reads_pool`); every worker publishes to it either way.
+    // Off, each LNS entry is a default seat (`lns_to_default_seats`).
     bool solution_exchange = true;
-    // Of the k seats, those that take the first seat's settings in place of
-    // an LNS worker's (`add_default_seats`); set by `resolve_counts`.
-    std::size_t default_seats = 0;
     // Which variable bounds the HiGHS workers share.
     BoundSharing bound_sharing = BoundSharing::kAll;
     // Which dual reductions bound sharing confines to the dual worker.
@@ -221,12 +219,16 @@ struct CliArgs {
 // `args` excludes the program name.
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args);
 
-// Resolves what `parse_args` leaves to the machine: `workers`, when not
-// given, to half of `hardware_threads` (at least 1), and `lns`, when not
-// given, to 1 when there are two workers or more and solutions are
-// exchanged, else to 0; without solution exchange that seat is a default
-// seat (`default_seats` 1) instead.  Refuses an `lns` that leaves no HiGHS
-// worker.
-std::expected<void, std::string> resolve_counts(CliArgs& cli, unsigned hardware_threads);
+// Resolves `threads`, when not given, to `physical_cores`, at least 1.
+void resolve_threads(CliArgs& cli, std::size_t physical_cores);
+
+// The machine's physical cores, distinct (package, core) pairs of its online
+// CPUs as Linux's sysfs lists them; without that, the hardware threads, at
+// least 1.
+std::size_t physical_cores();
+
+// The memory available for new work, in MB, Linux's MemAvailable; unset
+// where it cannot be read.
+std::optional<double> available_memory_mb();
 
 }  // namespace mip_concurrent

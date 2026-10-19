@@ -9,7 +9,9 @@
 #include "highs_worker.h"
 #include "instances.h"
 #include "race.h"
+#include "small_models.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <vector>
 
 using mip_concurrent::SeatLocalSearch;
+using mip_concurrent::TreeLocalSearch;
 using mip_concurrent::WorkerConfig;
 using mip_concurrent::WorkerKind;
 
@@ -210,7 +213,7 @@ TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only bett
     HighsLocalSearchHook hook;
     hook.run = [&](const HighsLp& presolved, const std::vector<double>& lower,
                    const std::vector<double>& upper, const std::vector<double>& incumbent,
-                   HighsInt /*depth*/, const std::function<bool()>& stopped,
+                   HighsInt depth, const std::function<bool()>& stopped,
                    const std::function<bool(const std::vector<double>&, bool)>& submit) {
         if (!search) {
             search = std::make_unique<SeatLocalSearch>(0, kFeasTol, kSmallMatrixValue);
@@ -223,7 +226,7 @@ TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only bett
                                                             : objective(presolved, incumbent)});
             return submit(x, local_mip);
         };
-        search->run(presolved, lower, upper, incumbent, stopped, recording);
+        search->run(presolved, lower, upper, incumbent, depth, stopped, recording);
     };
     const HighsLocalSearchHook after = solve(model, 0, std::move(hook), 1);
     CHECK(after.root_calls >= 1);
@@ -249,7 +252,7 @@ TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][lo
     const std::function<bool()> never = [] { return false; };
     std::jthread([&] {
         SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, keep);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never, keep);
         REQUIRE_FALSE(found.empty());
         // A box around FJ's first solution over every other column: a node
         // of a tree that solution lies in.
@@ -261,7 +264,7 @@ TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][lo
             upper[j] = anchor[j];
         }
         found.clear();
-        search.run(model, lower, upper, {}, never, keep);
+        search.run(model, lower, upper, {}, /*depth=*/0, never, keep);
         REQUIRE_FALSE(found.empty());
         for (const std::vector<double>& x : found) {
             CHECK(is_feasible(model, x));
@@ -270,6 +273,45 @@ TEST_CASE("SeatLocalSearch searches within the bounds it is handed", "[highs][lo
             }
         }
     }).join();
+}
+
+TEST_CASE("SeatLocalSearch runs one heuristic below the root when its tree mode says so",
+          "[highs][local-search]") {
+    // At a root both run, whatever the mode; at depth 1 the periodic-FJ
+    // seat's mode runs FJ alone and the periodic-LS seat's LocalMIP alone.
+    // x + y in [3, 10], minimised: FJ finds a point at once.
+    const HighsLp model = two_integer_mip(ObjSense::kMinimize, 3.0, 10.0, 10.0);
+    const std::function<bool()> never = [] { return false; };
+    // Which heuristic offered each solution, and the first one offered.
+    const auto sources = [&](TreeLocalSearch tree, HighsInt depth,
+                             const std::vector<double>& incumbent, std::vector<double>* first) {
+        std::vector<bool> by_local_mip;
+        const std::function<bool(const std::vector<double>&, bool)> keep =
+            [&](const std::vector<double>& x, bool local_mip) {
+                if (first != nullptr && by_local_mip.empty()) {
+                    *first = x;
+                }
+                by_local_mip.push_back(local_mip);
+                return true;
+            };
+        std::jthread([&] {
+            SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue, tree);
+            search.run(model, model.col_lower_, model.col_upper_, incumbent, depth, never, keep);
+        }).join();
+        return by_local_mip;
+    };
+    std::vector<double> fj_solution;
+    const std::vector<bool> root = sources(TreeLocalSearch::kLocalMip, 0, {}, &fj_solution);
+    REQUIRE_FALSE(root.empty());
+    CHECK_FALSE(root.front());
+
+    const std::vector<bool> fj = sources(TreeLocalSearch::kFj, 1, {}, nullptr);
+    REQUIRE_FALSE(fj.empty());
+    CHECK(std::ranges::none_of(fj, std::identity{}));
+
+    // LocalMIP alone, from FJ's solution as the incumbent: FJ offers nothing.
+    CHECK(std::ranges::all_of(sources(TreeLocalSearch::kLocalMip, 1, fj_solution, nullptr),
+                              std::identity{}));
 }
 
 TEST_CASE("SeatLocalSearch skips LocalMIP once stopped", "[highs][local-search]") {
@@ -283,7 +325,7 @@ TEST_CASE("SeatLocalSearch skips LocalMIP once stopped", "[highs][local-search]"
     const std::function<bool()> always = [] { return true; };
     std::jthread([&] {
         SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
-        search.run(model, model.col_lower_, model.col_upper_, {}, always, keep);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, always, keep);
     }).join();
     CHECK(by_local_mip.size() <= 1);
     for (const bool local_mip : by_local_mip) {
@@ -306,10 +348,12 @@ TEST_CASE("SeatLocalSearch's stop ends the call it lands in and every later one"
                 search.stop();
                 return true;
             };
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, stop_at_first);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never,
+                   stop_at_first);
         CHECK(submits == 1);
         // Stopped, a later call searches nothing.
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, stop_at_first);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never,
+                   stop_at_first);
         CHECK(submits == 1);
     }).join();
     // Stopped before its first call.
@@ -322,7 +366,7 @@ TEST_CASE("SeatLocalSearch's stop ends the call it lands in and every later one"
     std::jthread([&] {
         SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
         search.stop();
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, count);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never, count);
     }).join();
     CHECK(submits == 0);
 }
@@ -345,10 +389,12 @@ TEST_CASE("SeatLocalSearch's stop from another thread ends a running call",
                 }
                 return true;
             };
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, stopped_elsewhere);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never,
+                   stopped_elsewhere);
         // The call submits once either way; that the stop landed shows in a
         // later call, which an unstopped search would submit from.
-        search.run(model, model.col_lower_, model.col_upper_, {}, never, stopped_elsewhere);
+        search.run(model, model.col_lower_, model.col_upper_, {}, /*depth=*/0, never,
+                   stopped_elsewhere);
     }).join();
     CHECK(submits == 1);
 }

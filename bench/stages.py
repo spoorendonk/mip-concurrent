@@ -29,9 +29,10 @@ campaign that ran binaries and scripts out of `build/` would lose them
 mid-run; the staged copies also pin which binary each arm was measured with,
 and a resume refuses an arm whose binary changed.
 
-Every arm gets the same threads per solve: a race is `--workers` HiGHS
-seats plus LocalMIP and FJ, one thread each, and the HiGHS arms run with
-`threads` set to that sum, so a single HiGHS and the race are compared at
+Every arm gets the same threads per solve: a race is `--workers` + 2
+threads (before mip-concurrent #67, `--workers` HiGHS seats plus LocalMIP
+and FJ; since, `--threads`, the first entries of its portfolio's priority
+list), and the HiGHS arms run with `threads` set to that sum, so a single HiGHS and the race are compared at
 equal threads.  Equal threads are not equal busy threads: a race keeps
 every thread busy, a HiGHS arm one search worker (and `all` its heuristics
 on all its threads in bursts), and an ablation without the heuristic
@@ -83,10 +84,11 @@ DEFAULT_LOCK = "/tmp/bench.lock"
 # option on the patched one and so runs its shipped defaults.  In this order,
 # as the harness runs them.
 HARNESS_ARMS = ("all", "vanilla")
-# Race arms: mip-concurrent's flags beyond the model, the limit, --workers
-# and --seed.  The default race adds one LocalMIP and one FJ thread, and from
-# Stage 3 on puts an LNS worker in the last of the --workers seats, so its
-# thread count stays --workers + 2.
+# Race arms: mip-concurrent's flags beyond the model, the limit, the thread
+# count and --seed.  Every race runs --workers + 2 threads: before #67 the
+# --workers seats (from Stage 3 on the last of them an LNS worker) plus one
+# LocalMIP and one FJ thread; since, the portfolio's first --workers + 2
+# entries (`race_command`).
 STAGE_ARMS = {
     "stage1": (),
     "stage1-noexchange": ("--no-exchange", "--no-heuristics"),
@@ -107,6 +109,9 @@ STAGE_ARMS = {
     "stage4-noexchange": ("--no-exchange",),
     "stage4-noseatls": ("--no-seat-local-search",),
     "stage4-nohpresolve": ("--no-heuristic-presolve",),
+    # mip-concurrent #67: the split before the seat plan, 7 HiGHS seats, LNS,
+    # LocalMIP and FJ, as a portfolio of the plan's binary.
+    "stage4-split7": ("--config", os.path.join(REPO, "bench", "configs", "split7.txt")),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -143,6 +148,7 @@ COMPARISONS = (
     ("stage4", "stage4-noexchange"),
     ("stage4", "stage4-noseatls"),
     ("stage4", "stage4-nohpresolve"),
+    ("stage4", "stage4-split7"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -770,16 +776,37 @@ def run_race(
     return True
 
 
+_TAKES_THREADS: dict[str, bool] = {}
+
+
+def takes_threads(binary: str) -> bool:
+    """Whether `binary` takes `--threads`, the portfolio's first entries
+    (mip-concurrent #67); an older one takes `--workers` HiGHS seats beside
+    its LocalMIP and FJ threads.  Read from its usage, once per binary."""
+    if binary not in _TAKES_THREADS:
+        usage = subprocess.run(
+            [binary, "--help"], capture_output=True, text=True, check=False
+        ).stdout
+        _TAKES_THREADS[binary] = "--threads t" in usage
+    return _TAKES_THREADS[binary]
+
+
 def race_command(
     binary: str, model: str, args: argparse.Namespace, arm: str, seed: int
 ) -> list[str]:
+    # The same threads either way: --workers seats and two heuristic threads,
+    # or the first --workers + 2 entries of the list.
+    threads = (
+        ["--threads", str(highs_threads(args.workers))]
+        if takes_threads(binary)
+        else ["--workers", str(args.workers)]
+    )
     return [
         binary,
         model,
         "--time-limit",
         f"{args.time_limit:g}",
-        "--workers",
-        str(args.workers),
+        *threads,
         "--seed",
         # Logged under `seed`, so it pairs with its arm's run there.
         str(seed + seed_offset(arm)),
@@ -884,6 +911,11 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     staged = {
         a: staged_path(harness, a, b) if a in new else b for a, b in binaries.items()
     }
+    # A staged copy may not exist yet (a dry run): read its usage from the
+    # build it is staged from, a byte-identical binary.
+    for a in built:
+        if a in RACE_ARMS:
+            _TAKES_THREADS.setdefault(staged[a], takes_threads(binaries[a]))
 
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     race_arms = [a for a in RACE_ARMS if a in arms]

@@ -6,6 +6,7 @@
 #include "race.h"
 
 #include <algorithm>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <filesystem>
@@ -13,13 +14,17 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using mip_concurrent::OptionSetting;
 using mip_concurrent::parse_portfolio;
 using mip_concurrent::Portfolio;
+using mip_concurrent::TreeLocalSearch;
 using mip_concurrent::WorkerConfig;
+using mip_concurrent::WorkerKind;
 
 namespace {
 
@@ -261,87 +266,146 @@ TEST_CASE("a portfolio without seats seeds workers in turn", "[portfolio]") {
     }
 }
 
-TEST_CASE("heuristic workers follow the HiGHS workers", "[portfolio]") {
-    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 2, 100);
-    mip_concurrent::add_heuristic_workers(configs, 2, 1, 100);
-    REQUIRE(configs.size() == 5);
-    CHECK(configs[0].kind == mip_concurrent::WorkerKind::kMip);
-    CHECK(configs[1].kind == mip_concurrent::WorkerKind::kMip);
-    for (std::size_t i = 2; i < 4; ++i) {
-        CHECK(configs[i].kind == mip_concurrent::WorkerKind::kLocalMip);
-        CHECK(configs[i].name == "local-mip");
+TEST_CASE("a seat says what worker it runs", "[portfolio]") {
+    const auto portfolio = parse_portfolio(
+        "presolve = off\n"
+        "[a]\n"
+        "[l]\n"
+        "worker = lns\n"
+        "[m]\n"
+        "worker = local-mip\n"
+        "[f]\n"
+        "worker = fj\n"
+        "[h]\n"
+        "worker = highs\n"
+        "tree_local_search = local-mip\n");
+    REQUIRE(portfolio.has_value());
+    const std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 5, 0);
+    CHECK(configs[0].kind == WorkerKind::kMip);
+    CHECK(configs[1].kind == WorkerKind::kLns);
+    CHECK(configs[2].kind == WorkerKind::kLocalMip);
+    CHECK(configs[3].kind == WorkerKind::kFj);
+    CHECK(configs[4].kind == WorkerKind::kMip);
+    // The common options are the HiGHS seats' only.
+    CHECK(names(configs[0].options) == std::vector<std::string>{"presolve"});
+    for (std::size_t i = 1; i < 4; ++i) {
         CHECK(configs[i].options.empty());
+        CHECK(std::cmp_equal(configs[i].seed, i));
     }
-    CHECK(configs[4].kind == mip_concurrent::WorkerKind::kFj);
-    CHECK(configs[4].name == "fj");
-    CHECK(configs[2].seed == 102);
-    CHECK(configs[4].seed == 104);
-
-    std::vector<WorkerConfig> none;
-    mip_concurrent::add_heuristic_workers(none, 0, 0, 0);
-    CHECK(none.empty());
+    CHECK(configs[0].tree_local_search == TreeLocalSearch::kBoth);
+    CHECK(configs[4].tree_local_search == TreeLocalSearch::kLocalMip);
 }
 
-TEST_CASE("default seats take the last seats' places, never the first", "[portfolio]") {
-    // mip-concurrent #68: without solution exchange the LNS seat becomes a
-    // default branch-and-bound seat, as in the paper's Table 2.
-    // Seats a and b; b's options are a's less `presolve`.
-    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 2, 100);
-    configs[1].log_file = "worker_1.log";
-    const std::vector<WorkerConfig> seats = configs;
-    REQUIRE(names(seats[1].options) != names(seats[0].options));
-    mip_concurrent::add_default_seats(configs, 1);
-    CHECK(configs[0].name == seats[0].name);
-    CHECK(configs[1].name == seats[0].name);
-    CHECK(configs[1].kind == mip_concurrent::WorkerKind::kMip);
-    CHECK(names(configs[1].options) == names(seats[0].options));
-    CHECK(configs[1].seed == seats[1].seed);
-    CHECK(configs[1].row_permutation == seats[1].row_permutation);
-    CHECK(configs[1].log_file == "worker_1.log");
-    CHECK(configs.front().dual_worker);
-    CHECK_FALSE(configs[1].dual_worker);
-
-    std::vector<WorkerConfig> all = seats;
-    mip_concurrent::add_default_seats(all, 5);
-    CHECK(all.front().dual_worker);
-    for (std::size_t i = 1; i < all.size(); ++i) {
-        CHECK(all[i].name == seats[0].name);
-        CHECK_FALSE(all[i].dual_worker);
-    }
-    std::vector<WorkerConfig> none;
-    mip_concurrent::add_default_seats(none, 1);
-    CHECK(none.empty());
+TEST_CASE("'like' starts a seat from an earlier one", "[portfolio]") {
+    const auto portfolio = parse_portfolio(
+        "[a]\n"
+        "seed = 7\n"
+        "presolve = off\n"
+        "tree_local_search = fj\n"
+        "[b]\n"
+        "like = a\n"
+        "mip_max_nodes = 5\n"
+        "[l]\n"
+        "worker = lns\n"
+        "[l2]\n"
+        "like = l\n");
+    REQUIRE(portfolio.has_value());
+    const WorkerConfig& b = portfolio->seats[1];
+    CHECK(names(b.options) == std::vector<std::string>{"presolve", "mip_max_nodes"});
+    CHECK(b.tree_local_search == TreeLocalSearch::kFj);
+    // Its own seed: the seat's index, not a's.
+    CHECK(b.seed == 1);
+    CHECK(portfolio->seats[3].kind == WorkerKind::kLns);
+    // `like` copies; it does not alias.
+    CHECK(names(portfolio->seats[0].options) == std::vector<std::string>{"presolve"});
 }
 
-TEST_CASE("LNS workers take the last seats' places", "[portfolio]") {
-    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(two_seats(), 3, 100);
-    configs[2].log_file = "worker_2.log";
-    const std::vector<WorkerConfig> seats = configs;
-    REQUIRE_FALSE(seats[2].options.empty());
-    mip_concurrent::add_lns_workers(configs, 1);
-    mip_concurrent::add_heuristic_workers(configs, 1, 1, 100);
-    REQUIRE(configs.size() == 5);
-    for (std::size_t i = 0; i < 2; ++i) {
-        CHECK(configs[i].kind == mip_concurrent::WorkerKind::kMip);
-        CHECK(configs[i].name == seats[i].name);
-        CHECK(names(configs[i].options) == names(seats[i].options));
-    }
-    // Its seat's seed and log file, no options: a sub-solve takes none.
-    CHECK(configs[2].kind == mip_concurrent::WorkerKind::kLns);
-    CHECK(configs[2].name == "lns");
-    CHECK(configs[2].seed == seats[2].seed);
-    CHECK(configs[2].log_file == "worker_2.log");
-    CHECK(configs[2].options.empty());
-    CHECK(configs[3].kind == mip_concurrent::WorkerKind::kLocalMip);
-    CHECK(configs[4].kind == mip_concurrent::WorkerKind::kFj);
-
-    const auto is_lns = [](const WorkerConfig& c) {
-        return c.kind == mip_concurrent::WorkerKind::kLns;
+TEST_CASE("the worker keys are checked", "[portfolio]") {
+    const auto refused = [](std::string_view text, std::string_view what) {
+        const auto parsed = parse_portfolio(text);
+        INFO(text);
+        REQUIRE_FALSE(parsed.has_value());
+        CHECK(parsed.error().contains(what));
     };
-    std::vector<WorkerConfig> unchanged = seats;
-    mip_concurrent::add_lns_workers(unchanged, 0);
-    CHECK(std::ranges::none_of(unchanged, is_lns));
-    std::vector<WorkerConfig> all = seats;
-    mip_concurrent::add_lns_workers(all, 5);
-    CHECK(std::ranges::all_of(all, is_lns));
+    refused("worker = lns\n", "belongs to a seat");
+    refused("[a]\nworker = cplex\n", "'worker' takes");
+    refused("[a]\nworker = lns\nworker = lns\n", "twice");
+    refused("[a]\nworker = lns\npresolve = off\n", "takes no engine options");
+    refused("[a]\npresolve = off\nworker = lns\n", "only a highs seat");
+    refused("[a]\ntree_local_search = fj\nworker = lns\n", "only a highs seat");
+    refused("[a]\nworker = local-mip\ntree_local_search = fj\n", "only a highs seat");
+    refused("[a]\ntree_local_search = all\n", "takes both, fj or local-mip");
+    refused("[a]\ntree_local_search = fj\ntree_local_search = fj\n", "twice");
+    refused("[a]\nlike = a\n", "names no earlier seat");
+    refused("[a]\nlike = b\n[b]\n", "names no earlier seat");
+    refused("[a]\n[b]\nseed = 3\nlike = a\n", "first line");
+    // A `like` seat's kind may be set again, and its mode.
+    CHECK(parse_portfolio("[a]\n[b]\nlike = a\nworker = lns\n").has_value());
+    CHECK(parse_portfolio("[a]\ntree_local_search = fj\n[b]\nlike = a\n"
+                          "tree_local_search = local-mip\n")
+              .has_value());
+}
+
+TEST_CASE("a plain config overrides only the HiGHS seats", "[portfolio]") {
+    const Portfolio tuned = mip_concurrent::with_config(
+        *parse_portfolio("[a]\n[l]\nworker = lns\n"), *parse_portfolio("presolve = on\n"));
+    REQUIRE(tuned.seats.size() == 2);
+    CHECK(names(tuned.seats[0].options) == std::vector<std::string>{"presolve"});
+    CHECK(tuned.seats[1].options.empty());
+}
+
+TEST_CASE("without solution exchange each LNS entry is a default seat", "[portfolio]") {
+    // mip-concurrent #68: as in the paper's Table 2, the LNS seat becomes a
+    // default branch-and-bound seat, the first HiGHS seat's settings.
+    const auto portfolio = parse_portfolio(
+        "[l]\nworker = lns\n[a]\npresolve = off\ntree_local_search = fj\n[b]\n"
+        "[m]\nworker = local-mip\n");
+    REQUIRE(portfolio.has_value());
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 5, 100);
+    configs[4].log_file = "worker_4.log";
+    const std::vector<WorkerConfig> seats = configs;
+    mip_concurrent::lns_to_default_seats(configs);
+    for (const std::size_t i : {std::size_t{0}, std::size_t{4}}) {
+        INFO(i);
+        CHECK(configs[i].name == "a");
+        CHECK(configs[i].kind == WorkerKind::kMip);
+        CHECK(names(configs[i].options) == names(seats[1].options));
+        CHECK(configs[i].tree_local_search == TreeLocalSearch::kFj);
+        CHECK(configs[i].seed == seats[i].seed);
+        CHECK(configs[i].row_permutation == seats[i].row_permutation);
+        CHECK_FALSE(configs[i].dual_worker);
+    }
+    CHECK(configs[4].log_file == "worker_4.log");
+    CHECK(configs[1].dual_worker);
+    CHECK(configs[3].kind == WorkerKind::kLocalMip);
+
+    std::vector<WorkerConfig> lns_only = mip_concurrent::assign_seats(*portfolio, 1, 0);
+    mip_concurrent::lns_to_default_seats(lns_only);
+    CHECK(lns_only.front().kind == WorkerKind::kLns);
+    CHECK_FALSE(mip_concurrent::has_mip_worker(lns_only));
+}
+
+TEST_CASE("dropping the heuristic workers keeps the others in order", "[portfolio]") {
+    const auto portfolio =
+        parse_portfolio("[a]\n[m]\nworker = local-mip\n[l]\nworker = lns\n[f]\nworker = fj\n[b]\n");
+    REQUIRE(portfolio.has_value());
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 5, 0);
+    mip_concurrent::drop_heuristic_workers(configs);
+    REQUIRE(configs.size() == 3);
+    CHECK(configs[0].name == "a");
+    CHECK(configs[1].name == "l");
+    CHECK(configs[2].name == "b");
+}
+
+TEST_CASE("the memory guard keeps the threads that fit, at least one", "[portfolio]") {
+    // SCIP's estimate: supportcase12's size gives about 834 MB a thread.
+    CHECK(mip_concurrent::thread_memory_mb(166782, 799616, 2417197) ==
+          Catch::Approx(834.0).epsilon(1e-3));
+    CHECK(mip_concurrent::thread_memory_mb(1, 1, 1) == 1.0);
+    using mip_concurrent::threads_within_memory;
+    CHECK(threads_within_memory(10, 834.0, 7000.0) == 8);
+    CHECK(threads_within_memory(10, 834.0, 8340.0) == 10);
+    CHECK(threads_within_memory(10, 834.0, 1e9) == 10);
+    CHECK(threads_within_memory(10, 834.0, 100.0) == 1);
+    CHECK(threads_within_memory(10, 834.0, 0.0) == 1);
 }

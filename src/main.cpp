@@ -19,6 +19,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <print>
 #include <span>
 #include <stop_token>
@@ -211,6 +212,71 @@ int fail(std::string_view message) {
     return 1;
 }
 
+// The threads of `cli` whose estimated memory fits its limit, or the memory
+// available now (SCIP's cap, see `thread_memory_mb`); says on stderr what it
+// dropped.
+std::size_t fit_to_memory(const CliArgs& cli, const HighsLp& model) {
+    const std::optional<double> budget =
+        cli.memory_limit_mb ? cli.memory_limit_mb : mip_concurrent::available_memory_mb();
+    if (!budget) {
+        return cli.threads;
+    }
+    const double per_thread = mip_concurrent::thread_memory_mb(
+        model.num_row_, model.num_col_, static_cast<double>(model.a_matrix_.numNz()));
+    const std::size_t threads =
+        mip_concurrent::threads_within_memory(cli.threads, per_thread, *budget);
+    if (threads < cli.threads) {
+        std::println(stderr,
+                     "mip-concurrent: {} of {} threads fit {:.0f} MB at an estimated {:.0f} MB "
+                     "each; the last {} entries are dropped",
+                     threads, cli.threads, *budget, per_thread, cli.threads - threads);
+    }
+    return threads;
+}
+
+// The race's worker configs: the portfolio's first `threads` entries, less
+// what `cli`'s ablations drop or turn, with its per-worker settings and log
+// files.  Refused when no HiGHS seat is left.
+std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
+    const CliArgs& cli, const mip_concurrent::Portfolio& portfolio, std::size_t threads) {
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(portfolio, threads, cli.seed);
+    if (cli.no_heuristics) {
+        mip_concurrent::drop_heuristic_workers(configs);
+    }
+    if (!cli.solution_exchange) {
+        mip_concurrent::lns_to_default_seats(configs);
+    }
+    if (!mip_concurrent::has_mip_worker(configs)) {
+        return std::unexpected(
+            std::format("the portfolio's first {} entries hold no HiGHS seat", threads));
+    }
+    if (!cli.seat_local_search) {
+        mip_concurrent::drop_seat_local_search(configs);
+    }
+    if (!cli.log_dir.empty()) {
+        // HiGHS and LNS workers only: a LocalMIP or FJ worker writes no log.
+        for (std::size_t i = 0; i < configs.size(); ++i) {
+            if (configs[i].kind == mip_concurrent::WorkerKind::kMip ||
+                configs[i].kind == mip_concurrent::WorkerKind::kLns) {
+                configs[i].log_file =
+                    (std::filesystem::path(cli.log_dir) / std::format("worker_{}.log", i)).string();
+            }
+        }
+    }
+    for (WorkerConfig& config : configs) {
+        config.import_tries = cli.import_tries;
+        if (!cli.permute_rows) {
+            config.row_permutation = 0;
+        }
+        config.exports_bounds = cli.dual_worker_exports || !config.dual_worker;
+        config.reads_pool = cli.solution_exchange;
+        if (cli.bound_import_any) {
+            config.bound_strengthening = 0.0;
+        }
+    }
+    return configs;
+}
+
 int run(std::span<const std::string_view> args) {
     auto cli = mip_concurrent::parse_args(args);
     if (!cli) {
@@ -221,10 +287,11 @@ int run(std::span<const std::string_view> args) {
         std::print("{}", mip_concurrent::kUsage);
         return 0;
     }
-    if (auto resolved = mip_concurrent::resolve_counts(*cli, std::thread::hardware_concurrency());
-        !resolved) {
-        std::print(stderr, "mip-concurrent: {}\n\n{}", resolved.error(), mip_concurrent::kUsage);
-        return 2;
+    const std::size_t cores = mip_concurrent::physical_cores();
+    mip_concurrent::resolve_threads(*cli, cores);
+    if (cli->threads > cores) {
+        std::println(stderr, "mip-concurrent: warning: {} threads on {} physical cores",
+                     cli->threads, cores);
     }
 
     const auto portfolio = load_portfolio(*cli);
@@ -244,39 +311,15 @@ int run(std::span<const std::string_view> args) {
         return fail(model.error());
     }
 
-    std::vector<WorkerConfig> configs =
-        mip_concurrent::assign_seats(*portfolio, cli->workers, cli->seed);
-    if (!cli->seat_local_search) {
-        mip_concurrent::drop_seat_local_search(configs);
-    }
-    if (!cli->log_dir.empty()) {
-        // The k seats only, LNS included: a LocalMIP or FJ worker writes no
-        // log.
-        for (std::size_t i = 0; i < configs.size(); ++i) {
-            configs[i].log_file =
-                (std::filesystem::path(cli->log_dir) / std::format("worker_{}.log", i)).string();
-        }
-    }
-    // Always set by `resolve_counts` above.
-    mip_concurrent::add_lns_workers(configs, cli->lns.value_or(0));
-    mip_concurrent::add_default_seats(configs, cli->default_seats);
-    mip_concurrent::add_heuristic_workers(configs, cli->local_mip, cli->fj, cli->seed);
-    for (WorkerConfig& config : configs) {
-        config.import_tries = cli->import_tries;
-        if (!cli->permute_rows) {
-            config.row_permutation = 0;
-        }
-        config.exports_bounds = cli->dual_worker_exports || !config.dual_worker;
-        config.reads_pool = cli->solution_exchange;
-        if (cli->bound_import_any) {
-            config.bound_strengthening = 0.0;
-        }
+    auto configs = worker_configs(*cli, *portfolio, fit_to_memory(*cli, *model));
+    if (!configs) {
+        return fail(configs.error());
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
-        *model, configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps,
+        *model, *configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps,
         cli->bound_sharing, cli->heuristics, cli->dual_confinement);
-    print_result(race, configs, cli->solution_exchange, cli->bound_sharing, cli->dual_confinement);
-    return mip_concurrent::all_mip_workers_failed(configs, race.workers) ? 1 : 0;
+    print_result(race, *configs, cli->solution_exchange, cli->bound_sharing, cli->dual_confinement);
+    return mip_concurrent::all_mip_workers_failed(*configs, race.workers) ? 1 : 0;
 }
 
 }  // namespace

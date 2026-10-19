@@ -71,8 +71,8 @@ HeuristicBudget patience_budget(std::size_t patience) {
 
 }  // namespace
 
-SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon)
-    : seed_(heuristic_base_seed(seed)), feastol_(feastol), epsilon_(epsilon) {
+SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon, TreeLocalSearch tree)
+    : seed_(heuristic_base_seed(seed)), feastol_(feastol), epsilon_(epsilon), tree_(tree) {
     quiet_.output_flag = false;
 }
 
@@ -94,20 +94,22 @@ HighsLocalSearchHook SeatLocalSearch::hook() {
     HighsLocalSearchHook hook;
     hook.run = [this](const HighsLp& model, const std::vector<double>& col_lower,
                       const std::vector<double>& col_upper, const std::vector<double>& incumbent,
-                      HighsInt /*depth*/, const std::function<bool()>& stopped,
-                      const Submit& submit) {
-        run(model, col_lower, col_upper, incumbent, stopped, submit);
+                      HighsInt depth, const std::function<bool()>& stopped, const Submit& submit) {
+        run(model, col_lower, col_upper, incumbent, depth, stopped, submit);
     };
     return hook;
 }
 
 void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_lower,
                           const std::vector<double>& col_upper,
-                          const std::vector<double>& incumbent,
+                          const std::vector<double>& incumbent, HighsInt depth,
                           const std::function<bool()>& stopped, const Submit& submit) {
     if (stopped_.load()) {
         return;
     }
+    const bool root = depth == 0;
+    const bool run_fj = root || tree_ != TreeLocalSearch::kLocalMip;
+    const bool run_local_mip = root || tree_ != TreeLocalSearch::kFj;
     model_ = model;
     model_.col_lower_ = col_lower;
     model_.col_upper_ = col_upper;
@@ -125,8 +127,8 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
                                 .terminator = stopped,
                                 .stop = &done_};
 
-    arm();
-    {
+    if (run_fj) {
+        arm();
         SubmitSink sink(view, submit, /*local_mip=*/false, kInf, done_);
         const RestartSource fresh = [](Rng& /*rng*/, std::vector<double>& /*out*/) {
             return false;
@@ -134,7 +136,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         static_cast<void>(fj::run_until_stopped(view, patience_budget(kFjPatience * view.nnz), exec,
                                                 /*worker=*/0, fresh, sink));
     }
-    if (stopped_.load() || stopped()) {
+    if (!run_local_mip || stopped_.load() || stopped()) {
         return;
     }
 
