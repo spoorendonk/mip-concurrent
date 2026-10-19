@@ -291,6 +291,65 @@ TEST_CASE("SeatLocalSearch skips LocalMIP once stopped", "[highs][local-search]"
     }
 }
 
+TEST_CASE("SeatLocalSearch's stop ends the call it lands in and every later one",
+          "[highs][local-search]") {
+    const HighsLp model = read("p0548.mps");
+    const std::function<bool()> never = [] { return false; };
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        std::size_t submits = 0;
+        // The stop comes from the call's own first submit: the heuristic it
+        // lands in ends at its next poll, and no other one starts.
+        const std::function<bool(const std::vector<double>&, bool)> stop_at_first =
+            [&](const std::vector<double>& /*x*/, bool /*local_mip*/) {
+                ++submits;
+                search.stop();
+                return true;
+            };
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, stop_at_first);
+        CHECK(submits == 1);
+        // Stopped, a later call searches nothing.
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, stop_at_first);
+        CHECK(submits == 1);
+    }).join();
+    // Stopped before its first call.
+    std::size_t submits = 0;
+    const std::function<bool(const std::vector<double>&, bool)> count =
+        [&](const std::vector<double>& /*x*/, bool /*local_mip*/) {
+            ++submits;
+            return true;
+        };
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        search.stop();
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, count);
+    }).join();
+    CHECK(submits == 0);
+}
+
+TEST_CASE("SeatLocalSearch's stop from another thread ends a running call",
+          "[highs][local-search][race]") {
+    // Another thread stops the search while the call waits in its first
+    // submit, so the stop lands mid-call from off the worker's thread, as the
+    // race's stop callback does; nothing is offered after it.
+    const HighsLp model = read("p0548.mps");
+    const std::function<bool()> never = [] { return false; };
+    std::size_t submits = 0;
+    std::jthread([&] {
+        SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue);
+        const std::function<bool(const std::vector<double>&, bool)> stopped_elsewhere =
+            [&](const std::vector<double>& /*x*/, bool /*local_mip*/) {
+                ++submits;
+                if (submits == 1) {
+                    std::jthread([&search] { search.stop(); }).join();
+                }
+                return true;
+            };
+        search.run(model, model.col_lower_, model.col_upper_, {}, never, stopped_elsewhere);
+    }).join();
+    CHECK(submits == 1);
+}
+
 TEST_CASE("drop_seat_local_search turns the hook off in MIP workers only",
           "[highs][local-search]") {
     std::vector<WorkerConfig> configs(3);

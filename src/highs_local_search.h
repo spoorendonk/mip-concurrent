@@ -51,9 +51,11 @@ namespace mip_concurrent {
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.
-// The race's stop (`stop`) ends a call inside the core's attempts, at FJ's
-// or LocalMIP's own polls; HiGHS's terminator and time limit are polled
-// between attempts, a tenth of a patience each.
+// The race's stop (`stop`), which the race also requests at its deadline,
+// ends a call inside the core's attempts, at FJ's or LocalMIP's own polls.
+// HiGHS's terminator and time limit are polled only between attempts, a
+// tenth of a patience each, and only every other one, so they end a call
+// within two attempts.
 //
 // One per worker: everything but `stop` runs on the worker's thread.
 // `hook` holds this by reference, so it must outlive the run.

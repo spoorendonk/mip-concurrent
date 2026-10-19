@@ -2138,7 +2138,7 @@ bool HighsMipSolverData::runLocalSearchHook(const HighsDomain& domain,
         "HighsMipSolverData::runLocalSearchHook's definition")
     set(_anchor "        kExternalMipSolutionQueryOriginEvaluateRootNode0);\n")
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
-        "${_anchor}\n  // ${_key}: FJ and LocalMIP before every run's root node.\n  runLocalSearchHook(getDomain(), 0);\n"
+        "${_anchor}\n  // ${_key}: FJ and LocalMIP before every run's root node; a new\n  // incumbent tightens the root LP's objective limit, set above.\n  if (runLocalSearchHook(getDomain(), 0))\n    getLp().setObjectiveLimit(upper_limit);\n"
         "the root's local search (#66)")
     mc_expect("${MIP_DATA_CONTENT}" "${_key}" 2 "HighsMipSolverData.cpp"
         "the local search hook's definition and root call (#66)")
@@ -2155,9 +2155,9 @@ string(FIND "${SEARCH_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "    if (checkLimits(nnodes)) return result;\n")
     set(_call [=[
-    // mip-concurrent #66: FJ and LocalMIP at this node's depth, below the
-    // root only: a dive's first node is the root, which evaluateRootNode's
-    // call has already searched.
+    // mip-concurrent #66: FJ and LocalMIP at this node's depth, except at
+    // the root itself (depth 1, the first dive's first node), which
+    // evaluateRootNode's call has already searched.
     if (result == NodeResult::kOpen && !inheuristic && getCurrentDepth() > 1 &&
         mipsolver.mipdata_->runLocalSearchHook(localdom,
                                                getCurrentDepth() - 1)) {
