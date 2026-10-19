@@ -44,6 +44,9 @@ namespace mip_concurrent {
 //   stand in for SCIP's.
 // - FJ's progress is any new low in violated rows, upstream FJ's
 //   `effortSinceLastImprovement`, not SCIP's 10% drop (`mindecreaserel`).
+//   FJ checks it only at upstream FJ's callbacks, a new solution or every
+//   500000 units of effort (`CALLBACK_EFFORT`), so below about 3900
+//   nonzeros its patience is that, not `kFjPatience` x nnz.
 //   LocalMIP's patience restarts on a better solution of the call's own:
 //   it starts from the incumbent and searches below it, so that is SCIP's
 //   rule (the cutoff is its one violated row).

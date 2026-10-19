@@ -240,9 +240,11 @@ TEST_CASE("SeatLocalSearch offers HiGHS feasible solutions, LocalMIP's only bett
     CHECK(after.solutions >= 1);
 }
 
-TEST_CASE("SeatLocalSearch's FJ makes the first offer at a root", "[highs][local-search]") {
-    // FJ runs first and ends at its first solution, so on a model where it
-    // finds one (as on lseu) LocalMIP from scratch never offers ahead of it.
+TEST_CASE("SeatLocalSearch's FJ finds a root solution from scratch", "[highs][local-search]") {
+    // With no incumbent, FJ's stall gate leaves it time to find lseu's
+    // first solution.  lseu is far below FJ's callback cadence
+    // (see the header), where the gate's patience is that cadence, so this
+    // checks the outcome, not the gate: mip-heuristics tests the gate.
     const HighsLp model = read("lseu.mps");
     std::vector<Submitted> submitted;
     const std::function<bool(const std::vector<double>&, bool)> keep =

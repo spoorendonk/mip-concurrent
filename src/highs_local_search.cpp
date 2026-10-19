@@ -56,8 +56,9 @@ private:
     std::atomic<bool>& done_;
 };
 
-// The runner's checks a tenth of a patience apart.
-std::size_t attempt_cap(std::size_t patience) {
+// Effort between two of the runner's checks: a tenth of a patience, or
+// for FJ its next callback past that.
+std::size_t check_interval(std::size_t patience) {
     return std::max<std::size_t>(patience / 10, 1);
 }
 
@@ -68,16 +69,18 @@ HeuristicBudget patience_budget(std::size_t patience) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
     return HeuristicBudget{.total = kUnbounded,
                            .per_worker = kUnbounded,
-                           .attempt_cap = attempt_cap(patience),
+                           .attempt_cap = check_interval(patience),
                            .stale = patience,
                            .worker_stale = kUnbounded};
 }
 
 // SCIP's single feasjump run as an FJ budget: FJ's own stall counter, reset
 // by a new low in violated rows as well as by a better solution, crossing
-// `patience` ends the run, as do the caller's stop and the terminator.
+// `patience` ends the run, as do the caller's stop and the terminator.  At
+// least 1: a patience of 0 would mean no gate at all.
 HeuristicBudget fj_budget(std::size_t patience) {
-    HeuristicBudget budget = make_until_stopped_budget(attempt_cap(patience), patience);
+    patience = std::max<std::size_t>(patience, 1);
+    HeuristicBudget budget = make_until_stopped_budget(check_interval(patience), patience);
     budget.fj_stall_ends_run = true;
     return budget;
 }
