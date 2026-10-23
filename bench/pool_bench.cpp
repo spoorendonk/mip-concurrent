@@ -93,7 +93,10 @@ OriginalModel make_model(int cols, std::mt19937_64& rng) {
     m.num_col = cols;
     const int binaries = cols - 1;
     m.num_row = binaries / kRowLength;
-    std::uniform_real_distribution<double> cost(0.0, 1.0);
+    // Integers, so every objective is exact in any summation order and
+    // precision: a diverse publish lands on `kDiverseObjective` itself, not
+    // an ulp off it, as `lands_exactly` checks.
+    std::uniform_int_distribution<int> cost(0, 100);
     m.col_cost.resize(cols);
     for (int j = 0; j < binaries; ++j) {
         m.col_cost[j] = cost(rng);
@@ -143,6 +146,21 @@ Bank make_bank(const OriginalModel& m, std::mt19937_64& rng) {
         bank.binary_cost.push_back(c);
     }
     return bank;
+}
+
+// Whether every vector of `bank`, with `z` set for `objective`, is checked at
+// exactly `objective`: the pool keys on the checked objective, so a level an
+// ulp off would let one diverse publish beat another and skip the scan.
+bool lands_exactly(const OriginalModel& m, const Bank& bank, double objective) {
+    std::vector<double> x;
+    for (int b = 0; b < kBankSize; ++b) {
+        x = bank.x[b];
+        x.back() = objective - bank.binary_cost[b];
+        if (m.checked_objective(x) != objective) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Objective tickets, shared by every publisher: each improving publish takes
@@ -295,6 +313,12 @@ int main(int argc, char** argv) {
     std::vector<Bank> banks;
     for (int p = 0; p <= o.publishers; ++p) {
         banks.push_back(make_bank(model, rng));
+    }
+    if (!std::ranges::all_of(banks, [&](const Bank& bank) {
+            return lands_exactly(model, bank, kDiverseObjective);
+        })) {
+        std::fprintf(stderr, "pool_bench: a diverse objective is not exact\n");
+        return 1;
     }
     // Fill the pool from two workers, untimed, so pullers and draws find a
     // full pool from their first operation.
