@@ -261,6 +261,16 @@ xk lock -- bench/pool_bench.py --base <base>/build/mip_concurrent_pool_bench \
     --head build/mip_concurrent_pool_bench --rounds 7
 ```
 
+## The bound pool's microbenchmark
+
+`bench/bound_bench.cpp` (target `mip_concurrent_bound_bench`, built only on request) times, on a synthetic model of 2·10⁵ columns, the bound pool's publish of 20 scattered columns and the pull after it, alone (`seq_publish`, `seq_pull`) and with 4 publishers racing 4 pullers (`publish`, `pull`, the latter counting only pulls that hand something out); the original model's feasibility check of one point over 2·10⁴ rows of 10 nonzeros (`check`); and the race board's `report_dual` plus `check_gap` on 8 threads (`board`, per call). Every thread runs a fixed number of operations. `bench/bound_bench.py` interleaves two builds over rounds and prints each operation's mean cost (median over rounds, with the range) and the head/base ratio paired by round. Build the base the same way at the other commit, with this file and its two CMake lines.
+
+```bash
+cmake --build build -j4 --target mip_concurrent_bound_bench
+xk lock -- bench/bound_bench.py --base <base>/build/mip_concurrent_bound_bench \
+    --head build/mip_concurrent_bound_bench --rounds 7
+```
+
 ## Tests
 
 `bench/test_stages.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stages_*` (label `bench`, a few seconds), so the push gate covers it. Where a test needs a solve it uses a fake vanilla binary (a shell script that prints the banner), the patched binary or the built `mip-concurrent`, on bundled models only. The lock tests are event-driven: the fake solve blocks until the test releases it, so no step depends on timing.

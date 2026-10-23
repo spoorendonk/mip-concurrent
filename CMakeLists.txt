@@ -250,8 +250,12 @@ target_link_libraries(mip-concurrent PRIVATE mip_concurrent_highs)
 # publishes and pulls on a large synthetic model, which no test should.
 add_executable(mip_concurrent_pool_bench EXCLUDE_FROM_ALL bench/pool_bench.cpp)
 target_link_libraries(mip_concurrent_pool_bench PRIVATE mip_concurrent)
+# The bound pool's, the feasibility check's and the race board's (#49).
+add_executable(mip_concurrent_bound_bench EXCLUDE_FROM_ALL bench/bound_bench.cpp)
+target_link_libraries(mip_concurrent_bound_bench PRIVATE mip_concurrent)
 
-foreach(_target mip_concurrent_highs mip-concurrent mip_concurrent_pool_bench)
+foreach(_target mip_concurrent_highs mip-concurrent mip_concurrent_pool_bench
+        mip_concurrent_bound_bench)
     set_target_properties(${_target} PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${_target} PRIVATE -Werror=unused-result -Werror=switch)

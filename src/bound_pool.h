@@ -27,7 +27,7 @@ struct BoundChange {
 // for a worker that restarts.
 struct BoundCursor {
     std::uint64_t global_seen = 0;
-    std::vector<std::uint64_t> shard_seen;  // sized by the pool on first pull
+    std::vector<std::uint64_t> shard_seen;  // log lengths, sized by the pool on first pull
 };
 
 // Locks `mutex`.  When it is already held, adds one to `waits` and the
@@ -51,15 +51,21 @@ void lock_counted(std::mutex& mutex, std::atomic<std::uint64_t>& waits,
 //
 // Shared state:
 //
-// - `lower_`, `upper_`, `col_version_`: three contiguous arrays over the
+// - `lower_`, `upper_`, `col_pos_`: three contiguous arrays over the
 //   columns.  The columns are cut into `kShards` contiguous ranges; each
 //   range's slots are written and read only under its shard's mutex.
-//   `col_version_[c]` is the shard version at which column c last got
-//   tighter, 0 if never.
-// - `shards_[s].version`: the number of publishes that tightened a column of
-//   shard s.  Written under the shard's mutex (release) by publishers, read
-//   by pullers without the lock (acquire) to skip a shard they have seen and
-//   again under it to stamp their cursor.
+// - `shards_[s].log`: shard s's columns in the order they got tighter, one
+//   entry per publish that tightened the column, read and appended to only
+//   under the shard's mutex.  `col_pos_[c]` is one past the index of column
+//   c's latest entry in its shard's log, 0 if it has none, so a pull from
+//   log position p hands out the columns of the entries past p whose
+//   position is their column's latest, each once, in O(entries) rather than
+//   O(shard columns).  Append-only: 4 bytes per tightening, kept for the
+//   race's length, since a cursor may be at any position.
+// - `shards_[s].version`: the length of shard s's log.  Written under the
+//   shard's mutex (release) by publishers, read by pullers without the lock
+//   (acquire) to skip a shard they have seen and again under it to stamp
+//   their cursor.
 // - `version_`, the global counter and the lock-free fast path: bumped
 //   (fetch_add, release) once per publish that tightened anything, after
 //   every shard it touched is unlocked; loaded (acquire) by every puller.  A
@@ -70,8 +76,11 @@ void lock_counted(std::mutex& mutex, std::atomic<std::uint64_t>& waits,
 //   that shard after the write, and then not again, because the shard stamp
 //   in the cursor already covers it.
 // - `stats_`: relaxed counters, bumped by publishers and by pulls past the
-//   fast path, never by the fast path itself.  On cache lines of their own,
-//   away from `version_`, so counting does not slow the poll.
+//   fast path, never by the fast path itself.  One set per stripe, each on
+//   a cache line of its own; a thread bumps only its stripe's (threads are
+//   numbered on first use, round robin over `kStripes`), so threads up to
+//   that many never share a counter's line, and `stats()` sums the
+//   stripes.
 class BoundPool {
 public:
     static constexpr int kShards = 32;
@@ -97,12 +106,15 @@ public:
     // Returns whether it appended anything.  Returns false without touching
     // a lock, a counter or `cursor` when the global version still equals
     // `cursor.global_seen`: one acquire load.  Only shards whose version
-    // moved past the cursor's are locked, and only their newer columns read.
+    // moved past the cursor's are locked, and of each only the log entries
+    // past the cursor read, or its columns when they are fewer.
     bool pull(BoundCursor& cursor, std::vector<BoundChange>& out);
 
     // The global counter, for a poll that must be one acquire load (HiGHS's
     // exchange hook); 0 until the first tightening.
-    [[nodiscard]] const std::atomic<std::uint64_t>& version_atomic() const { return version_; }
+    [[nodiscard]] const std::atomic<std::uint64_t>& version_atomic() const {
+        return version_.value;
+    }
 
     [[nodiscard]] std::size_t num_cols() const { return lower_.size(); }
 
@@ -120,14 +132,16 @@ public:
     [[nodiscard]] Stats stats() const;
 
 private:
-    // Each shard, the counters and the global version on cache lines of
-    // their own, so the fast path's load shares no line with a writer.
-    // Writers on different shards still share the counters' line.
+    // Each shard, each stripe of counters and the global version on cache
+    // lines of their own, so the fast path's load shares no line with a
+    // writer and writers on different shards share none either.
     static constexpr std::size_t kCacheLine = 64;
+    static constexpr std::size_t kStripes = 16;
 
     struct alignas(kCacheLine) Shard {
         std::mutex mutex;
         std::atomic<std::uint64_t> version{0};
+        std::vector<int> log;
     };
 
     struct alignas(kCacheLine) Counters {
@@ -141,20 +155,26 @@ private:
     };
 
     [[nodiscard]] int shard_of(int col) const { return col / shard_size_; }
-    void lock(Shard& shard);
+    // The calling thread's stripe of `stats_`.
+    Counters& counters();
+    static void lock(Shard& shard, Counters& counters);
     // Merges `run`, every change of one shard, under that shard's lock;
     // returns how many distinct columns got tighter.
-    std::size_t merge_run(std::span<const BoundChange> run);
+    std::size_t merge_run(std::span<const BoundChange> run, Counters& counters);
 
-    // `version_` first: its line holds otherwise only the members below
-    // that never change after construction, and the counters and shards,
-    // aligned, start lines of their own.
-    alignas(kCacheLine) std::atomic<std::uint64_t> version_{0};
+    // Alone on its line, which every publish writes, so the array headers
+    // after it, read by every merge and pull, are on lines no writer
+    // touches.
+    struct alignas(kCacheLine) Version {
+        std::atomic<std::uint64_t> value{0};
+    };
+
+    Version version_;
     std::vector<double> lower_;
     std::vector<double> upper_;
-    std::vector<std::uint64_t> col_version_;
+    std::vector<std::uint64_t> col_pos_;
     int shard_size_;
-    Counters stats_;
+    std::array<Counters, kStripes> stats_;
     std::array<Shard, kShards> shards_;
 
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

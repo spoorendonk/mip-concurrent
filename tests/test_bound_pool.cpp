@@ -180,6 +180,50 @@ TEST_CASE("bound pool hands each column once per pull, latest value", "[bound_po
     CHECK(pull_all(pool, cursor).empty());
 }
 
+TEST_CASE("bound pool pulls from the shard log, or its columns when fewer", "[bound_pool]") {
+    // 3200 columns: 100 per shard, so a few entries are read from the log.
+    BoundPool pool = box(3200);
+    BoundCursor cursor;
+    BoundCursor late;
+    const auto tighten = [&pool](int col, double lower) {
+        REQUIRE(pool.publish(
+                    std::vector<BoundChange>{{.col = col, .lower = lower, .upper = 1000.0}}) == 1);
+    };
+    tighten(5, 1.0);
+    tighten(7, 1.0);
+    tighten(5, 2.0);
+    tighten(250, 1.0);
+    tighten(5, 3.0);
+    std::vector<BoundChange> got = pull_all(pool, cursor);
+    CHECK(cols_of(got) == std::vector<int>{5, 7, 250});
+    for (const BoundChange& c : got) {
+        CHECK(c.lower == (c.col == 5 ? 3.0 : 1.0));
+    }
+
+    // From the middle of a shard's log: only what came after.
+    tighten(7, 2.0);
+    tighten(5, 4.0);
+    tighten(7, 3.0);
+    got = pull_all(pool, cursor);
+    CHECK(cols_of(got) == std::vector<int>{5, 7});
+    for (const BoundChange& c : got) {
+        CHECK(c.lower == (c.col == 5 ? 4.0 : 3.0));
+    }
+
+    // A log longer than its shard is read by column instead, with the same
+    // result: every column once, at its latest bounds.
+    for (int round = 1; round <= 150; ++round) {
+        tighten(9, 10.0 + round);
+    }
+    got = pull_all(pool, cursor);
+    REQUIRE(cols_of(got) == std::vector<int>{9});
+    CHECK(got[0].lower == 160.0);
+    got = pull_all(pool, late);
+    CHECK(cols_of(got) == std::vector<int>{5, 7, 9, 250});
+    CHECK(pull_all(pool, cursor).empty());
+    CHECK(pull_all(pool, late).empty());
+}
+
 TEST_CASE("bound pool recovers everything with a fresh cursor", "[bound_pool]") {
     BoundPool pool = box(200);
     BoundCursor old_cursor;

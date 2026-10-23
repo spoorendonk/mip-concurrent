@@ -38,16 +38,26 @@ void lock_counted(std::mutex& mutex, std::atomic<std::uint64_t>& waits,
 BoundPool::BoundPool(std::span<const double> lower, std::span<const double> upper)
     : lower_(lower.begin(), lower.end()),
       upper_(upper.begin(), upper.end()),
-      col_version_(lower.size(), 0),
+      col_pos_(lower.size(), 0),
       shard_size_(shard_size_for(lower.size())) {
     if (lower.size() != upper.size()) {
         throw std::invalid_argument("BoundPool: lower and upper bounds differ in length");
     }
+    for (Shard& shard : shards_) {
+        shard.log.reserve(static_cast<std::size_t>(shard_size_));
+    }
 }
 
-void BoundPool::lock(Shard& shard) {
-    lock_counted(shard.mutex, stats_.lock_waits, stats_.blocked_ns);
-    stats_.shard_locks.fetch_add(1, std::memory_order_relaxed);
+BoundPool::Counters& BoundPool::counters() {
+    static std::atomic<std::size_t> next_thread{0};
+    thread_local const std::size_t kThreadStripe =
+        next_thread.fetch_add(1, std::memory_order_relaxed) % kStripes;
+    return stats_[kThreadStripe];
+}
+
+void BoundPool::lock(Shard& shard, Counters& counters) {
+    lock_counted(shard.mutex, counters.lock_waits, counters.blocked_ns);
+    counters.shard_locks.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::size_t BoundPool::publish(std::span<const BoundChange> changes) {
@@ -56,7 +66,8 @@ std::size_t BoundPool::publish(std::span<const BoundChange> changes) {
             changes, [num_cols](const BoundChange& c) { return c.col < 0 || c.col >= num_cols; })) {
         throw std::out_of_range("BoundPool::publish: column index out of range");
     }
-    stats_.publishes.fetch_add(1, std::memory_order_relaxed);
+    Counters& mine = counters();
+    mine.publishes.fetch_add(1, std::memory_order_relaxed);
 
     // Sorted by column, so each shard's changes form one run and its lock is
     // taken once.  An unsorted batch is sorted in a per-thread scratch
@@ -75,25 +86,25 @@ std::size_t BoundPool::publish(std::span<const BoundChange> changes) {
         const auto run_end = std::ranges::find_if(
             sorted, [this, shard](const BoundChange& c) { return shard_of(c.col) != shard; });
         const auto run_length = static_cast<std::size_t>(run_end - sorted.begin());
-        tightened += merge_run(sorted.first(run_length));
+        tightened += merge_run(sorted.first(run_length), mine);
         sorted = sorted.subspan(run_length);
     }
     if (tightened > 0) {
-        stats_.tightenings.fetch_add(tightened, std::memory_order_relaxed);
+        mine.tightenings.fetch_add(tightened, std::memory_order_relaxed);
         // After every shard write of this publish, each under a lock now
         // released: a puller that acquires this count sees all of them.
-        version_.fetch_add(1, std::memory_order_release);
+        version_.value.fetch_add(1, std::memory_order_release);
     }
     return tightened;
 }
 
-std::size_t BoundPool::merge_run(std::span<const BoundChange> run) {
+std::size_t BoundPool::merge_run(std::span<const BoundChange> run, Counters& counters) {
     Shard& shard = shards_[static_cast<std::size_t>(shard_of(run.front().col))];
-    lock(shard);
+    lock(shard, counters);
     const std::scoped_lock guard(std::adopt_lock, shard.mutex);
-    // Every column this run tightens gets the same new stamp, so a column
-    // listed twice is counted once.
-    const std::uint64_t stamp = shard.version.load(std::memory_order_relaxed) + 1;
+    // A column listed twice is logged and counted once: its entry is then
+    // already past the run's start.
+    const std::uint64_t run_start = shard.log.size();
     std::size_t tightened = 0;
     for (const BoundChange& change : run) {
         const auto col = static_cast<std::size_t>(change.col);
@@ -106,23 +117,25 @@ std::size_t BoundPool::merge_run(std::span<const BoundChange> run) {
             upper_[col] = change.upper;
             tighter = true;
         }
-        if (tighter && col_version_[col] != stamp) {
-            col_version_[col] = stamp;
+        if (tighter && col_pos_[col] <= run_start) {
+            shard.log.push_back(change.col);
+            col_pos_[col] = shard.log.size();
             ++tightened;
         }
     }
     if (tightened > 0) {
-        shard.version.store(stamp, std::memory_order_release);
+        shard.version.store(shard.log.size(), std::memory_order_release);
     }
     return tightened;
 }
 
 bool BoundPool::pull(BoundCursor& cursor, std::vector<BoundChange>& out) {
-    const std::uint64_t global = version_.load(std::memory_order_acquire);
+    const std::uint64_t global = version_.value.load(std::memory_order_acquire);
     if (global == cursor.global_seen) {
         return false;
     }
-    stats_.pulls.fetch_add(1, std::memory_order_relaxed);
+    Counters& mine = counters();
+    mine.pulls.fetch_add(1, std::memory_order_relaxed);
     cursor.shard_seen.resize(kShards, 0);
 
     const std::size_t before = out.size();
@@ -133,36 +146,55 @@ bool BoundPool::pull(BoundCursor& cursor, std::vector<BoundChange>& out) {
         if (shard.version.load(std::memory_order_acquire) <= seen) {
             continue;
         }
-        lock(shard);
+        lock(shard, mine);
         const std::scoped_lock guard(std::adopt_lock, shard.mutex);
+        const std::uint64_t logged = shard.log.size();
         const int begin = static_cast<int>(s) * shard_size_;
         const int end = std::min(num_cols, begin + shard_size_);
-        for (int c = begin; c < end; ++c) {
+        const auto emit = [&](int c) {
             const auto col = static_cast<std::size_t>(c);
-            if (col_version_[col] > seen) {
-                out.push_back({.col = c, .lower = lower_[col], .upper = upper_[col]});
+            out.push_back({.col = c, .lower = lower_[col], .upper = upper_[col]});
+        };
+        if (logged - seen <= static_cast<std::uint64_t>(end - begin)) {
+            for (std::uint64_t i = seen; i < logged; ++i) {
+                const int c = shard.log[i];
+                if (col_pos_[static_cast<std::size_t>(c)] == i + 1) {
+                    emit(c);
+                }
+            }
+        } else {
+            for (int c = begin; c < end; ++c) {
+                if (col_pos_[static_cast<std::size_t>(c)] > seen) {
+                    emit(c);
+                }
             }
         }
-        seen = shard.version.load(std::memory_order_relaxed);
+        seen = logged;
     }
     // The global version loaded at the start, not the current one: a publish
     // counted later is either already in a shard stamp above, and so not
     // handed out again, or picked up by the next pull.
     cursor.global_seen = global;
     const std::size_t appended = out.size() - before;
-    stats_.pulled.fetch_add(appended, std::memory_order_relaxed);
+    mine.pulled.fetch_add(appended, std::memory_order_relaxed);
     return appended > 0;
 }
 
 BoundPool::Stats BoundPool::stats() const {
     constexpr auto kRelaxed = std::memory_order_relaxed;
-    return {.publishes = stats_.publishes.load(kRelaxed),
-            .tightenings = stats_.tightenings.load(kRelaxed),
-            .pulls = stats_.pulls.load(kRelaxed),
-            .pulled = stats_.pulled.load(kRelaxed),
-            .shard_locks = stats_.shard_locks.load(kRelaxed),
-            .lock_waits = stats_.lock_waits.load(kRelaxed),
-            .blocked_seconds = static_cast<double>(stats_.blocked_ns.load(kRelaxed)) * 1e-9};
+    Stats total;
+    std::uint64_t blocked_ns = 0;
+    for (const Counters& c : stats_) {
+        total.publishes += c.publishes.load(kRelaxed);
+        total.tightenings += c.tightenings.load(kRelaxed);
+        total.pulls += c.pulls.load(kRelaxed);
+        total.pulled += c.pulled.load(kRelaxed);
+        total.shard_locks += c.shard_locks.load(kRelaxed);
+        total.lock_waits += c.lock_waits.load(kRelaxed);
+        blocked_ns += c.blocked_ns.load(kRelaxed);
+    }
+    total.blocked_seconds = static_cast<double>(blocked_ns) * 1e-9;
+    return total;
 }
 
 }  // namespace mip_concurrent
