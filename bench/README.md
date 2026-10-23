@@ -247,6 +247,20 @@ These follow the paper's §4 wording. "opt. found" counts runs whose reference o
 
 The harness's `count_wins` compares the final primal bound from HiGHS's Solving report, or the race's objective line. A run that was killed has neither, so its bound is infinite, and the win or tie its last incumbent deserves goes to the other arm. In mip-heuristics' 16-worker tree this affects `neos-5114902-kasavu`: both arms were killed, the patched arm's last incumbent was 753 against vanilla's 2172, and no win is counted, so the patched arm's 49 wins would be 50. The table uses the harness's count, so it matches the harness's own tables. An issue for mip-heuristics is proposed.
 
+## The exchange pool's microbenchmark
+
+`bench/pool_bench.cpp` (target `mip_concurrent_pool_bench`, built only on request, never by ctest) times the exchange pool's publish, pull and crossover-pair draw on a synthetic model of 2·10⁵ columns (`--cols`): 4 publisher threads and 4 puller threads, each running a fixed number of operations. Publishes alternate an improving solution and a diverse one inside the pool's diversity band, so the pool's Hamming scan runs on half of them. Each puller pulls every entry from version 0, reads each vector once, then draws a crossover pair and reads both vectors. Reading the vectors is timed too (`pull+read`, `crossover+read`), because a pool that hands out pointers moves that cost to the caller. The same source compiles against the pool before #47, so one file measures both sides of a change.
+
+`bench/pool_bench.py` runs two builds of it, interleaved over rounds. Each round has a contended run and a lone publisher and lone puller. It prints each operation's mean cost (median over rounds, with the range), the head/base ratio paired by round, and the contention cost, contended mean less lone mean. The contention cost bounds the lock wait from above, since the pool's spin lock counts nothing itself.
+
+```bash
+cmake --build build -j4 --target mip_concurrent_pool_bench
+# The base: a worktree at the other commit, with the same bench file and its
+# two CMake lines, built the same way.
+xk lock -- bench/pool_bench.py --base <base>/build/mip_concurrent_pool_bench \
+    --head build/mip_concurrent_pool_bench --rounds 7
+```
+
 ## Tests
 
 `bench/test_stages.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stages_*` (label `bench`, a few seconds), so the push gate covers it. Where a test needs a solve it uses a fake vanilla binary (a shell script that prints the banner), the patched binary or the built `mip-concurrent`, on bundled models only. The lock tests are event-driven: the fake solve blocks until the test releases it, so no step depends on timing.

@@ -246,7 +246,12 @@ target_link_libraries(mip_concurrent_highs PUBLIC mip_concurrent highs::highs mi
 add_executable(mip-concurrent src/main.cpp)
 target_link_libraries(mip-concurrent PRIVATE mip_concurrent_highs)
 
-foreach(_target mip_concurrent_highs mip-concurrent)
+# The exchange pool's microbenchmark (#62), built only on request: it times
+# publishes and pulls on a large synthetic model, which no test should.
+add_executable(mip_concurrent_pool_bench EXCLUDE_FROM_ALL bench/pool_bench.cpp)
+target_link_libraries(mip_concurrent_pool_bench PRIVATE mip_concurrent)
+
+foreach(_target mip_concurrent_highs mip-concurrent mip_concurrent_pool_bench)
     set_target_properties(${_target} PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${_target} PRIVATE -Werror=unused-result -Werror=switch)
