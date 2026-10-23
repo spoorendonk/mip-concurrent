@@ -8,9 +8,11 @@ and a lone puller.  Per operation it prints each build's median over rounds
 of the mean cost, and the ratio head/base with its range over the rounds,
 paired by round.  The contention cost of an operation, its contended mean
 less its lone mean in the same round, estimates the time it waits for the
-pool lock (the pool's spin lock gives no direct count): it also holds what
-the threads cost each other in cache and memory bandwidth, so it is an
-upper bound on the wait.
+pool lock (the pool's spin lock gives no direct count).  An estimate, not
+a bound: it also holds what the threads cost each other in cache and memory
+bandwidth, and in the head build a publish that evicts an entry a puller
+still holds leaves its free to that puller, so the cost of a free moves
+from publish to pull under contention.
 
     bench/pool_bench.py --base BEFORE_BINARY --head AFTER_BINARY --rounds 5
 
@@ -90,7 +92,7 @@ def main() -> None:
             base, head = per_round("base", setting, op), per_round("head", setting, op)
             ratios = [h / b for b, h in zip(base, head, strict=True)]
             print(f"{op:15} {spread(base):>26} {spread(head):>26} {spread(ratios):>30}")
-    print("\n## contention: contended less lone, an upper bound on the lock wait")
+    print("\n## contention: contended less lone, an estimate of the lock wait")
     print(f"{'op':15} {'base':>26} {'head':>26}")
     for op in OPS:
         print(

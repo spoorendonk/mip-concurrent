@@ -9,11 +9,12 @@
 // (sum <= 10, so every 0/1 vector is feasible; the check still walks every
 // nonzero).  A publisher sets `z` so its solution lands on the objective it
 // wants: alternately an improving one (below every earlier ticket, so it
-// enters the pool as its new best) and a diverse one (1% above the pool's
-// best, within the diversity band but worse than the worst entry, so the pool
-// decides it by its Hamming scan).  The binaries come from a small bank of
-// random vectors per publisher, 50% ones, so any two differ on half the
-// integers.
+// enters the pool as its new best) and a diverse one (at one fixed level 1%
+// above the start, within the diversity band but never below the worst entry,
+// earlier diverse ones included, so the pool decides every one by its Hamming
+// scan, alone or contended).  The binaries come from a small bank of random
+// vectors per publisher, 50% ones, so any two differ on half the integers;
+// the untimed fill has a bank of its own.
 //
 // Every thread runs a fixed number of operations, never a wall-clock time:
 // publishers publish, pullers alternate a pull (from version 0, so it always
@@ -33,7 +34,6 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -59,10 +59,11 @@ constexpr int kBankSize = 8;
 constexpr int kPoolCapacity = 10;
 // An improving publish lands this far below the previous ticket's.
 constexpr double kImprovingStep = 1.0;
-// A diverse publish lands this far above the pool's best, relative: inside
-// `SolutionPool`'s 10% diversity band, outside the improving range.
-constexpr double kDiverseGap = 0.01;
 constexpr double kStartObjective = 1e6;
+// Where every diverse publish lands: inside `SolutionPool`'s 10% diversity
+// band while the best stays near the start (it moves by `kImprovingStep` per
+// improving publish), and above every improving one.
+constexpr double kDiverseObjective = kStartObjective * 1.01;
 
 struct Options {
     int cols = 200'000;
@@ -182,13 +183,7 @@ void run_publisher(ExchangePool& pool, int worker, const Bank& bank, int publish
     out.publish.reserve(publishes);
     for (int i = 0; i < publishes; ++i) {
         const int b = i % kBankSize;
-        double objective = 0.0;
-        if (i % 2 == 0) {
-            objective = improving_objective();
-        } else {
-            const double best = pool.best_objective();
-            objective = best + (kDiverseGap * std::max(1.0, std::abs(best)));
-        }
+        const double objective = i % 2 == 0 ? improving_objective() : kDiverseObjective;
         out.publish.push_back(timed_publish(pool, worker, bank, b, objective, work));
     }
 }
@@ -198,6 +193,11 @@ void run_puller(ExchangePool& pool, int worker, int pulls, std::uint64_t seed, S
     taken.reserve(kPoolCapacity);
     std::vector<ExchangePool::RefusedEntry> refused;
     std::mt19937_64 rng(seed);
+    // Outside the loop, so each draw replaces the last one's inside the timed
+    // call, as each pull does `taken`: the base build frees its copies there,
+    // the head build drops its references.
+    Solution a;
+    Solution b;
     for (auto* v : {&out.pull, &out.pull_read, &out.crossover, &out.crossover_read}) {
         v->reserve(pulls);
     }
@@ -218,8 +218,6 @@ void run_puller(ExchangePool& pool, int worker, int pulls, std::uint64_t seed, S
         out.pull_read.push_back(ns(t0, t2));
         out.pulled += taken.size();
 
-        Solution a;
-        Solution b;
         const auto t3 = Clock::now();
         const bool drawn = pool.crossover_pair(rng, a, b);
         const auto t4 = Clock::now();
@@ -295,7 +293,7 @@ int main(int argc, char** argv) {
     ExchangePool pool(model, kPoolCapacity);
     const int threads = o.publishers + o.pullers;
     std::vector<Bank> banks;
-    for (int p = 0; p < std::max(o.publishers, 1); ++p) {
+    for (int p = 0; p <= o.publishers; ++p) {
         banks.push_back(make_bank(model, rng));
     }
     // Fill the pool from two workers, untimed, so pullers and draws find a
@@ -303,8 +301,8 @@ int main(int argc, char** argv) {
     {
         std::vector<double> work(model.num_col);
         for (int i = 0; i < 2 * kPoolCapacity; ++i) {
-            timed_publish(pool, threads + (i % 2), banks[0], i % kBankSize, improving_objective(),
-                          work);
+            timed_publish(pool, threads + (i % 2), banks.back(), i % kBankSize,
+                          improving_objective(), work);
         }
     }
     std::vector<Samples> samples(threads);
