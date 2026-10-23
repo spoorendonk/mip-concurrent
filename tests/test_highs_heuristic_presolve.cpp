@@ -9,6 +9,7 @@
 #include "Highs.h"
 #include "highs_heuristic_worker.h"
 #include "highs_original_model.h"
+#include "least_violated.h"
 #include "race.h"
 #include "rng.h"
 
@@ -314,7 +315,7 @@ TEST_CASE("the restart source maps a pooled point into the reduced view",
     ExchangePool pool(original, 10);
     const HeuristicModel model(lp, kFeasTol, kSmallMatrixValue);
     double seconds = 0.0;
-    const RestartSource source = mip_concurrent::pool_restart_source(model, pool, seconds);
+    const RestartSource source = mip_concurrent::pool_restart_source(model, pool, seconds, false);
     const std::vector<double> pooled = {3.0, 1.0, 2.0, 1.0, 1.0};
     REQUIRE(is_feasible(lp, pooled));
     REQUIRE(pool.publish(/*worker=*/1, pooled) != mip_concurrent::PublishResult::kInvalid);
@@ -322,6 +323,22 @@ TEST_CASE("the restart source maps a pooled point into the reduced view",
     std::vector<double> out;
     REQUIRE(source(rng, out));
     CHECK(out == std::vector<double>{2.0, 1.0});
+}
+
+TEST_CASE("the LNS start maps the retained point out of the reduced view",
+          "[heuristics][presolve]") {
+    const HighsLp lp = cascade(ObjSense::kMinimize);
+    const HeuristicModel model(lp, kFeasTol, kSmallMatrixValue);
+    LeastViolatedPoint retained;
+    const auto start = mip_concurrent::least_violated_start(model, retained);
+    std::vector<double> out;
+    CHECK_FALSE(start(out));  // nothing retained yet
+    CHECK(out.empty());
+    // A point of the view, as a LocalMIP search would offer it: the removed
+    // columns come back at their fixed values.
+    REQUIRE(retained.offer(0.5, {2.0, 1.0}));
+    REQUIRE(start(out));
+    CHECK(out == std::vector<double>{3.0, 1.0, 2.0, 1.0, 1.0});
 }
 
 TEST_CASE("a LocalMIP worker on the reduced view publishes the original model's points",

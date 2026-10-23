@@ -128,7 +128,12 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 // objective bound (`min_improvement_bound`, against `board`'s best dual
 // bound; none without a board) and live cutoff.  With `bounds`, it pulls the
 // bound pool before each neighbourhood and clamps the sub-solve to what it
-// holds (`solve_neighbourhood`).  While the pool is empty it waits.  With `config.log_file` it
+// holds (`solve_neighbourhood`).  While the pool is empty, each
+// neighbourhood is a mutation around the point `empty_pool_start` gives, in
+// the original model's columns, with no cutoff: the paper's LNS starts from
+// the local search's latest retained point of smallest constraint violation
+// (section 2.3, `least_violated_start`).  It waits while the pool is empty
+// and `empty_pool_start` is empty or gives no point.  With `config.log_file` it
 // writes there first its per-neighbourhood time limit (`# time_limit_s <s>`), then one line per
 // neighbourhood: the parameters it ran with and what it did.
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
@@ -137,6 +142,7 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             int worker, double feasibility_tolerance,
                             const std::function<void()>& on_new_best = {},
                             const LnsParams& params = {}, BoundPool* bounds = nullptr,
-                            const RaceBoard* board = nullptr);
+                            const RaceBoard* board = nullptr,
+                            const std::function<bool(std::vector<double>&)>& empty_pool_start = {});
 
 }  // namespace mip_concurrent

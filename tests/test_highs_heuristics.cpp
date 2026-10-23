@@ -447,7 +447,7 @@ TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
     Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
     double seconds = 0.0;
     const RestartSource source =
-        mip_concurrent::pool_restart_source(race.heuristics, race.pool, seconds);
+        mip_concurrent::pool_restart_source(race.heuristics, race.pool, seconds, false);
     Rng rng(1);
     std::vector<double> out;
     CHECK_FALSE(source(rng, out));  // an empty pool
@@ -457,6 +457,28 @@ TEST_CASE("the restart source hands out the pool's solutions", "[heuristics]") {
     REQUIRE(source(rng, out));
     CHECK(out == pooled);  // the one entry, copied
     // Each call's time, the pool's lock and the copy, adds to the caller's.
+    CHECK(seconds > 0.0);
+}
+
+TEST_CASE("the best-only restart source hands out the pool's best alone", "[heuristics]") {
+    Race race(two_integer_mip(ObjSense::kMinimize, 1.0, kInf, 1.0));
+    double seconds = 0.0;
+    const RestartSource source =
+        mip_concurrent::pool_restart_source(race.heuristics, race.pool, seconds, true);
+    Rng rng(1);
+    std::vector<double> out;
+    CHECK_FALSE(source(rng, out));  // an empty pool
+
+    // Two entries from two workers: the mixed draw could cross them over or
+    // copy the worse one, the best-only source never does.
+    const std::vector<double> worse = {1.0, 1.0};
+    const std::vector<double> best = {1.0, 0.0};
+    REQUIRE(race.pool.publish(/*worker=*/1, worse) != mip_concurrent::PublishResult::kInvalid);
+    REQUIRE(race.pool.publish(/*worker=*/2, best) == mip_concurrent::PublishResult::kNewBest);
+    for (int draw = 0; draw < 20; ++draw) {
+        REQUIRE(source(rng, out));
+        CHECK(out == best);
+    }
     CHECK(seconds > 0.0);
 }
 

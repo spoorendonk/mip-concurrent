@@ -5,6 +5,7 @@
 #include "heuristic_common.h"
 #include "heuristic_context.h"
 #include "highs_exchange.h"
+#include "least_violated.h"
 #include "local_mip.h"
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsOptions.h"
@@ -26,6 +27,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -461,17 +463,37 @@ Reduced minimal_presolve(const HighsLp& original, double feastol) {
 
 }  // namespace
 
-RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool,
-                                  double& seconds) {
+RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool, double& seconds,
+                                  bool best_only) {
     // The pooled point, in the original model's columns, reused from call to
     // call.
-    return [&model, &pool, &seconds, original = std::vector<double>()](
+    return [&model, &pool, &seconds, best_only, original = std::vector<double>()](
                Rng& rng, std::vector<double>& out) mutable {
         const ExchangeTimer timer(seconds);
+        if (best_only) {
+            const SharedSolution best = pool.best_solution();
+            if (!best) {
+                return false;
+            }
+            model.to_view(*best, out);
+            return true;
+        }
         if (!pool.get_restart(rng, original)) {
             return false;
         }
         model.to_view(original, out);
+        return true;
+    };
+}
+
+std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicModel& model,
+                                                               const LeastViolatedPoint& point) {
+    return [&model, &point](std::vector<double>& out) {
+        const std::optional<LeastViolatedPoint::Point> retained = point.best();
+        if (!retained) {
+            return false;
+        }
+        model.to_original(*retained->x, out);
         return true;
     };
 }
@@ -518,7 +540,8 @@ void HeuristicModel::to_view(std::span<const double> original_x, std::vector<dou
 WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfig& config,
                                   const std::stop_token& stop, ExchangePool& pool, int worker,
                                   const std::function<void()>& on_new_best,
-                                  const HeuristicSettings& settings) {
+                                  const HeuristicSettings& settings,
+                                  LeastViolatedPoint* least_violated) {
     const auto start = std::chrono::steady_clock::now();
     // The race's stop as the flag mip-heuristics polls.  The callback runs
     // inside `request_stop`, on the requesting thread, or here if the stop
@@ -539,8 +562,9 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     // Without solution exchange (#68) the worker restarts as with an empty
     // pool: from its heuristic's own pool, its own best solutions.
     const RestartSource from_pool =
-        config.reads_pool ? pool_restart_source(model, pool, pool_read_s)
-                          : [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
+        config.reads_pool
+            ? pool_restart_source(model, pool, pool_read_s, !settings.crossover_restarts)
+            : [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
     const uint32_t base_seed = heuristic_base_seed(config.seed);
     // A model without nonzeros gives every effort a budget of no work: no
     // effort is at fault, so the worker ends as one that cannot search the
@@ -590,7 +614,8 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
                                     .deadline = {},
                                     .log_options = options.log_options,
                                     .terminator = {},
-                                    .stop = &stopped};
+                                    .stop = &stopped,
+                                    .least_violated = least_violated};
         // After FJ, slot 1, whose first start is perturbed: the pool's best
         // is then likely FJ's own point, and slot 0 would start on it as is.
         static_cast<void>(local_mip::run_until_stopped(view, *local_mip_budget, exec,

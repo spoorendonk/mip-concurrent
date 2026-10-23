@@ -78,6 +78,15 @@ struct HeuristicSettings {
     // minimally presolved (`HeuristicModel`), as the paper's local search
     // does; off, the original model as it is.
     bool local_search_presolve = true;
+    // mip-concurrent #52, both the paper's (section 2.3) by default.
+    // `crossover_restarts`: a stalled LocalMIP or FJ search restarts from a
+    // crossover of pooled solutions or a pooled copy drawn towards the better
+    // ones, not from the pool's best alone.  `lns_least_violated_start`:
+    // while the pool is empty, the LNS worker searches around the latest
+    // LocalMIP point of smallest constraint violation; off, it waits for the
+    // pool's first solution.
+    bool crossover_restarts = false;
+    bool lns_least_violated_start = true;
     // In mip-heuristics' unit, multiples of nnz << 10 of counted work.  Only
     // the race's stop ends a search, so the effort is no budget: a tenth of
     // it is one attempt, between which the stop is polled, and a quarter of

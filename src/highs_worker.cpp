@@ -10,6 +10,7 @@
 #include "highs_original_model.h"
 #include "highs_run.h"
 #include "incumbent_trace.h"
+#include "least_violated.h"
 #include "lns.h"
 #include "original_model.h"
 #include "race_board.h"
@@ -547,6 +548,52 @@ void close_trace(RaceResult& result, IncumbentTrace& trace) {
     }
 }
 
+// What the LocalMIP, FJ and LNS workers share, built once per race in
+// place, before any worker starts, and read-only to them after but for the
+// retained point, which is thread-safe.
+struct HeuristicShared {
+    HeuristicShared(const HighsLp& lp, std::span<const WorkerConfig> configs, double feastol,
+                    const HeuristicSettings& settings) {
+        const auto is_local_search = [](const WorkerConfig& config) {
+            return config.kind == WorkerKind::kLocalMip || config.kind == WorkerKind::kFj;
+        };
+        if (!std::ranges::any_of(configs, is_local_search)) {
+            return;
+        }
+        try {
+            model.emplace(lp, feastol, HighsOptions{}.small_matrix_value,
+                          settings.local_search_presolve);
+        } catch (const std::invalid_argument& refusal) {
+            // The HiGHS workers race alone and decide the model as they
+            // would without the heuristic workers, which report the refusal.
+            refused = refusal.what();
+            return;
+        }
+        const auto is_lns = [](const WorkerConfig& config) {
+            return config.kind == WorkerKind::kLns;
+        };
+        if (settings.lns_least_violated_start && std::ranges::any_of(configs, is_lns)) {
+            least_violated.emplace();
+            lns_start = least_violated_start(*model, *least_violated);
+        }
+    }
+
+    [[nodiscard]] LeastViolatedPoint* retained() {
+        return least_violated ? &*least_violated : nullptr;
+    }
+
+    // The LocalMIP and FJ workers' view of the model, only for them: an LNS
+    // worker sub-solves the HiGHS model itself.  Empty without such a worker
+    // or when mip-heuristics refuses the model, `refused` then saying why.
+    std::optional<HeuristicModel> model;
+    std::string refused;
+    // Where the LocalMIP searches retain their least-violated point, and the
+    // LNS workers' start from it while the pool is empty (#52); only when
+    // both kinds run.
+    std::optional<LeastViolatedPoint> least_violated;
+    std::function<bool(std::vector<double>&)> lns_start;
+};
+
 }  // namespace
 
 double exchange_tolerance(std::span<const WorkerConfig> configs) {
@@ -611,24 +658,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The heuristic and LNS workers search at the tightest MIP worker's
     // tolerance, so each MIP worker can import what they publish.
     const double heuristic_feastol = heuristic_tolerance(configs);
-    // The LocalMIP and FJ workers' view of the model, built once and read by
-    // all of them, and only for them: an LNS worker sub-solves the HiGHS
-    // model itself.
-    const auto is_local_search = [](const WorkerConfig& config) {
-        return config.kind == WorkerKind::kLocalMip || config.kind == WorkerKind::kFj;
-    };
-    std::optional<HeuristicModel> heuristics;
-    std::string heuristics_refused;
-    if (std::ranges::any_of(configs, is_local_search)) {
-        try {
-            heuristics.emplace(model, heuristic_feastol, HighsOptions{}.small_matrix_value,
-                               settings.local_search_presolve);
-        } catch (const std::invalid_argument& refused) {
-            // The HiGHS workers race alone and decide the model as they
-            // would without the heuristic workers, which report the refusal.
-            heuristics_refused = refused.what();
-        }
-    }
+    HeuristicShared heuristics(model, configs, heuristic_feastol, settings);
 
     // The LNS adaptation at its defaults, with the race's neighbourhood limit
     // and #50's options.
@@ -655,14 +685,15 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                 if (config.kind == WorkerKind::kLns) {
                     return run_lns_worker(model, config, token, deadline, *shared,
                                           static_cast<int>(worker), heuristic_feastol, check_gap,
-                                          lns_params, lns_bounds, &board);
+                                          lns_params, lns_bounds, &board, heuristics.lns_start);
                 }
                 if (!is_mip(config)) {
-                    if (!heuristics) {
-                        return error_result(config.kind, sense, heuristics_refused);
+                    if (!heuristics.model) {
+                        return error_result(config.kind, sense, heuristics.refused);
                     }
-                    return run_heuristic_worker(*heuristics, config, token, *shared,
-                                                static_cast<int>(worker), check_gap, settings);
+                    return run_heuristic_worker(*heuristics.model, config, token, *shared,
+                                                static_cast<int>(worker), check_gap, settings,
+                                                heuristics.retained());
                 }
                 return run_highs_worker(model, config, std::move(token), deadline, shared,
                                         static_cast<int>(worker), &board,

@@ -462,6 +462,28 @@ LnsOperator next_neighbourhood(ExchangePool& pool, LnsController& controller,
     return op;
 }
 
+// While the pool is empty: fills `fixings` with a mutation around the point
+// `start` gives, read into `point` and timed in `counts`, and returns the
+// operator, or nothing when `start` is empty or gives no point.  The
+// controller chooses as it does without a crossover pair, so its bandit sees
+// these neighbourhoods as any other; the paper does not say whether they
+// count towards its adaptation.
+std::optional<LnsOperator> empty_pool_neighbourhood(
+    const ExchangePool& pool, LnsController& controller,
+    const std::function<bool(std::vector<double>&)>& start, std::vector<double>& point,
+    std::vector<Fixing>& fixings, ExchangeCounts& counts) {
+    const bool started = [&] {
+        const ExchangeTimer timer(counts.pool_read_s);
+        return start && start(point);
+    }();
+    if (!started) {
+        return std::nullopt;
+    }
+    const LnsOperator op = controller.choose(/*crossover_available=*/false);
+    mutation_fixings(pool.model(), point, controller.fixing_rate(), controller.rng(), fixings);
+    return op;
+}
+
 }  // namespace
 
 WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
@@ -469,7 +491,8 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                             std::chrono::steady_clock::time_point deadline, ExchangePool& pool,
                             int worker, double feasibility_tolerance,
                             const std::function<void()>& on_new_best, const LnsParams& params,
-                            BoundPool* bounds, const RaceBoard* board) {
+                            BoundPool* bounds, const RaceBoard* board,
+                            const std::function<bool(std::vector<double>&)>& empty_pool_start) {
     using Clock = std::chrono::steady_clock;
     const Clock::time_point start = Clock::now();
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -500,17 +523,20 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
     SharedSolution b;
     std::vector<Fixing> fixings;
     PooledBounds pooled(model, bounds);
+    std::vector<double> start_point;
     while (!stop.stop_requested() && Clock::now() < deadline) {
-        // The paper's LNS starts, while the pool is empty, from the local
-        // search's least-violated point.  mip-heuristics exposes no such
-        // point, so this worker waits for the pool's first solution instead:
-        // a reading, not the paper's.
+        LnsOperator op = LnsOperator::kMutation;
         if (pool.version() == 0) {
-            std::this_thread::sleep_for(kEmptyPoolWait);
-            continue;
+            const std::optional<LnsOperator> started = empty_pool_neighbourhood(
+                pool, controller, empty_pool_start, start_point, fixings, result.exchange);
+            if (!started) {
+                std::this_thread::sleep_for(kEmptyPoolWait);
+                continue;
+            }
+            op = *started;
+        } else {
+            op = next_neighbourhood(pool, controller, params, a, b, fixings, result.exchange);
         }
-        const LnsOperator op =
-            next_neighbourhood(pool, controller, params, a, b, fixings, result.exchange);
         const double rate = controller.fixing_rate();
         const double p_mutation = controller.probability(LnsOperator::kMutation);
         const double cutoff = pool.best_objective();

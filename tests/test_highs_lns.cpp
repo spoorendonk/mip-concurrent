@@ -360,6 +360,70 @@ TEST_CASE("the LNS worker improves the pool's best from a pooled solution", "[hi
     }) == std::optional<bool>(true));
 }
 
+TEST_CASE("the LNS worker searches around its empty-pool start before any solution",
+          "[highs][lns]") {
+    // The pool stays empty but for what the LNS worker itself publishes, so
+    // its first publish came from a neighbourhood it searched before the
+    // pool held any solution: the paper's start from the local search's
+    // least-violated point, which a test supplies by hand.  Its first new
+    // best ends it; the deadline only keeps a broken loop from hanging.
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    const std::vector<double> start = plain_solution(model, /*first_only=*/true);
+    int starts = 0;
+    const auto empty_pool_start = [&](std::vector<double>& out) {
+        ++starts;
+        out = start;
+        return true;
+    };
+    std::stop_source stop;
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    const mip_concurrent::WorkerConfig config{
+        .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
+    mip_concurrent::WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_lns_worker(
+            model, config, stop.get_token(), guard, pool, kWorker,
+            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, kNoMinImprove,
+            nullptr, nullptr, empty_pool_start);
+    }).join();
+
+    REQUIRE(stop.stop_requested());
+    CHECK(starts >= 1);
+    CHECK(result.lns[0].tried >= 1);  // mutations: no crossover without a pool
+    CHECK(result.lns[1].tried == 0);
+    CHECK(result.exchange.new_best >= 1);
+    CHECK(pool.best_entry().transform([&model](const ExchangePool::PooledEntry& best) {
+        return best.worker == kWorker && is_feasible(model, *best.solution);
+    }) == std::optional<bool>(true));
+}
+
+TEST_CASE("the LNS worker without an empty-pool start waits for the pool", "[highs][lns]") {
+    // A start that gives no point leaves the worker waiting as one without:
+    // asked again after each wait, it searches nothing.  The start's third
+    // ask stops it.
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    std::stop_source stop;
+    int asked = 0;
+    const auto none = [&](std::vector<double>& /*out*/) {
+        if (++asked == 3) {
+            stop.request_stop();
+        }
+        return false;
+    };
+    const mip_concurrent::WorkerConfig config{.kind = mip_concurrent::WorkerKind::kLns};
+    const mip_concurrent::WorkerResult result = mip_concurrent::run_lns_worker(
+        model, config, stop.get_token(), kNoDeadline, pool, kWorker,
+        pool.model().feasibility_tolerance, {}, kNoMinImprove, nullptr, nullptr, none);
+    CHECK(asked == 3);
+    CHECK(result.lns[0].tried == 0);
+    CHECK(result.lns[1].tried == 0);
+    CHECK(pool.version() == 0);
+}
+
 TEST_CASE("the LNS worker stopped before it starts runs no neighbourhood", "[highs][lns]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     const OriginalModel original = original_of(model);

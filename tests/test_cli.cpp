@@ -278,6 +278,17 @@ TEST_CASE("parse_args takes the import cap and row permutation at SCIP's default
     CHECK_FALSE(parse({"m.mps", "--import-tries", "-1"}).has_value());
 }
 
+TEST_CASE("parse_args takes the paper's restart and LNS start by default", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK_FALSE(defaults->heuristics.crossover_restarts);
+    CHECK(defaults->heuristics.lns_least_violated_start);
+    const auto set = parse({"--crossover-restarts", "m.mps", "--no-lns-least-violated-start"});
+    REQUIRE(set.has_value());
+    CHECK(set->heuristics.crossover_restarts);
+    CHECK_FALSE(set->heuristics.lns_least_violated_start);
+}
+
 TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defaults", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

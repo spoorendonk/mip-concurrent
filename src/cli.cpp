@@ -193,6 +193,10 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
         cli.heuristics.lns_live_cutoff = true;
     } else if (arg == "--no-lns-pool-bounds") {
         cli.heuristics.lns_pool_bounds = false;
+    } else if (arg == "--crossover-restarts") {
+        cli.heuristics.crossover_restarts = true;
+    } else if (arg == "--no-lns-least-violated-start") {
+        cli.heuristics.lns_least_violated_start = false;
     } else {
         return false;
     }

@@ -76,14 +76,23 @@ private:
     double sense_;
 };
 
-// The restart source a heuristic worker hands mip-heuristics: a crossover of
-// pooled entries or a copy of one drawn towards the better ones
-// (`ExchangePool::get_restart`), mapped into `model`'s view, false while the
-// pool is empty.  Each call adds its seconds, the pool's lock, the copy and
-// the mapping, to `seconds` (`ExchangeCounts::pool_read_s`); the source must
-// be called on the thread that owns `seconds`, and `model`, `pool` and
-// `seconds` must outlive it.
-RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool, double& seconds);
+// The restart source a heuristic worker hands mip-heuristics: the pool's best
+// with `best_only`, otherwise a crossover of pooled entries or a copy of one
+// drawn towards the better ones (`ExchangePool::get_restart`), mapped into
+// `model`'s view, false while the pool is empty.  Each call adds its
+// seconds, the pool's lock, the copy and the mapping, to `seconds`
+// (`ExchangeCounts::pool_read_s`); the source must be called on the thread
+// that owns `seconds`, and `model`, `pool` and `seconds` must outlive it.
+RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& pool, double& seconds,
+                                  bool best_only);
+
+// The LNS worker's start while the pool is empty (see `run_lns_worker`):
+// `point`'s retained point, mapped into the original model's columns, into
+// `out`; false, with `out` untouched, before a LocalMIP search has retained
+// one.  Thread-safe as `point` is, so the LNS thread may call it while the
+// LocalMIP workers offer; `model` and `point` must outlive it.
+std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicModel& model,
+                                                               const LeastViolatedPoint& point);
 
 // Whether a solution with objective `view_objective`, in the heuristic
 // view's minimisation form, beats the pool's best; `sense` is the model's,
@@ -113,9 +122,13 @@ RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& poo
 // is published to it as worker `worker`, which checks it against the
 // original model; a publish the pool counts a new best calls
 // `on_new_best`, on this thread.  A
-// stalled search restarts from `pool.get_restart`: the pool's best or a
-// crossover of pooled solutions, falling back to the heuristic's own pool
-// and a fresh construction while the pool is empty.  Without
+// stalled search restarts from the pool's best, as the paper's local search
+// does (section 2.3), or with `settings.crossover_restarts` from
+// `pool.get_restart`, the best or a crossover of pooled solutions; either
+// falls back to the heuristic's own pool and a fresh construction while the
+// pool is empty.  With `least_violated`, every LocalMIP search offers it
+// its least-violated infeasible point, the LNS worker's start while the
+// pool is empty (`least_violated_start`).  Without
 // `config.reads_pool` it never restarts from the pool, and the FJ worker
 // turns to LocalMIP once FJ has found a solution itself (#68).
 //
@@ -126,6 +139,7 @@ RestartSource pool_restart_source(const HeuristicModel& model, ExchangePool& poo
 WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfig& config,
                                   const std::stop_token& stop, ExchangePool& pool, int worker,
                                   const std::function<void()>& on_new_best = {},
-                                  const HeuristicSettings& settings = {});
+                                  const HeuristicSettings& settings = {},
+                                  LeastViolatedPoint* least_violated = nullptr);
 
 }  // namespace mip_concurrent
