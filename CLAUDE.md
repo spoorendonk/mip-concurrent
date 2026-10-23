@@ -267,9 +267,10 @@ The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristi
 ```bash
 # Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
 # searches; without it the gates are unregistered and ctest is green having
-# linted nothing.
-python3 -m venv .venv
-.venv/bin/pip install clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
+# linted nothing.  Made by uv: pre-commit's `uv run` replaces a venv uv did
+# not create, dropping the tools.
+uv venv .venv
+uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
 ```
 
 ```clean
