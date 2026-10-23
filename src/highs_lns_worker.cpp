@@ -525,8 +525,12 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
     PooledBounds pooled(model, bounds);
     std::vector<double> start_point;
     while (!stop.stop_requested() && Clock::now() < deadline) {
+        // Read once, so a first solution arriving meanwhile cannot pair an
+        // empty-pool neighbourhood with its cutoff: infinite iff the pool is
+        // empty.
+        const double cutoff = pool.best_objective();
         LnsOperator op = LnsOperator::kMutation;
-        if (pool.version() == 0) {
+        if (!std::isfinite(cutoff)) {
             const std::optional<LnsOperator> started = empty_pool_neighbourhood(
                 pool, controller, empty_pool_start, start_point, fixings, result.exchange);
             if (!started) {
@@ -539,7 +543,6 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         }
         const double rate = controller.fixing_rate();
         const double p_mutation = controller.probability(LnsOperator::kMutation);
-        const double cutoff = pool.best_objective();
         pooled.pull(result.exchange);
         const SubSolveLimits limits{
             .nodes = controller.node_limit(),

@@ -109,6 +109,8 @@ STAGE_ARMS = {
     "stage4-noexchange": ("--no-exchange",),
     "stage4-noseatls": ("--no-seat-local-search",),
     "stage4-nohpresolve": ("--no-heuristic-presolve",),
+    "stage4-xrestart": ("--crossover-restarts",),
+    "stage4-lnswait": ("--no-lns-least-violated-start",),
     # mip-concurrent #67: the split before the seat plan, 7 HiGHS seats, LNS,
     # LocalMIP and FJ, as a portfolio of the plan's binary.
     "stage4-split7": ("--config", os.path.join(REPO, "bench", "configs", "split7.txt")),
@@ -148,6 +150,8 @@ COMPARISONS = (
     ("stage4", "stage4-noexchange"),
     ("stage4", "stage4-noseatls"),
     ("stage4", "stage4-nohpresolve"),
+    ("stage4", "stage4-xrestart"),
+    ("stage4", "stage4-lnswait"),
     ("stage4", "stage4-split7"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )

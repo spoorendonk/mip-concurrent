@@ -71,6 +71,8 @@ RACE_ARMS = (
     "stage4-noexchange",
     "stage4-noseatls",
     "stage4-nohpresolve",
+    "stage4-xrestart",
+    "stage4-lnswait",
     "stage4-split7",
 )
 
@@ -299,7 +301,8 @@ class DryRun(StagesCase):
             "arms   vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive"
             " stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds"
             " stage4-importany stage4-nosolx stage4-noexchange"
-            " stage4-noseatls stage4-nohpresolve stage4-split7",
+            " stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait"
+            " stage4-split7",
             proc.stdout.splitlines(),
         )
 
@@ -342,6 +345,8 @@ class DryRun(StagesCase):
                 ("3", ["--no-exchange"]),
                 ("3", ["--no-seat-local-search"]),
                 ("3", ["--no-heuristic-presolve"]),
+                ("3", ["--crossover-restarts"]),
+                ("3", ["--no-lns-least-violated-start"]),
                 ("3", ["--config", SPLIT7]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
@@ -608,6 +613,8 @@ class Resume(StagesCase):
                 10,
                 8,
                 8,
+                10,
+                10,
                 10,
                 10,
                 10,

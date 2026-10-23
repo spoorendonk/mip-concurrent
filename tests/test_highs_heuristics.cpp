@@ -10,9 +10,11 @@
 #include "heuristic_context.h"
 #include "Highs.h"
 #include "highs_heuristic_worker.h"
+#include "highs_lns_worker.h"
 #include "highs_original_model.h"
 #include "highs_worker.h"
 #include "instances.h"
+#include "least_violated.h"
 #include "race.h"
 #include "race_board.h"
 #include "rng.h"
@@ -480,6 +482,57 @@ TEST_CASE("the best-only restart source hands out the pool's best alone", "[heur
         CHECK(out == best);
     }
     CHECK(seconds > 0.0);
+}
+
+TEST_CASE("the LNS worker searches around LocalMIP's least-violated point", "[heuristics][race]") {
+    // x + y >= 3 over binaries: infeasible, so LocalMIP never publishes and
+    // the pool stays empty, and every point it holds violates the row.  The
+    // LocalMIP worker retains its least-violated one; the test thread waits
+    // for it, then stops the worker.  The guard only keeps a broken run from
+    // hanging the suite.
+    Race race(two_integer_mip(ObjSense::kMinimize, 3.0, kInf, 1.0));
+    LeastViolatedPoint retained;
+    std::stop_source stop_local;
+    std::jthread local([&] {
+        static_cast<void>(mip_concurrent::run_heuristic_worker(
+            race.heuristics, heuristic(WorkerKind::kLocalMip), stop_local.get_token(), race.pool,
+            /*worker=*/0, {}, {}, &retained));
+    });
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    while (!retained.best() && std::chrono::steady_clock::now() < guard) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stop_local.request_stop();
+    local.join();
+    REQUIRE(retained.best().has_value());
+    const LeastViolatedPoint::Point point = retained.best().value_or(LeastViolatedPoint::Point{});
+    CHECK(point.violation > 0.0);
+
+    // The LNS worker, from that point through the race's start, mutates it
+    // while the pool is empty.  The start's second call requests its stop,
+    // so it has run at least the first neighbourhood: infeasible, as every
+    // one of this model is.
+    const auto from_point = mip_concurrent::least_violated_start(race.heuristics, retained);
+    std::stop_source stop_lns;
+    int starts = 0;
+    std::vector<double> first;
+    const auto start = [&](std::vector<double>& out) {
+        if (++starts == 2) {
+            stop_lns.request_stop();
+        }
+        const bool given = from_point(out);
+        if (starts == 1) {
+            first = out;
+        }
+        return given;
+    };
+    const WorkerConfig config{.kind = WorkerKind::kLns};
+    const WorkerResult result = mip_concurrent::run_lns_worker(
+        race.lp, config, stop_lns.get_token(), std::chrono::steady_clock::time_point::max(),
+        race.pool, /*worker=*/1, kFeasTol, {}, {}, nullptr, nullptr, start);
+    CHECK(first == *point.x);  // the view is the model here: nothing to presolve
+    CHECK(result.lns[0].tried >= 1);
+    CHECK(race.pool.version() == 0);
 }
 
 TEST_CASE("a LocalMIP worker's first start is the pooled point", "[heuristics][race]") {

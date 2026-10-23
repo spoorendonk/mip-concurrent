@@ -578,6 +578,13 @@ struct HeuristicShared {
         }
     }
 
+    // `lns_start` refers to the members below, so the struct stays put.
+    HeuristicShared(const HeuristicShared&) = delete;
+    HeuristicShared& operator=(const HeuristicShared&) = delete;
+    HeuristicShared(HeuristicShared&&) = delete;
+    HeuristicShared& operator=(HeuristicShared&&) = delete;
+    ~HeuristicShared() = default;
+
     [[nodiscard]] LeastViolatedPoint* retained() {
         return least_violated ? &*least_violated : nullptr;
     }
