@@ -66,7 +66,7 @@ bench/stages.py report --pairs stage4/all stage3/all   # other pairs than COMPAR
 # one session, every arm interleaved per instance and seed.  Arms already in
 # the tree run their staged binaries, so this needs no older build.
 bench/stages.py run --arms vanilla all stage1 stage1-noexchange stage1-noheur \
-    stage2 stage3 stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds stage4-importany stage4-nosolx stage4-noexchange stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait
+    stage2 stage3 stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds stage4-importany stage4-nosolx stage4-noexchange stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait stage4-split7
 
 # A later stage: add its arms to STAGE_ARMS, rebuild, and run them into the
 # same tree.  Arms already there keep their staged binaries and their logs.
@@ -80,7 +80,7 @@ bench/stages.py run --arms stage1 stage1-noexchange stage1-noheur --build-dir bu
 
 Defaults: `--suite smoke` (`smoke/instances.txt`, 60 s, `--output bench/results/smoke`), `--seeds 0 1 2 3 4`, `--workers 8`, Stage 0's arms and the newest stage's with its A/A twin (today `vanilla all stage4 stage4-aa stage4-nobounds stage4-alldual stage4-lnsold stage4-lnslive stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds stage4-importany stage4-nosolx stage4-noexchange stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait stage4-split7`), and `--jobs` 1 (see [the load rule](#parallelism-and-the-load-rule)). An explicit `--instances`, `--time-limit` or `--output` overrides the suite's; a tree keeps the time limit it was started with. `bench/results/` is gitignored; committed results are tables, in [`smoke/results.md`](smoke/results.md).
 
-Each arm takes at most 10 min per seed (10 solves of at most 60 s, one at a time), and most smoke solves run to the limit by the list's construction: the default seventeen arms at five seeds take about 14.2 h, and every arm (twenty-two, with the A/A twin) about 18.3 h, less what the tree already holds (seed 0 of the nine arms measured before #39: 1.5 h). Seed 0 of those arms was run in an earlier session, so seeds 1 to 4 are the interleaved part; a pair is compared on the seeds both its arms have.
+Each arm takes at most 10 min per seed (10 solves of at most 60 s, one at a time), and most smoke solves run to the limit by the list's construction: the default twenty arms at five seeds take about 16.7 h, and every arm (twenty-five, with the A/A twin) about 20.8 h, less what the tree already holds (seed 0 of the nine arms measured before #39: 1.5 h). Seed 0 of those arms was run in an earlier session, so seeds 1 to 4 are the interleaved part; a pair is compared on the seeds both its arms have.
 
 `smoke/instances.txt` gives its selection rule in its header: instances single-thread HiGHS finds feasible within a second, still open at 60 s in mip-heuristics' 600 s headline run, with small files, across MIPLIB's families.
 

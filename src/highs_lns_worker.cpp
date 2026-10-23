@@ -528,7 +528,7 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         // Read once, so a first solution arriving meanwhile cannot pair an
         // empty-pool neighbourhood with its cutoff: infinite iff the pool is
         // empty.
-        const double cutoff = pool.best_objective();
+        double cutoff = pool.best_objective();
         LnsOperator op = LnsOperator::kMutation;
         if (!std::isfinite(cutoff)) {
             const std::optional<LnsOperator> started = empty_pool_neighbourhood(
@@ -540,6 +540,9 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             op = *started;
         } else {
             op = next_neighbourhood(pool, controller, params, a, b, fixings, result.exchange);
+            // Again, after the reference: the pool only improves, so the
+            // cutoff is never worse than the solution the fixings came from.
+            cutoff = pool.best_objective();
         }
         const double rate = controller.fixing_rate();
         const double p_mutation = controller.probability(LnsOperator::kMutation);
