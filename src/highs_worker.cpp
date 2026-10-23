@@ -368,6 +368,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                              .bound_strengthening = config.bound_strengthening,
                              .import_tries = config.import_tries,
                              .reads_pool = config.reads_pool,
+                             .repair_imports = config.repair_imports,
                          });
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
@@ -427,10 +428,11 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
         const ExchangeCounts& c = result.exchange;
         highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                      "mip-concurrent worker %d exchange: published %zu (%zu new best, %zu "
-                     "refused), imported %zu, import rejected %zu, cutoffs %zu, polls %zu, "
-                     "cutoff %.6f s, import %.6f s, publish %.6f s\n",
+                     "refused), imported %zu, import rejected %zu, repaired %zu of %zu, "
+                     "cutoffs %zu, polls %zu, cutoff %.6f s, import %.6f s, publish %.6f s\n",
                      worker, c.published, c.new_best, c.publish_refused, c.imported,
-                     c.import_rejected, c.cutoffs, c.polls, c.cutoff_s, c.import_s, c.publish_s);
+                     c.import_rejected, c.import_repaired, c.import_repairs, c.cutoffs, c.polls,
+                     c.cutoff_s, c.import_s, c.publish_s);
         if (bounds != nullptr) {
             highsLogUser(highs.getOptions().log_options, HighsLogType::kInfo,
                          "mip-concurrent worker %d bounds: exported %zu, imported %zu (%zu "

@@ -20,7 +20,7 @@ inline constexpr std::string_view kUsage =
     "                      [--integer-bounds-only]\n"
     "                      [--bound-import-any]\n"
     "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
-    "                      [--import-tries n]\n"
+    "                      [--import-tries n] [--repair-imports]\n"
     "                      [--no-permute-rows] [--no-seat-local-search]\n"
     "                      [--no-heuristic-presolve] [--crossover-restarts]\n"
     "                      [--no-lns-least-violated-start]\n"
@@ -86,6 +86,10 @@ inline constexpr std::string_view kUsage =
     "                  offer a HiGHS worker at most n pooled solutions per change of\n"
     "                  the pool, best first; 0 offers every one that beats its\n"
     "                  incumbent, as the paper and SCIP do (default: 0)\n"
+    "  --repair-imports\n"
+    "                  a HiGHS worker that cannot map a pooled solution repairs it\n"
+    "                  by an LP with the integer columns fixed, as HiGHS repairs a\n"
+    "                  user solution, before refusing it (default: refuse at once)\n"
     "  --no-permute-rows\n"
     "                  every HiGHS worker sees the model's rows in their order\n"
     "                  (default: worker i's are permuted with seed i, as SCIP's\n"
@@ -151,6 +155,9 @@ inline constexpr std::string_view kUsage =
     "time (zero overhead without the exchange; polls that find the pool unchanged,\n"
     "one atomic load each, are not timed):\n"
     "  overhead    <worker> <cutoff seconds> <import seconds> <run seconds>\n"
+    "then a line per HiGHS worker with the pooled solutions it sent to the repair LP\n"
+    "and those the LP made feasible (zero without --repair-imports):\n"
+    "  repair      <worker> <repairs> <repaired>\n"
     "then a line per HiGHS worker with the seconds from the race's start until it\n"
     "began its search (presolve, setup, trivial heuristics and the mip-heuristics\n"
     "pre-root chain done; root node starting), '-' if it never did:\n"
@@ -220,6 +227,8 @@ struct CliArgs {
     // rows are permuted (`WorkerConfig::row_permutation`).
     std::size_t import_tries = 0;
     bool permute_rows = true;
+    // Each HiGHS worker's `WorkerConfig::repair_imports`.
+    bool repair_imports = false;
     // Whether the HiGHS workers run FJ and LocalMIP in their own searches
     // as their seats ask (#66); off, none does.
     bool seat_local_search = true;

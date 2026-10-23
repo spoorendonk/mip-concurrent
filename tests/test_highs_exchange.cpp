@@ -295,6 +295,34 @@ TEST_CASE("a refused import falls back to the next pooled solution in the same p
     REQUIRE(strict.exchange.new_best == 0);
 }
 
+TEST_CASE("an import that maps only after a repair is imported only with the repair",
+          "[highs][exchange]") {
+    // tiny_mip with y continuous: (0, 1 - 5e-7) is within the pool's
+    // tolerance of 1e-6 on the row, outside a worker's 1e-9, by its
+    // continuous part alone.  The repair LP fixes x at 0 and moves y to 1,
+    // the optimum, which no solution of the worker's own beats.
+    HighsLp model = tiny_mip();
+    model.integrality_[1] = HighsVarType::kContinuous;
+    const OriginalModel original = original_of(model);
+    for (const bool repair : {false, true}) {
+        CAPTURE(repair);
+        ExchangePool pool(original, kCapacity);
+        REQUIRE(pool.publish(1, {0.0, 1.0 - 5e-7}) == PublishResult::kNewBest);
+        WorkerConfig config =
+            importer_config({{.name = "mip_feasibility_tolerance", .value = "1e-9"}});
+        config.repair_imports = repair;
+        const WorkerResult strict = run_on_pool(model, pool, 0, config);
+        INFO(strict.detail);
+        REQUIRE(strict.status == WorkerStatus::kOptimal);
+        REQUIRE(strict.primal_bound == Catch::Approx(1.0));
+        const std::size_t repaired = repair ? 1 : 0;
+        REQUIRE(strict.exchange.imported == repaired);
+        REQUIRE(strict.exchange.import_rejected == 1 - repaired);
+        REQUIRE(strict.exchange.import_repairs == repaired);
+        REQUIRE(strict.exchange.import_repaired == repaired);
+    }
+}
+
 TEST_CASE("racing HiGHS workers exchange solutions", "[highs][race][exchange]") {
     const HighsLp model = read(kInstancesDir + "/flugpl.mps");
     std::vector<WorkerConfig> configs(4);

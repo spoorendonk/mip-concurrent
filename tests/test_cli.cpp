@@ -271,10 +271,13 @@ TEST_CASE("parse_args takes the import cap and row permutation at SCIP's default
     REQUIRE(defaults.has_value());
     CHECK(defaults->import_tries == 0);
     CHECK(defaults->permute_rows);
-    const auto set = parse({"--no-permute-rows", "m.mps", "--import-tries", "3"});
+    CHECK_FALSE(defaults->repair_imports);
+    const auto set =
+        parse({"--no-permute-rows", "m.mps", "--import-tries", "3", "--repair-imports"});
     REQUIRE(set.has_value());
     CHECK(set->import_tries == 3);
     CHECK_FALSE(set->permute_rows);
+    CHECK(set->repair_imports);
     CHECK_FALSE(parse({"m.mps", "--import-tries", "-1"}).has_value());
 }
 

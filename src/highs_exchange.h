@@ -34,6 +34,8 @@ struct ExchangeOptions {
     // cutoff, so HiGHS never polls the pool: the worker only publishes
     // to it, the record of a race without solution exchange (#68).
     bool reads_pool = true;
+    // The hook's `repair_imports` (`WorkerConfig::repair_imports`).
+    bool repair_imports = false;
 };
 
 // One worker's side of the solution exchange.
@@ -48,7 +50,8 @@ struct ExchangeOptions {
 // unchanged a poll is one acquire load.  On a change HiGHS first calls
 // `pull`, imports what it returns straight into its reduced space (an O(1)
 // objective screen first, no second check in the original space, no repair
-// LP: a solution that does not map is dropped), then applies the fast lane
+// LP unless `repair_imports`: a solution that does not map is dropped), then
+// applies the fast lane
 // as an objective cutoff, mirroring its own incumbent update without an
 // incumbent (mip-concurrent #15, #16).  HiGHS counts what it adopted and
 // what it dropped, and times both paths, in the hook; `finish` reads them.
@@ -157,6 +160,7 @@ private:
     const bool continuous_bounds_;
     const double bound_strengthening_;
     const bool reads_pool_;
+    const bool repair_imports_;
     // This worker's reader state, and the one buffer both bound calls fill.
     BoundCursor cursor_;
     std::vector<BoundChange> changes_;

@@ -61,7 +61,8 @@ endif()
 # Version 14: continuous bounds shared exactly, and SCIP's
 #            bound-strengthening filter on imports (#63).
 # Version 15: the local search hook at the root and in the tree (#66).
-set(PATCH_VERSION "15")
+# Version 16: the repair LP switchable for imports (#61).
+set(PATCH_VERSION "16")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -677,11 +678,11 @@ endif()
 # since mapping an original-space solution into presolved space does not
 # handle such a column.
 
-# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #45, #48) ──
-# Keyed on the #45 root counts, the newest text inserted.
+# ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #45, #48, #61) ──
+# Keyed on the #61 repair counts, the newest text inserted.
 set(CALLBACK_H "${SOURCE_DIR}/highs/lp_data/HighsCallback.h")
 file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
-set(_key "int64_t root_bounds_imported = 0;")
+set(_key "int64_t import_repaired = 0;")
 string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     # <atomic> is not added here: the #17 block above already includes it.
@@ -718,18 +719,27 @@ struct HighsExternalExchange {
   // Called after the solution `pull` last returned failed to import; unset:
   // nothing is called.
   std::function<void()> rejected;
+  // #61: whether a pulled solution that does not map is repaired as HiGHS
+  // repairs a user solution, by an LP over the original model with its
+  // integer columns fixed at their rounded values, before it is dropped.
+  bool repair_imports = false;
   // Statistics.  `polls` counts every poll and `changes` those that saw a new
   // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
   // the upper limit beyond what the incumbent set, each below the incumbent
   // by more than 1e-9 relative to max(1, |key|, |offset|, |bound|);
   // `imports` and `import_rejects` the pulled solutions that did and did not
   // become the incumbent.  `import_time` is the seconds spent in `pull` and
-  // the import, `cutoff_time` those spent applying cutoffs.
+  // the import, `cutoff_time` those spent applying cutoffs.  Of the
+  // pulled solutions, `import_repairs` went to the repair LP and
+  // `import_repaired` came out of it feasible (#61); its time is in
+  // `import_time`.
   int64_t polls = 0;
   int64_t changes = 0;
   int64_t cutoffs = 0;
   int64_t imports = 0;
   int64_t import_rejects = 0;
+  int64_t import_repairs = 0;
+  int64_t import_repaired = 0;
   double import_time = 0.0;
   double cutoff_time = 0.0;
 
@@ -814,12 +824,16 @@ struct HighsCallback {
         "HighsCallback.h" "the external exchange hook's continuous bounds (#43, #63)")
     mc_expect("${CALLBACK_H_CONTENT}" "double bound_strengthening = 0.0;" 1
         "HighsCallback.h" "the external exchange hook's import filter (#63)")
-    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+    mc_expect("${CALLBACK_H_CONTENT}" "int64_t root_bounds_imported = 0;" 1
         "HighsCallback.h" "the external exchange hook's root counts (#45)")
+    mc_expect("${CALLBACK_H_CONTENT}" "bool repair_imports = false;" 1
+        "HighsCallback.h" "the external exchange hook's import repair (#61)")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
+        "HighsCallback.h" "the external exchange hook's repair counts (#61)")
     file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
-    message(STATUS "Applied the external exchange hook (#15, #16, #43, #45, #48) to HighsCallback.h")
+    message(STATUS "Applied the external exchange hook (#15, #16, #43, #45, #48, #61) to HighsCallback.h")
 else()
-    message(STATUS "External exchange hook (#15, #16, #43, #45, #48) already in HighsCallback.h, skipping")
+    message(STATUS "External exchange hook (#15, #16, #43, #45, #48, #61) already in HighsCallback.h, skipping")
 endif()
 
 # ── Highs.h: set and read the hook (#15, #16) ──
@@ -865,8 +879,9 @@ if(_found EQUAL -1)
   bool importExternalSolution(const std::vector<double>& solution,
                               double objective);
   // The version last polled; whether addIncumbent is importing an external
-  // solution, which is dropped rather than repaired or stored when it does
-  // not map; the buffer `pull` writes to.
+  // solution, which is dropped rather than stored when it does not map, and
+  // repaired first only with the hook's `repair_imports` (#61); the buffer
+  // `pull` writes to.
   uint64_t external_version_seen = 0;
   bool external_import = false;
   std::vector<double> external_solution;
@@ -881,17 +896,19 @@ else()
     message(STATUS "External exchange members (#15, #16) already in HighsMipSolverData.h, skipping")
 endif()
 
-# ── HighsMipSolverData.cpp: poll, cutoff, import; no repair for imports (#15, #16, #48) ──
-# Keyed on the #48 fallback's call of `rejected`, the newest text inserted.
+# ── HighsMipSolverData.cpp: poll, cutoff, import; repair for imports on request (#15, #16, #48, #61) ──
+# Keyed on the #61 repair count, the newest text inserted.
 # The cutoff mirrors addIncumbent's update of the limits without an
 # incumbent: upper_bound, the incumbent's objective, stays as it is.  The
 # import screens the solution's objective against upper_bound in O(1) before
 # mapping it, skips the original-space check queryExternalSolution makes
 # (the pool has checked it), and goes through addIncumbent as a user
 # solution, whose postsolve check is the only one left: a solution that does
-# not map is dropped there, never repaired by an LP or stored infeasible.
+# not map is dropped there, never stored infeasible, and repaired by
+# HiGHS's LP with the integers fixed only with the hook's `repair_imports`
+# (#61; the exchange turned it off for cost, #16).
 file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
-string(FIND "${MIP_DATA_CONTENT}" "exchange.rejected()" _found)
+string(FIND "${MIP_DATA_CONTENT}" "exchange.import_repaired +=" _found)
 if(_found EQUAL -1)
     mc_replace_once(MIP_DATA_CONTENT "#include <random>\n" "#include <chrono>\n#include <random>\n"
         "the <chrono> include")
@@ -994,11 +1011,16 @@ bool HighsMipSolverData::importExternalSolution(
       mipsolver.model_->offset_;
   if (!(reduced_objective < upper_bound)) return false;
   const double upper_bound_before = upper_bound;
+  const int64_t repairs_before = total_repair_lp;
+  const int64_t repaired_before = total_repair_lp_feasible;
   external_import = true;
   addIncumbent(postSolveStack.getReducedPrimalSolution(solution),
                reduced_objective, kSolutionSourceUserSolution,
                /*print_display_line=*/true, /*is_user_solution=*/true);
   external_import = false;
+  HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
+  exchange.import_repairs += total_repair_lp - repairs_before;
+  exchange.import_repaired += total_repair_lp_feasible - repaired_before;
   return upper_bound < upper_bound_before;
 }
 
@@ -1010,7 +1032,7 @@ bool HighsMipSolverData::importExternalSolution(
         "  assert(!mipsolver.submip);\n  pollExternalExchange();  // mip-concurrent #15/#16\n  HighsCallback* callback = mipsolver.callback_;\n"
         "the poll in queryExternalSolution")
     mc_replace_once(MIP_DATA_CONTENT "  bool allow_try_again = true;\n"
-        "  // mip-concurrent #16: no repair LP for an external solution.\n  bool allow_try_again = !external_import;\n"
+        "  // mip-concurrent #16/#61: no repair LP for an external solution, unless asked.\n  bool allow_try_again =\n      !external_import ||\n      mipsolver.callback_->external_exchange.repair_imports;\n"
         "the repair LP switch")
     mc_replace_once(MIP_DATA_CONTENT "      if (!currentFeasible) {\n"
         "      // mip-concurrent #16: an external solution that does not map is dropped.\n      if (!currentFeasible && !external_import) {\n"
@@ -1019,10 +1041,14 @@ bool HighsMipSolverData::importExternalSolution(
         "the external exchange (#15, #16)")
     mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 1 "HighsMipSolverData.cpp"
         "the import fallback (#48)")
+    mc_expect("${MIP_DATA_CONTENT}" "external_exchange.repair_imports" 1 "HighsMipSolverData.cpp"
+        "the import repair switch (#61)")
+    mc_expect("${MIP_DATA_CONTENT}" "exchange.import_repaired +=" 1 "HighsMipSolverData.cpp"
+        "the import repair counts (#61)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
-    message(STATUS "Applied the external exchange (#15, #16, #48) to HighsMipSolverData.cpp")
+    message(STATUS "Applied the external exchange (#15, #16, #48, #61) to HighsMipSolverData.cpp")
 else()
-    message(STATUS "External exchange (#15, #16, #48) already in HighsMipSolverData.cpp, skipping")
+    message(STATUS "External exchange (#15, #16, #48, #61) already in HighsMipSolverData.cpp, skipping")
 endif()
 
 # ── HighsSearch.cpp: poll after every node of a dive (#15, #16) ──

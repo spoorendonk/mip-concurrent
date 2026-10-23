@@ -171,6 +171,11 @@ struct WorkerConfig {
     // to it, the pool then the race's record alone: the paper's ablation
     // without solution exchange (mip-concurrent #68).
     bool reads_pool = true;
+    // Whether a MIP worker repairs a pooled solution its engine cannot map,
+    // by an LP over the original model with the integer columns fixed, as
+    // HiGHS repairs a user solution, before refusing it (#61).  Off, it
+    // refuses it at once.
+    bool repair_imports = false;
 };
 
 enum class WorkerStatus {
@@ -200,6 +205,11 @@ struct ExchangeCounts {
     std::size_t publish_refused = 0;
     std::size_t imported = 0;
     std::size_t import_rejected = 0;
+    // Of the solutions supplied, those that went to the engine's repair LP
+    // and those it made feasible (`WorkerConfig::repair_imports`); the LP's
+    // time is in `import_s`.
+    std::size_t import_repairs = 0;
+    std::size_t import_repaired = 0;
     // Times the pool's best objective, applied as a cutoff, lowered the
     // engine's objective limit beyond what its own incumbent set.  A worker
     // with a cutoff has, like one with an import, searched only for

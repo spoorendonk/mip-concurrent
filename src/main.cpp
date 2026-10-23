@@ -93,6 +93,14 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
                          r.exchange.import_s, r.run_time_s);
         }
     }
+    // Each HiGHS worker's imports by the repair LP (#61).
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        if (r.kind == mip_concurrent::WorkerKind::kMip) {
+            std::println("repair      {} {} {}", i, r.exchange.import_repairs,
+                         r.exchange.import_repaired);
+        }
+    }
     // Each HiGHS worker's start of search, counted from the race's start
     // (see `WorkerResult::search_started`), or "-" for one that never began
     // its search before it returned.
@@ -272,6 +280,7 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
         }
         config.exports_bounds = cli.dual_worker_exports || !config.dual_worker;
         config.reads_pool = cli.solution_exchange;
+        config.repair_imports = cli.repair_imports;
         if (cli.bound_import_any) {
             config.bound_strengthening = 0.0;
         }

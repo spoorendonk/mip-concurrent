@@ -25,7 +25,8 @@ ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense,
       export_bounds_(options.export_bounds && options.bounds != nullptr),
       continuous_bounds_(options.continuous_bounds),
       bound_strengthening_(options.bound_strengthening),
-      reads_pool_(options.reads_pool) {
+      reads_pool_(options.reads_pool),
+      repair_imports_(options.repair_imports) {
     // A pull offers at most the pool's entries, so this is the most `offers_`
     // ever holds and HiGHS's poll never grows it.
     offers_.reserve(std::min(import_tries_, static_cast<std::size_t>(pool_.capacity())));
@@ -54,6 +55,7 @@ HighsExternalExchange ExchangeSide::hook() {
             return pull(primal_key, x, objective);
         };
         hook.rejected = [this] { reject(); };
+        hook.repair_imports = repair_imports_;
     }
     if (bounds_ != nullptr) {
         hook.bound_version = &bounds_->version_atomic();
@@ -136,6 +138,8 @@ ExchangeCounts ExchangeSide::finish(const HighsExternalExchange& hook) const {
     ExchangeCounts counts = counts_;
     counts.imported = static_cast<std::size_t>(hook.imports);
     counts.import_rejected = static_cast<std::size_t>(hook.import_rejects);
+    counts.import_repairs = static_cast<std::size_t>(hook.import_repairs);
+    counts.import_repaired = static_cast<std::size_t>(hook.import_repaired);
     counts.cutoffs = static_cast<std::size_t>(hook.cutoffs);
     counts.polls = static_cast<std::size_t>(hook.polls);
     counts.cutoff_s = hook.cutoff_time;

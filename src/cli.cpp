@@ -183,6 +183,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
         cli.dual_confinement = DualConfinement::kAll;
     } else if (arg == "--dual-worker-import-only") {
         cli.dual_worker_exports = false;
+    } else if (arg == "--repair-imports") {
+        cli.repair_imports = true;
     } else if (arg == "--no-permute-rows") {
         cli.permute_rows = false;
     } else if (arg == "--no-seat-local-search") {
