@@ -320,6 +320,7 @@ TEST_CASE("an import that maps only after a repair is imported only with the rep
         REQUIRE(strict.exchange.import_rejected == 1 - repaired);
         REQUIRE(strict.exchange.import_repairs == repaired);
         REQUIRE(strict.exchange.import_repaired == repaired);
+        REQUIRE((strict.exchange.import_repair_s > 0.0) == repair);
     }
 }
 

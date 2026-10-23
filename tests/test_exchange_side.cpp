@@ -272,6 +272,7 @@ TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
     hook.import_rejects = 1;
     hook.import_repairs = 5;
     hook.import_repaired = 4;
+    hook.import_repair_time = 0.125;
     hook.cutoff_time = 0.25;
     hook.import_time = 0.5;
     const ExchangeCounts counts = side.finish(hook);
@@ -282,6 +283,7 @@ TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
     REQUIRE(counts.import_rejected == 1);
     REQUIRE(counts.import_repairs == 5);
     REQUIRE(counts.import_repaired == 4);
+    REQUIRE(counts.import_repair_s == 0.125);
     REQUIRE(counts.cutoff_s == 0.25);
     REQUIRE(counts.import_s == 0.5);
 }

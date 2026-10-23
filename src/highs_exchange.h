@@ -50,19 +50,19 @@ struct ExchangeOptions {
 // unchanged a poll is one acquire load.  On a change HiGHS first calls
 // `pull`, imports what it returns straight into its reduced space (an O(1)
 // objective screen first, no second check in the original space, no repair
-// LP unless `repair_imports`: a solution that does not map is dropped), then
-// applies the fast lane
-// as an objective cutoff, mirroring its own incumbent update without an
-// incumbent (mip-concurrent #15, #16).  HiGHS counts what it adopted and
-// what it dropped, and times both paths, in the hook; `finish` reads them.
-// A solution that does not map is reported through the hook's `rejected`,
-// and HiGHS pulls the next one in the same poll: each version change offers
-// every pooled solution that beats the incumbent, best first (the paper's
-// "next best solution from the pool and so on", as SCIP's sync heuristic
-// tries every new one; mip-concurrent #48, #70), or up to `import_tries`.  The side
-// remembers what HiGHS refused, by publisher and objective, and never offers
-// it again while pooled, even after a restart re-presolves the model into a
-// space it might map into: a refusal is for the run, as in the paper.
+// LP unless `repair_imports`: a solution that does not map is dropped),
+// then applies the fast lane as an objective cutoff, mirroring its own
+// incumbent update without an incumbent (mip-concurrent #15, #16).  HiGHS
+// counts what it adopted and what it dropped, and times both paths, in the
+// hook; `finish` reads them.  A solution that does not map is reported
+// through the hook's `rejected`, and HiGHS pulls the next one in the same
+// poll: each version change offers every pooled solution that beats the
+// incumbent, best first (the paper's "next best solution from the pool and
+// so on", as SCIP's sync heuristic tries every new one; mip-concurrent #48,
+// #70), or up to `import_tries`.  The side remembers what HiGHS refused, by
+// publisher and objective, and never offers it again while pooled, even
+// after a restart re-presolves the model into a space it might map into: a
+// refusal is for the run, as in the paper.
 // The counts are statistics, except `imported` and `cutoffs`, which tell the
 // race that the worker searched under a bound the pool set.
 //

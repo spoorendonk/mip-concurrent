@@ -679,10 +679,10 @@ endif()
 # handle such a column.
 
 # ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #45, #48, #61) ──
-# Keyed on the #61 repair counts, the newest text inserted.
+# Keyed on the #61 repair time, the newest text inserted.
 set(CALLBACK_H "${SOURCE_DIR}/highs/lp_data/HighsCallback.h")
 file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
-set(_key "int64_t import_repaired = 0;")
+set(_key "double import_repair_time = 0.0;")
 string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     # <atomic> is not added here: the #17 block above already includes it.
@@ -722,6 +722,11 @@ struct HighsExternalExchange {
   // #61: whether a pulled solution that does not map is repaired as HiGHS
   // repairs a user solution, by an LP over the original model with its
   // integer columns fixed at their rounded values, before it is dropped.
+  // The LP's simplex polls the MIP solver's terminator.  As for a user
+  // solution, a repaired import leaves the unrepaired reduced point as the
+  // reduced-space incumbent (what RINS, RENS and the local search hook
+  // start from); the objective and the original-space solution are the
+  // repaired ones.
   bool repair_imports = false;
   // Statistics.  `polls` counts every poll and `changes` those that saw a new
   // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
@@ -731,8 +736,10 @@ struct HighsExternalExchange {
   // become the incumbent.  `import_time` is the seconds spent in `pull` and
   // the import, `cutoff_time` those spent applying cutoffs.  Of the
   // pulled solutions, `import_repairs` went to the repair LP and
-  // `import_repaired` came out of it feasible (#61); its time is in
-  // `import_time`.
+  // `import_repaired` came out of it feasible, imported or not (one no
+  // better than the incumbent is rejected); `import_repair_time` is the
+  // seconds of the imports that ran it, a part of `import_time` (#61).
+  // A poll stops pulling once the solver has terminated.
   int64_t polls = 0;
   int64_t changes = 0;
   int64_t cutoffs = 0;
@@ -740,6 +747,7 @@ struct HighsExternalExchange {
   int64_t import_rejects = 0;
   int64_t import_repairs = 0;
   int64_t import_repaired = 0;
+  double import_repair_time = 0.0;
   double import_time = 0.0;
   double cutoff_time = 0.0;
 
@@ -829,7 +837,7 @@ struct HighsCallback {
     mc_expect("${CALLBACK_H_CONTENT}" "bool repair_imports = false;" 1
         "HighsCallback.h" "the external exchange hook's import repair (#61)")
     mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1
-        "HighsCallback.h" "the external exchange hook's repair counts (#61)")
+        "HighsCallback.h" "the external exchange hook's repair time (#61)")
     file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
     message(STATUS "Applied the external exchange hook (#15, #16, #43, #45, #48, #61) to HighsCallback.h")
 else()
@@ -897,7 +905,7 @@ else()
 endif()
 
 # ── HighsMipSolverData.cpp: poll, cutoff, import; repair for imports on request (#15, #16, #48, #61) ──
-# Keyed on the #61 repair count, the newest text inserted.
+# Keyed on the #61 repair time, the newest text inserted.
 # The cutoff mirrors addIncumbent's update of the limits without an
 # incumbent: upper_bound, the incumbent's objective, stays as it is.  The
 # import screens the solution's objective against upper_bound in O(1) before
@@ -908,7 +916,7 @@ endif()
 # HiGHS's LP with the integers fixed only with the hook's `repair_imports`
 # (#61; the exchange turned it off for cost, #16).
 file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
-string(FIND "${MIP_DATA_CONTENT}" "exchange.import_repaired +=" _found)
+string(FIND "${MIP_DATA_CONTENT}" "exchange.import_repair_time +=" _found)
 if(_found EQUAL -1)
     mc_replace_once(MIP_DATA_CONTENT "#include <random>\n" "#include <chrono>\n#include <random>\n"
         "the <chrono> include")
@@ -934,6 +942,7 @@ bool HighsMipSolverData::pollExternalExchange() {
   const Clock::time_point start = Clock::now();
   double objective = 0.0;
   while (exchange.pull && !getDomain().infeasible() &&
+         !mipsolver.terminator_.terminated() &&
          exchange.pull(upper_bound + mipsolver.model_->offset_,
                        external_solution, objective)) {
     if (importExternalSolution(external_solution, objective)) {
@@ -1013,14 +1022,19 @@ bool HighsMipSolverData::importExternalSolution(
   const double upper_bound_before = upper_bound;
   const int64_t repairs_before = total_repair_lp;
   const int64_t repaired_before = total_repair_lp_feasible;
+  const auto start = std::chrono::steady_clock::now();
   external_import = true;
   addIncumbent(postSolveStack.getReducedPrimalSolution(solution),
                reduced_objective, kSolutionSourceUserSolution,
                /*print_display_line=*/true, /*is_user_solution=*/true);
   external_import = false;
   HighsExternalExchange& exchange = mipsolver.callback_->external_exchange;
-  exchange.import_repairs += total_repair_lp - repairs_before;
-  exchange.import_repaired += total_repair_lp_feasible - repaired_before;
+  if (total_repair_lp != repairs_before) {
+    exchange.import_repairs += total_repair_lp - repairs_before;
+    exchange.import_repaired += total_repair_lp_feasible - repaired_before;
+    exchange.import_repair_time += std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+  }
   return upper_bound < upper_bound_before;
 }
 
@@ -1034,10 +1048,13 @@ bool HighsMipSolverData::importExternalSolution(
     mc_replace_once(MIP_DATA_CONTENT "  bool allow_try_again = true;\n"
         "  // mip-concurrent #16/#61: no repair LP for an external solution, unless asked.\n  bool allow_try_again =\n      !external_import ||\n      mipsolver.callback_->external_exchange.repair_imports;\n"
         "the repair LP switch")
+    mc_replace_once(MIP_DATA_CONTENT "    tmpSolver.setProfiling(mipsolver.profiling_);\n"
+        "    tmpSolver.setProfiling(mipsolver.profiling_);\n    // mip-concurrent #61: an import's repair LP stops with the MIP solver.\n    if (external_import) tmpSolver.setSimplexTerminator(&mipsolver.terminator_);\n"
+        "the import repair's terminator")
     mc_replace_once(MIP_DATA_CONTENT "      if (!currentFeasible) {\n"
         "      // mip-concurrent #16: an external solution that does not map is dropped.\n      if (!currentFeasible && !external_import) {\n"
         "the infeasible-store switch")
-    mc_expect("${MIP_DATA_CONTENT}" "external_import" 4 "HighsMipSolverData.cpp"
+    mc_expect("${MIP_DATA_CONTENT}" "external_import" 5 "HighsMipSolverData.cpp"
         "the external exchange (#15, #16)")
     mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 1 "HighsMipSolverData.cpp"
         "the import fallback (#48)")
@@ -1045,6 +1062,8 @@ bool HighsMipSolverData::importExternalSolution(
         "the import repair switch (#61)")
     mc_expect("${MIP_DATA_CONTENT}" "exchange.import_repaired +=" 1 "HighsMipSolverData.cpp"
         "the import repair counts (#61)")
+    mc_expect("${MIP_DATA_CONTENT}" "tmpSolver.setSimplexTerminator(&mipsolver.terminator_)" 1
+        "HighsMipSolverData.cpp" "the import repair's terminator (#61)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
     message(STATUS "Applied the external exchange (#15, #16, #48, #61) to HighsMipSolverData.cpp")
 else()

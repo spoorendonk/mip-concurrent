@@ -206,10 +206,11 @@ struct ExchangeCounts {
     std::size_t imported = 0;
     std::size_t import_rejected = 0;
     // Of the solutions supplied, those that went to the engine's repair LP
-    // and those it made feasible (`WorkerConfig::repair_imports`); the LP's
-    // time is in `import_s`.
+    // and those it made feasible, adopted or not (`WorkerConfig::repair_imports`),
+    // and the seconds of the imports that ran it, a part of `import_s`.
     std::size_t import_repairs = 0;
     std::size_t import_repaired = 0;
+    double import_repair_s = 0.0;
     // Times the pool's best objective, applied as a cutoff, lowered the
     // engine's objective limit beyond what its own incumbent set.  A worker
     // with a cutoff has, like one with an import, searched only for
