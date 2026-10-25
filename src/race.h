@@ -206,8 +206,9 @@ struct ExchangeCounts {
     std::size_t imported = 0;
     std::size_t import_rejected = 0;
     // Of the solutions supplied, those that went to the engine's repair LP
-    // and those it made feasible, adopted or not (`WorkerConfig::repair_imports`),
-    // and the seconds of the imports that ran it, a part of `import_s`.
+    // and those the LP reported feasible, adopted or not
+    // (`WorkerConfig::repair_imports`), and the seconds of the imports that
+    // ran it, a part of `import_s`.  An adopted repair is published.
     std::size_t import_repairs = 0;
     std::size_t import_repaired = 0;
     double import_repair_s = 0.0;

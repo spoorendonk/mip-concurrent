@@ -59,8 +59,9 @@ struct ExchangeOptions {
 // poll: each version change offers every pooled solution that beats the
 // incumbent, best first (the paper's "next best solution from the pool and
 // so on", as SCIP's sync heuristic tries every new one; mip-concurrent #48,
-// #70), or up to `import_tries`.  The side remembers what HiGHS refused, by
-// publisher and objective, and never offers it again while pooled, even
+// #70), or up to `import_tries`.  The side remembers what HiGHS refused, or
+// imported only as repaired (#61), by publisher and objective, and never
+// offers it again while pooled, even
 // after a restart re-presolves the model into a space it might map into: a
 // refusal is for the run, as in the paper.
 // The counts are statistics, except `imported` and `cutoffs`, which tell the

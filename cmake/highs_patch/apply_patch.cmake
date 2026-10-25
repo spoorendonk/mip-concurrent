@@ -716,17 +716,22 @@ struct HighsExternalExchange {
   std::function<bool(double primal_key, std::vector<double>& x,
                      double& objective)>
       pull;
-  // Called after the solution `pull` last returned failed to import; unset:
-  // nothing is called.
+  // Called after the solution `pull` last returned failed to import, or was
+  // imported only as repaired (#61: the point itself did not map, and still
+  // beats the incumbent, so it must not be offered again); unset: nothing
+  // is called.
   std::function<void()> rejected;
   // #61: whether a pulled solution that does not map is repaired as HiGHS
   // repairs a user solution, by an LP over the original model with its
   // integer columns fixed at their rounded values, before it is dropped.
-  // The LP's simplex polls the MIP solver's terminator.  As for a user
-  // solution, a repaired import leaves the unrepaired reduced point as the
-  // reduced-space incumbent (what RINS, RENS and the local search hook
-  // start from); the objective and the original-space solution are the
-  // repaired ones.
+  // The LP's simplex polls the MIP solver's terminator, its presolve only
+  // its time limit; each pulled solution that does not map gets its own LP,
+  // presolved and solved from scratch.  As for a user solution, a repaired
+  // import leaves the unrepaired reduced point as the reduced-space
+  // incumbent (what RINS, RENS and the local search hook start from); the
+  // objective and the original-space solution are the repaired ones, and
+  // being a point the pool does not hold, it goes to the improving-solution
+  // callback as the solver's own incumbents do.
   bool repair_imports = false;
   // Statistics.  `polls` counts every poll and `changes` those that saw a new
   // version; only the latter are timed.  `cutoffs` counts cutoffs that lowered
@@ -736,8 +741,9 @@ struct HighsExternalExchange {
   // become the incumbent.  `import_time` is the seconds spent in `pull` and
   // the import, `cutoff_time` those spent applying cutoffs.  Of the
   // pulled solutions, `import_repairs` went to the repair LP and
-  // `import_repaired` came out of it feasible, imported or not (one no
-  // better than the incumbent is rejected); `import_repair_time` is the
+  // `import_repaired` those the LP reported feasible, imported or not (one
+  // no better than the incumbent, or failing the check after the LP, is
+  // rejected); `import_repair_time` is the
   // seconds of the imports that ran it, a part of `import_time` (#61).
   // A poll stops pulling once the solver has terminated.
   int64_t polls = 0;
@@ -905,7 +911,7 @@ else()
 endif()
 
 # ── HighsMipSolverData.cpp: poll, cutoff, import; repair for imports on request (#15, #16, #48, #61) ──
-# Keyed on the #61 repair time, the newest text inserted.
+# Keyed on the #61 report of a repaired import, the newest text inserted.
 # The cutoff mirrors addIncumbent's update of the limits without an
 # incumbent: upper_bound, the incumbent's objective, stays as it is.  The
 # import screens the solution's objective against upper_bound in O(1) before
@@ -916,7 +922,7 @@ endif()
 # HiGHS's LP with the integers fixed only with the hook's `repair_imports`
 # (#61; the exchange turned it off for cost, #16).
 file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
-string(FIND "${MIP_DATA_CONTENT}" "exchange.import_repair_time +=" _found)
+string(FIND "${MIP_DATA_CONTENT}" "hears of it as of a refusal" _found)
 if(_found EQUAL -1)
     mc_replace_once(MIP_DATA_CONTENT "#include <random>\n" "#include <chrono>\n#include <random>\n"
         "the <chrono> include")
@@ -1034,6 +1040,19 @@ bool HighsMipSolverData::importExternalSolution(
     exchange.import_repaired += total_repair_lp_feasible - repaired_before;
     exchange.import_repair_time += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start).count();
+    // A repaired import adopted: mipsolver.solution_ is the repaired point,
+    // which addIncumbent does not report for a user solution.  The pulled
+    // point itself did not map, so the owner hears of it as of a refusal.
+    if (upper_bound < upper_bound_before && exchange.rejected) exchange.rejected();
+    if (upper_bound < upper_bound_before && mipsolver.callback_->user_callback &&
+        mipsolver.callback_->active[kCallbackMipImprovingSolution]) {
+      mipsolver.callback_->clearHighsCallbackOutput();
+      mipsolver.callback_->data_out.mip_solution = mipsolver.solution_;
+      const bool interrupt = interruptFromCallbackWithData(
+          kCallbackMipImprovingSolution, mipsolver.solution_objective_,
+          "Improving solution");
+      assert(!interrupt);
+    }
   }
   return upper_bound < upper_bound_before;
 }
@@ -1056,12 +1075,14 @@ bool HighsMipSolverData::importExternalSolution(
         "the infeasible-store switch")
     mc_expect("${MIP_DATA_CONTENT}" "external_import" 5 "HighsMipSolverData.cpp"
         "the external exchange (#15, #16)")
-    mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 1 "HighsMipSolverData.cpp"
-        "the import fallback (#48)")
+    mc_expect("${MIP_DATA_CONTENT}" "exchange.rejected()" 2 "HighsMipSolverData.cpp"
+        "the import fallback (#48) and the repaired import's report (#61)")
     mc_expect("${MIP_DATA_CONTENT}" "external_exchange.repair_imports" 1 "HighsMipSolverData.cpp"
         "the import repair switch (#61)")
     mc_expect("${MIP_DATA_CONTENT}" "exchange.import_repaired +=" 1 "HighsMipSolverData.cpp"
         "the import repair counts (#61)")
+    mc_expect("${MIP_DATA_CONTENT}" "hears of it as of a refusal" 1 "HighsMipSolverData.cpp"
+        "the repaired import's report (#61)")
     mc_expect("${MIP_DATA_CONTENT}" "tmpSolver.setSimplexTerminator(&mipsolver.terminator_)" 1
         "HighsMipSolverData.cpp" "the import repair's terminator (#61)")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
