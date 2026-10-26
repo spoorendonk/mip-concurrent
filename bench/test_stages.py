@@ -303,7 +303,7 @@ class DryRun(StagesCase):
             " stage4-import3 stage4-noperm stage4-dualimport stage4-intbounds"
             " stage4-importany stage4-nosolx stage4-noexchange"
             " stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait"
-            " stage4-split7 stage4-repair",
+            " stage4-split7 stage4-repair stage4-lnsext",
             proc.stdout.splitlines(),
         )
 

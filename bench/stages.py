@@ -116,6 +116,8 @@ STAGE_ARMS = {
     "stage4-split7": ("--config", os.path.join(REPO, "bench", "configs", "split7.txt")),
     # mip-concurrent #61: HiGHS's repair LP for imports that do not map.
     "stage4-repair": ("--repair-imports",),
+    # mip-concurrent #54/#77: RINS and local branching in the LNS bandit.
+    "stage4-lnsext": ("--lns-extended-operators",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -156,6 +158,7 @@ COMPARISONS = (
     ("stage4", "stage4-lnswait"),
     ("stage4", "stage4-split7"),
     ("stage4-repair", "stage4"),
+    ("stage4-lnsext", "stage4"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
