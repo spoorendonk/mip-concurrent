@@ -116,7 +116,7 @@ STAGE_ARMS = {
     "stage4-split7": ("--config", os.path.join(REPO, "bench", "configs", "split7.txt")),
     # mip-concurrent #61: HiGHS's repair LP for imports that do not map.
     "stage4-repair": ("--repair-imports",),
-    # mip-concurrent #54/#77: RINS and local branching in the LNS bandit.
+    # mip-concurrent #76: RINS and local branching in the LNS bandit.
     "stage4-lnsext": ("--lns-extended-operators",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with

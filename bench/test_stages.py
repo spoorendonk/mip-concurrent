@@ -75,6 +75,7 @@ RACE_ARMS = (
     "stage4-lnswait",
     "stage4-split7",
     "stage4-repair",
+    "stage4-lnsext",
 )
 
 
@@ -350,6 +351,7 @@ class DryRun(StagesCase):
                 ("3", ["--no-lns-least-violated-start"]),
                 ("3", ["--config", SPLIT7]),
                 ("3", ["--repair-imports"]),
+                ("3", ["--lns-extended-operators"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -615,6 +617,7 @@ class Resume(StagesCase):
                 10,
                 8,
                 8,
+                10,
                 10,
                 10,
                 10,
