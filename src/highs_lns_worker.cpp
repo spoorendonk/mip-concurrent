@@ -567,13 +567,6 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
                "nodes run_s\n";
     }
 
-    LnsController controller(params, static_cast<std::uint64_t>(config.seed));
-    std::mt19937_64& rng = controller.rng();
-    SharedSolution a;
-    SharedSolution b;
-    std::vector<Fixing> fixings;
-    PooledBounds pooled(model, bounds);
-    std::vector<double> start_point;
     Extended extended{.on = params.extended_operators};
     // Whether the model has enough binaries, read once: the reference only
     // sets the row's coefficients.
@@ -582,6 +575,14 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         local_branching_row(pool.model(),
                             std::vector<double>(static_cast<std::size_t>(pool.model().num_col)),
                             extended.row);
+    LnsController controller(params, static_cast<std::uint64_t>(config.seed),
+                             extended.local_branching);
+    std::mt19937_64& rng = controller.rng();
+    SharedSolution a;
+    SharedSolution b;
+    std::vector<Fixing> fixings;
+    PooledBounds pooled(model, bounds);
+    std::vector<double> start_point;
     while (!stop.stop_requested() && Clock::now() < deadline) {
         // Read once, so a first solution arriving meanwhile cannot pair an
         // empty-pool neighbourhood with its cutoff: infinite iff the pool is

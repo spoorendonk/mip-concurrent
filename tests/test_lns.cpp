@@ -13,6 +13,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -533,4 +534,28 @@ TEST_CASE("without the extended operators their availability changes nothing", "
         record(plain, a, LnsOutcome::kLimit, 10);
         record(offered, b, LnsOutcome::kLimit, 10);
     }
+}
+
+TEST_CASE("a model without enough binaries leaves local branching out", "[lns]") {
+    const LnsController controller(extended(), 0, /*local_branching=*/false);
+    CHECK(controller.probability(LnsOperator::kLocalBranching) == 0.0);
+    for (const LnsOperator op :
+         {LnsOperator::kMutation, LnsOperator::kCrossover, LnsOperator::kRins}) {
+        CHECK(controller.probability(op) == 1.0 / 3.0);
+    }
+}
+
+TEST_CASE("the two-operator stream is pinned", "[lns]") {
+    // Recorded from the two-operator controller as it was before the
+    // extended operators existed (and checked equal to it): a change here
+    // changes every two-operator LNS run.
+    LnsController controller(LnsParams{}, 23);
+    std::string ops;
+    for (int k = 0; k < 40; ++k) {
+        const LnsOperator op = controller.choose(crossover(k % 4 != 0));
+        ops += op == LnsOperator::kMutation ? 'm' : 'c';
+        controller.record(op, k % 3 == 0 ? LnsOutcome::kImproved : LnsOutcome::kLimit,
+                          k % 3 == 0 ? 0.01 : 0.0, 20);
+    }
+    CHECK(ops == "mmccmmmmmcccmcmcmcmcmcmmmcmcmccmmcccmmcc");
 }

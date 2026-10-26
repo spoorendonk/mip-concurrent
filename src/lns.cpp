@@ -279,9 +279,10 @@ bool local_branching_row(const OriginalModel& model, std::span<const double> ref
     return true;
 }
 
-LnsController::LnsController(const LnsParams& params, std::uint64_t seed)
+LnsController::LnsController(const LnsParams& params, std::uint64_t seed, bool local_branching)
     : params_(params),
-      active_(params.extended_operators ? kOperators : kPaperOperators),
+      // Local branching is the last operator, so dropping it is one fewer.
+      active_(params.extended_operators ? kOperators - (local_branching ? 0 : 1) : kPaperOperators),
       rng_(seed),
       target_nodes_(params.min_nodes) {
     if (params.min_fixing_rate < 0.0 || params.min_fixing_rate > params.max_fixing_rate ||

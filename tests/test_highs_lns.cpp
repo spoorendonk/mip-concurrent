@@ -701,9 +701,11 @@ TEST_CASE("the LNS worker with the extended operators improves the pool", "[high
     REQUIRE(stop.stop_requested());
     CHECK(result.detail == "lns");
     CHECK(pool.best_objective() < before);
-    std::size_t tried = 0;
-    for (const mip_concurrent::LnsCounts& c : result.lns) {
-        tried += c.tried;
-    }
-    CHECK(tried >= 1);
+    // At this seed the worker draws an extended operator before its first
+    // new best, so their paths ran.
+    using mip_concurrent::LnsOperator;
+    const auto tried = [&result](LnsOperator op) {
+        return result.lns[static_cast<std::size_t>(op)].tried;
+    };
+    CHECK(tried(LnsOperator::kRins) + tried(LnsOperator::kLocalBranching) >= 1);
 }

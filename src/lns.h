@@ -240,18 +240,32 @@ bool local_branching_row(const OriginalModel& model, std::span<const double> ref
 // time.  Owned and used by one worker thread; not thread-safe.
 class LnsController {
 public:
-    LnsController(const LnsParams& params, std::uint64_t seed);
+    // With `extended_operators`, `local_branching` says whether the model has
+    // the binaries local branching needs (`local_branching_row`); without
+    // them it is not active, and the bandit runs over three operators.  SCIP
+    // deactivates the neighbourhood on a model without binaries
+    // (`nhDeactivateBinVars`, line 3685); with 1 to 3 its row is refused
+    // (line 3267) and the call runs nothing, every time.  Deactivating it in
+    // that case too is our reading: a neighbourhood that can never run only
+    // spends the bandit's draws.
+    LnsController(const LnsParams& params, std::uint64_t seed, bool local_branching = true);
 
     // The operator for the next neighbourhood, drawn from the bandit among
     // the active ones (mutation and crossover, and with
-    // `extended_operators` RINS and local branching), one that is
-    // `available`.  A draw that picks an unavailable operator rewards it 0,
-    // as SCIP rewards a neighbourhood that cannot run, and draws again
-    // (lines 2540-2547), at most once per active operator, after which
-    // mutation is returned.  Unlike SCIP, it does not draw again when
-    // mutation is the only available operator left, and returns it: with
-    // the two paper operators, that keeps the random stream as it was before
-    // the extended ones existed.
+    // `extended_operators` RINS and, on a model with the binaries, local
+    // branching), one that is `available`.  A draw that picks an
+    // unavailable operator rewards it 0, as SCIP rewards a neighbourhood
+    // whose fixings did not run, and draws again (lines 2540-2547), at most
+    // once per active operator, after which mutation is returned.  Unlike
+    // SCIP, it does not draw again when mutation is the only available
+    // operator left, and returns it: with the two paper operators, that
+    // keeps the random stream as it was before the extended ones existed.
+    // Crossover is unavailable without a pair, as SCIP's crossover does not
+    // run without two solutions.  RINS is unavailable until the root LP
+    // solution is published; SCIP's RINS without an LP solution is delayed
+    // instead, and rewarded 0 only after repeated delays (lines 2520-2537),
+    // a case that needs a node LP the race does not share, so the delay is
+    // not modelled.
     LnsOperator choose(const LnsAvailable& available);
 
     // The target fixing rate of the operator `choose` last returned
