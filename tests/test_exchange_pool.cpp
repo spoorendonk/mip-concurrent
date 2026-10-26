@@ -614,3 +614,53 @@ TEST_CASE("pull and crossover read pooled solutions while publishers evict them"
     REQUIRE(pool.best_objective() ==
             kStart - static_cast<double>((kPublishesEach - 1) * kPublishers));
 }
+
+TEST_CASE("the root LP slot is written once, with one value per column", "[pool]") {
+    const OriginalModel model = line_model();
+    ExchangePool pool(model, 4);
+    CHECK(pool.root_lp() == nullptr);
+    CHECK_FALSE(pool.root_lp_time().has_value());
+    CHECK_FALSE(pool.publish_root_lp({1.0, 2.0}));
+    CHECK(pool.root_lp() == nullptr);
+    CHECK(pool.publish_root_lp(at(1.5)));
+    CHECK_FALSE(pool.publish_root_lp(at(2.5)));
+    REQUIRE(pool.root_lp() != nullptr);
+    CHECK(*pool.root_lp() == at(1.5));
+    CHECK(pool.root_lp_time().has_value());
+}
+
+TEST_CASE("concurrent root LP publishers: one wins, readers see it whole", "[pool][race]") {
+    const OriginalModel model = line_model();
+    ExchangePool pool(model, 4);
+    constexpr int kPublishers = 4;
+    constexpr int kReads = 10000;
+    std::latch go(kPublishers + 1);
+    std::vector<int> won(kPublishers, 0);
+    // A reader that sees the slot must see one publisher's value, never a
+    // partial or changing one.
+    std::vector<double> seen;
+    seen.reserve(kReads);
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kPublishers + 1);
+        for (int t = 0; t < kPublishers; ++t) {
+            threads.emplace_back([&, t] {
+                go.arrive_and_wait();
+                won[static_cast<std::size_t>(t)] = pool.publish_root_lp(at(t + 1.0)) ? 1 : 0;
+            });
+        }
+        threads.emplace_back([&] {
+            go.arrive_and_wait();
+            for (int i = 0; i < kReads; ++i) {
+                if (const std::vector<double>* x = pool.root_lp()) {
+                    seen.push_back(x->front());
+                }
+            }
+        });
+    }
+    REQUIRE(std::ranges::count(won, 1) == 1);
+    const double winner = static_cast<double>(std::ranges::find(won, 1) - won.begin()) + 1.0;
+    REQUIRE(pool.root_lp() != nullptr);
+    CHECK(pool.root_lp()->front() == winner);
+    CHECK(std::ranges::all_of(seen, [winner](double x) { return x == winner; }));
+}

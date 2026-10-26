@@ -245,6 +245,10 @@ struct RaceResult {
     // The bound pool's counters once the race is over; nullopt without bound
     // sharing.  Filled by the race driver.
     std::optional<BoundPool::Stats> bound_pool;
+    // Seconds from the race's start to the root LP solution's publish
+    // (`ExchangePool::publish_root_lp`); nullopt when none was published.
+    // Filled by the race driver.
+    std::optional<double> root_lp_s;
 };
 
 // The race's result once every worker has returned and reported to

@@ -12,8 +12,9 @@
 
 inline constexpr double kFeasTol = 1e-6;
 
-// Bounds, integrality and every row, from `lp`'s own column-wise matrix.
-inline bool is_feasible(const HighsLp& lp, const std::vector<double>& x) {
+// Bounds, integrality (unless `!integral`: the LP relaxation) and every
+// row, from `lp`'s own column-wise matrix.
+inline bool is_feasible(const HighsLp& lp, const std::vector<double>& x, bool integral = true) {
     REQUIRE(lp.a_matrix_.isColwise());  // the loop below walks columns
     if (x.size() != static_cast<size_t>(lp.num_col_)) {
         return false;
@@ -25,7 +26,7 @@ inline bool is_feasible(const HighsLp& lp, const std::vector<double>& x) {
         }
         const bool integer =
             !lp.integrality_.empty() && lp.integrality_[j] != HighsVarType::kContinuous;
-        if (integer && std::abs(x[j] - std::round(x[j])) > kFeasTol) {
+        if (integral && integer && std::abs(x[j] - std::round(x[j])) > kFeasTol) {
             return false;
         }
         for (HighsInt k = lp.a_matrix_.start_[j]; k < lp.a_matrix_.start_[j + 1]; ++k) {

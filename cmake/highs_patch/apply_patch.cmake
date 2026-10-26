@@ -62,7 +62,8 @@ endif()
 #            bound-strengthening filter on imports (#63).
 # Version 15: the local search hook at the root and in the tree (#66).
 # Version 16: the repair LP switchable for imports (#61).
-set(PATCH_VERSION "16")
+# Version 17: the root LP solution handed out once (#75).
+set(PATCH_VERSION "17")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2247,4 +2248,121 @@ if(_found EQUAL -1)
     message(STATUS "Applied the dive's local search (#66) to HighsSearch.cpp")
 else()
     message(STATUS "Dive's local search (#66) already in HighsSearch.cpp, skipping")
+endif()
+
+# ── The root LP solution, handed out once (#75) ──
+# An extension beyond Race, Exchange, Improve: SCIP's ALNS builds RINS and
+# proximity neighbourhoods from the LP relaxation, which the race's LNS
+# worker has no LP of its own to read.  The top-level MIP solver hands the
+# root node's LP solution, after root separation, to an outside hook
+# (HighsRootLpHook, set with Highs::setRootLpHook), mapped back to the
+# original model's columns by primal postsolve, as HiGHS maps an incumbent.
+# Once per run: a restart's root does not call it again.  Only an LP the
+# solver judged primal feasible unscaled is handed out; a root the race's
+# stop ended mid-LP, or an infeasible one, hands out nothing.  Never in a
+# sub-MIP or under the parallel lock, as the exchange poll.
+#
+# Where: right where evaluateRootNode stores rootlpsol, the point HiGHS's own
+# RINS and shifting read as the root LP solution.
+set(_key "mip-concurrent #75")
+file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
+string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_struct [=[
+// mip-concurrent #75: the root LP solution, after root separation, in the
+// original model's columns, handed to `run` once per run by the top-level
+// MIP solver, on its thread; an empty `run` turns it off.  `calls` is the
+// solver thread's, read by the owner once the run has returned.
+struct HighsRootLpHook {
+  std::function<void(const std::vector<double>& x)> run;
+  int64_t calls = 0;
+};
+
+struct HighsCallback {
+]=])
+    mc_replace_once(CALLBACK_H_CONTENT "struct HighsCallback {\n" "${_struct}"
+        "HighsRootLpHook")
+    mc_replace_once(CALLBACK_H_CONTENT "  HighsCallbackInput data_in;\n"
+        "  HighsCallbackInput data_in;\n  // ${_key}: see HighsRootLpHook.\n  HighsRootLpHook root_lp;\n"
+        "HighsCallback::root_lp")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 2 "HighsCallback.h"
+        "the root LP hook (#75)")
+    file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
+    message(STATUS "Applied the root LP hook (#75) to HighsCallback.h")
+else()
+    message(STATUS "Root LP hook (#75) already in HighsCallback.h, skipping")
+endif()
+
+file(READ "${HIGHS_H}" HIGHS_H_CONTENT)
+string(FIND "${HIGHS_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  HighsStatus stopCallback(const HighsCallbackType callback_type);\n")
+    set(_methods [=[
+
+  /**
+   * @brief mip-concurrent #75: set the root LP hook the MIP solver calls
+   * (see HighsRootLpHook), and read it back once the run has returned
+   */
+  void setRootLpHook(HighsRootLpHook hook) {
+    callback_.root_lp = std::move(hook);
+  }
+  const HighsRootLpHook& getRootLpHook() const { return callback_.root_lp; }
+]=])
+    mc_replace_once(HIGHS_H_CONTENT "${_anchor}" "${_anchor}${_methods}" "Highs::setRootLpHook")
+    mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the root LP hook's setter (#75)")
+    file(WRITE "${HIGHS_H}" "${HIGHS_H_CONTENT}")
+    message(STATUS "Applied the root LP hook's setter (#75) to Highs.h")
+else()
+    message(STATUS "Root LP hook's setter (#75) already in Highs.h, skipping")
+endif()
+
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+string(FIND "${MIP_DATA_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      const ExternalMipSolutionQueryOrigin external_solution_query_origin);\n")
+    mc_replace_once(MIP_DATA_H_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: hands rootlpsol, postsolved, to the root LP hook.\n  void runRootLpHook();\n"
+        "HighsMipSolverData::runRootLpHook")
+    mc_expect("${MIP_DATA_H_CONTENT}" "${_key}" 1 "HighsMipSolverData.h"
+        "the root LP hook's declaration (#75)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the root LP hook's declaration (#75) to HighsMipSolverData.h")
+else()
+    message(STATUS "Root LP hook's declaration (#75) already in HighsMipSolverData.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #75: the first root of a run whose LP ended primal feasible.
+void HighsMipSolverData::runRootLpHook() {
+  HighsRootLpHook& hook = mipsolver.callback_->root_lp;
+  if (!hook.run || hook.calls > 0 || mipsolver.submip ||
+      parallelLockActive() ||
+      !HighsLpRelaxation::unscaledPrimalFeasible(getLp().getStatus()) ||
+      static_cast<HighsInt>(rootlpsol.size()) != mipsolver.numCol())
+    return;
+  HighsSolution solution;
+  solution.col_value = rootlpsol;
+  solution.value_valid = true;
+  postSolveStack.undoPrimal(*mipsolver.options_mip_, solution);
+  ++hook.calls;
+  hook.run(solution.col_value);
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "HighsMipSolverData::runRootLpHook's definition")
+    set(_anchor "  rootlpsol = getLp().getLpSolver().getSolution().col_value;\n  rootlpsolobj = getLp().getObjective();\n")
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the root LP solution, once per run.\n  runRootLpHook();\n"
+        "the root LP hook's call (#75)")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 2 "HighsMipSolverData.cpp"
+        "the root LP hook's definition and call (#75)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the root LP hook (#75) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Root LP hook (#75) already in HighsMipSolverData.cpp, skipping")
 endif()

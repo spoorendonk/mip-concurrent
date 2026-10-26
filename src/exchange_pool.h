@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -242,6 +243,18 @@ public:
     // published it; nullopt while the pool is empty.
     [[nodiscard]] std::optional<PooledEntry> best_entry() const;
 
+    // The root LP solution (#75; an extension beyond the paper, for the LNS
+    // worker's LP-informed neighbourhoods): one HiGHS seat's root LP
+    // relaxation solution after root separation, in the original model's
+    // columns, written once per race.  `publish_root_lp` stores `x` and the
+    // time unless a solution is already stored or `x` does not have one
+    // value per column, and says whether it stored them.  `root_lp` is null
+    // until then and never changes after; `root_lp_time` is when it was
+    // stored.  Neither blocks.
+    bool publish_root_lp(std::vector<double> x);
+    [[nodiscard]] const std::vector<double>* root_lp() const;
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> root_lp_time() const;
+
 private:
     // Minimisation form of an original-space objective, and back.
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
@@ -256,6 +269,15 @@ private:
     IncumbentTrace* const trace_;
     std::atomic<double> best_key_;
     std::atomic<std::uint64_t> version_{0};
+    // The root LP slot: `root_lp_state_` is kEmpty until a publisher's
+    // compare-exchange (relaxed) claims it as kWriting; that publisher alone
+    // writes `root_lp_` and `root_lp_at_`, then stores kReady, releasing.  A
+    // reader that loads kReady, acquiring, sees both, which nobody writes
+    // again; any other state reads as empty.
+    enum class RootLpState : std::uint8_t { kEmpty, kWriting, kReady };
+    std::atomic<RootLpState> root_lp_state_{RootLpState::kEmpty};
+    std::vector<double> root_lp_;
+    std::chrono::steady_clock::time_point root_lp_at_;
 
     static_assert(std::atomic<double>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

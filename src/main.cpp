@@ -190,6 +190,11 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     std::println("gap         {:.4g}%", race.gap < 1e-9 ? 0.0 : 100.0 * race.gap);
     std::println("time        {:.3f}", race.run_time_s);
     std::println("setup       {:.17g}", race.setup_time_s);
+    if (race.root_lp_s) {
+        std::println("root LP     {:.3f}", *race.root_lp_s);
+    } else {
+        std::println("root LP     none");
+    }
     // Off, the workers only published to the pool: their import counts
     // above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");

@@ -292,6 +292,7 @@ add_executable(mip_concurrent_tests
     tests/test_highs_lns.cpp
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
+    tests/test_highs_root_lp.cpp
     tests/test_highs_termination.cpp
     tests/test_incumbent_trace.cpp
     tests/test_lns.cpp

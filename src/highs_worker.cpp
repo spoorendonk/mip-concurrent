@@ -327,7 +327,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
                               bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds,
-                              bool continuous_bounds) {
+                              bool continuous_bounds, bool publishes_root_lp) {
     // HiGHS reports both bounds in the model's own sense; the infinities
     // standing in for missing ones, on an early return too, match it.
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -373,6 +373,12 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);
+    if (pool != nullptr && publishes_root_lp) {
+        // The rows are permuted at most, never the columns, so HiGHS's
+        // original columns are the model's.
+        highs.setRootLpHook(
+            {.run = [pool](const std::vector<double>& x) { (void)pool->publish_root_lp(x); }});
+    }
     // FJ and LocalMIP at the roots and in the tree, as the config's
     // `mip_local_search_freq` asks (none by HiGHS's default).
     SeatLocalSearch local_search(config.seed, highs.getOptions().mip_feasibility_tolerance,
@@ -678,6 +684,10 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The LNS worker reads the bound pool unless told not to (#50).
     BoundPool* lns_bounds = settings.lns_pool_bounds ? bounds : nullptr;
 
+    // The first HiGHS seat publishes the root LP solution (#75).
+    const auto root_lp_seat =
+        static_cast<std::size_t>(std::ranges::find_if(configs, is_mip) - configs.begin());
+
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     // Everything shared is built: the rest of the clock is the workers'.
     const double setup_time_s = std::chrono::duration<double>(Clock::now() - start).count();
@@ -704,16 +714,19 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                                                 static_cast<int>(worker), check_gap, settings,
                                                 heuristics.retained());
                 }
-                return run_highs_worker(model, config, std::move(token), deadline, shared,
-                                        static_cast<int>(worker), &board,
-                                        tolerances[worker] == loosest, &trace, bounds,
-                                        bound_sharing == BoundSharing::kAll);
+                return run_highs_worker(
+                    model, config, std::move(token), deadline, shared, static_cast<int>(worker),
+                    &board, tolerances[worker] == loosest, &trace, bounds,
+                    bound_sharing == BoundSharing::kAll, worker == root_lp_seat);
             });
         });
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
     close_trace(result, trace);
     if (bound_pool) {
         result.bound_pool = bound_pool->stats();
+    }
+    if (const auto at = shared != nullptr ? shared->root_lp_time() : std::nullopt) {
+        result.root_lp_s = std::chrono::duration<double>(*at - start).count();
     }
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     result.setup_time_s = setup_time_s;

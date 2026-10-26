@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -187,6 +188,33 @@ bool ExchangePool::pull(int worker, std::uint64_t& seen, double primal_bound,
         }
     });
     return true;
+}
+
+bool ExchangePool::publish_root_lp(std::vector<double> x) {
+    if (std::cmp_not_equal(x.size(), model_.num_col)) {
+        return false;
+    }
+    RootLpState expected = RootLpState::kEmpty;
+    if (!root_lp_state_.compare_exchange_strong(expected, RootLpState::kWriting,
+                                                std::memory_order_relaxed)) {
+        return false;
+    }
+    root_lp_ = std::move(x);
+    root_lp_at_ = std::chrono::steady_clock::now();
+    root_lp_state_.store(RootLpState::kReady, std::memory_order_release);
+    return true;
+}
+
+const std::vector<double>* ExchangePool::root_lp() const {
+    return root_lp_state_.load(std::memory_order_acquire) == RootLpState::kReady ? &root_lp_
+                                                                                 : nullptr;
+}
+
+std::optional<std::chrono::steady_clock::time_point> ExchangePool::root_lp_time() const {
+    if (root_lp_state_.load(std::memory_order_acquire) != RootLpState::kReady) {
+        return std::nullopt;
+    }
+    return root_lp_at_;
 }
 
 SharedSolution ExchangePool::best_solution() const {

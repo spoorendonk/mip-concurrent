@@ -156,13 +156,16 @@ void drop_seat_local_search(std::span<WorkerConfig> configs);
 // `bounds` (see `ExchangeSide`), exporting its own if
 // `config.exports_bounds` and it runs at the race's tolerance, its
 // continuous columns' only with `continuous_bounds`.
+// With a `pool` and `publishes_root_lp`, it publishes its first root LP
+// solution after root separation to the pool's root LP slot
+// (`ExchangePool::publish_root_lp`, #75), mapped to the original columns.
 // All must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool = nullptr, int worker = 0,
                               RaceBoard* board = nullptr, bool at_race_tolerance = true,
                               IncumbentTrace* trace = nullptr, BoundPool* bounds = nullptr,
-                              bool continuous_bounds = false);
+                              bool continuous_bounds = false, bool publishes_root_lp = false);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any HiGHS worker of `configs` runs
