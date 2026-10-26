@@ -691,6 +691,8 @@ TEST_CASE("the LNS worker with the extended operators improves the pool", "[high
         .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
     mip_concurrent::LnsParams params = kNoMinImprove;
     params.extended_operators = true;
+    // Node limits alone, so no outcome, and hence no draw, depends on load.
+    params.time_limit_s = kInf;
     mip_concurrent::WorkerResult result;
     std::jthread([&] {
         result = mip_concurrent::run_lns_worker(

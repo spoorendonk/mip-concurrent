@@ -457,7 +457,8 @@ TEST_CASE("local branching fixes the target share of the reference", "[lns]") {
             REQUIRE(f.value == reference[static_cast<std::size_t>(f.col)]);
         }
     }
-    // Below the fixing tolerance nothing is filled up, as in SCIP.
+    // Below the fixing tolerance nothing is filled up (SCIP would not run
+    // the neighbourhood at all, see lns.h).
     mip_concurrent::local_branching_fixings(model, reference, 0.05, rng, out);
     REQUIRE(out.empty());
 }

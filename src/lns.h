@@ -210,7 +210,10 @@ void rins_fixings(const OriginalModel& model, std::span<const double> reference,
 // `neighborhoodFixVariables` (line 1815) fixes floor(rate * n) of the n
 // integer columns to their value in `reference` (`alnsFixMoreVariables`,
 // line 1430), drawn uniformly here as in `crossover_fixings`, unless
-// floor((rate - fix_tolerance) * n) is 0, when it fixes none.
+// floor((rate - fix_tolerance) * n) is 0, when it fixes none.  SCIP then runs
+// the neighbourhood only if floor(rate * n) is 0 too, and otherwise does not
+// run it (lines 1838-1880); here it runs on its row alone.  With the default
+// rates that needs a model of at most 4 integer columns.
 void local_branching_fixings(const OriginalModel& model, std::span<const double> reference,
                              double rate, std::mt19937_64& rng, std::vector<Fixing>& out,
                              double fix_tolerance = LnsParams{}.fix_tolerance,
@@ -231,7 +234,9 @@ struct LinearRow {
 // `reference` is at most max(2, floor(0.2 * binaries)): coefficient 1 where
 // `reference` is 0 (within 1e-9, SCIPisEQ's epsilon), else -1 with 1 taken
 // off the right-hand side.  False, `out` cleared, with 3 binaries or fewer,
-// where SCIP adds no row and the neighbourhood does not run.
+// where SCIP adds no row and the neighbourhood does not run.  The binaries
+// are the original model's, the only model the LNS worker sees; SCIP counts
+// its presolved problem's.
 bool local_branching_row(const OriginalModel& model, std::span<const double> reference,
                          LinearRow& out);
 
