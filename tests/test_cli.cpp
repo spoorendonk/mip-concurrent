@@ -298,6 +298,10 @@ TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defa
     CHECK(defaults->heuristics.lns_min_improve == 0.01);
     CHECK_FALSE(defaults->heuristics.lns_live_cutoff);
     CHECK(defaults->heuristics.lns_pool_bounds);
+    CHECK_FALSE(defaults->heuristics.lns_extended_operators);
+    const auto extended = parse({"--lns-extended-operators", "m.mps"});
+    REQUIRE(extended.has_value());
+    CHECK(extended->heuristics.lns_extended_operators);
     const std::string_view usage = mip_concurrent::kUsage;
     const std::size_t begin = usage.find("--lns-min-improve r\n");
     REQUIRE(begin != std::string_view::npos);

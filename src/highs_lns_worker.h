@@ -90,7 +90,8 @@ struct SubSolveResult {
 // every MIP worker can import what the sub-solve publishes.  The run stops
 // after three solutions that beat `cutoff`, as SCIP's ALNS sub-solve does.  `limits.nodes` is
 // HiGHS's `mip_max_nodes`, clamped to its range; an infinite `limits.time_s` is no limit of its
-// own.
+// own.  With a `row` (local branching's, #54), it is added to the
+// sub-problem; a row HiGHS refuses ends the call as `kError`.
 //
 // The outcome: `kStopped` when `stop` or `deadline` ended the run, whatever it
 // found; otherwise `kImproved` when the pool admitted one of its publishes,
@@ -102,14 +103,12 @@ struct SubSolveResult {
 // and `kError` for anything else.  The terminator does not reach HiGHS's
 // presolve, so a stop requested during it takes effect once presolve returns,
 // within the neighbourhood's time limit at most.
-SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing> fixings,
-                                   double cutoff, const SubSolveLimits& limits, int seed,
-                                   double feasibility_tolerance, ExchangePool& pool, int worker,
-                                   const std::stop_token& stop,
-                                   std::chrono::steady_clock::time_point deadline,
-                                   const std::function<void()>& on_new_best = {},
-                                   std::span<const double> pool_lower = {},
-                                   std::span<const double> pool_upper = {});
+SubSolveResult solve_neighbourhood(
+    const HighsLp& model, std::span<const Fixing> fixings, double cutoff,
+    const SubSolveLimits& limits, int seed, double feasibility_tolerance, ExchangePool& pool,
+    int worker, const std::stop_token& stop, std::chrono::steady_clock::time_point deadline,
+    const std::function<void()>& on_new_best = {}, std::span<const double> pool_lower = {},
+    std::span<const double> pool_upper = {}, const LinearRow* row = nullptr);
 
 // Runs the LNS worker on the calling thread until `stop` is requested or
 // `deadline` passes, and returns what it found: status `kStopped`, its best
@@ -121,8 +120,10 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
 // live cutoff.
 //
 // Each neighbourhood: the operator from the controller's bandit (crossover
-// only while the pool holds solutions from two workers), its fixings around
-// the pool's best or a crossover pair, then `solve_neighbourhood` with the
+// only while the pool holds solutions from two workers; with
+// `params.extended_operators` also RINS once the pool holds the root LP
+// solution, and local branching on a model with more than 3 binaries), its
+// fixings around the pool's best or a crossover pair, then `solve_neighbourhood` with the
 // pool's best as cutoff, whose outcome the controller adapts to.
 // `params.min_improve` and `params.live_cutoff` set its sub-solve's
 // objective bound (`min_improvement_bound`, against `board`'s best dual

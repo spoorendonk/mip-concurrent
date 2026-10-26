@@ -74,6 +74,10 @@ struct HeuristicSettings {
     double lns_min_improve = 0.01;
     bool lns_live_cutoff = false;
     bool lns_pool_bounds = true;
+    // mip-concurrent #54, an extension beyond the paper: the LNS bandit also
+    // chooses SCIP ALNS's RINS (around the root LP solution one HiGHS seat
+    // publishes) and local branching.  Off until measured (#77).
+    bool lns_extended_operators = false;
     // mip-concurrent #69: the LocalMIP and FJ workers search the model
     // minimally presolved (`HeuristicModel`), as the paper's local search
     // does; off, the original model as it is.
@@ -288,7 +292,7 @@ private:
 };
 
 // The LNS worker's operators (`LnsOperator`, lns.h).
-inline constexpr std::size_t kLnsOperators = 2;
+inline constexpr std::size_t kLnsOperators = 4;
 
 // One LNS operator's neighbourhoods, by how their sub-solve ended (see
 // lns.h); `tried` counts every one, stopped and failed ones included.

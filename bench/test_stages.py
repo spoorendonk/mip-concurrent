@@ -1493,7 +1493,8 @@ class RaceScoring(unittest.TestCase):
         table = proc.stdout.split("### LNS", 1)[1].split("###", 1)[0]
         self.assertRegex(
             table,
-            r"(?m)^\| stage1 \| 0 \| 3 \| 21 \| 6 \| 30\.0% \| 5 \| 1 \| 20\.0% \| 1/3 \|$",
+            r"(?m)^\| stage1 \| 0 \| 3 \| 21 \| 6 \| 30\.0% \| 5 \| 1 \| 20\.0% "
+            r"\| 0 \| 0 \| - \| 0 \| 0 \| - \| 1/3 \|$",
         )
 
     def test_no_lns_lines_no_lns_table(self) -> None:

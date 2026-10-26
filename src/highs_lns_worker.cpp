@@ -235,6 +235,24 @@ std::expected<HighsLp, NotRun> fixed_copy(const HighsLp& model, std::span<const 
     return fixed;
 }
 
+// Passes the neighbourhood's model to `highs`, with `row` added when there
+// is one; what HiGHS refused, or nothing.
+std::optional<std::string> load(Highs& highs, HighsLp model, const LinearRow* row) {
+    if (highs.passModel(std::move(model)) == HighsStatus::kError) {
+        return "HiGHS rejected the model";
+    }
+    if (row == nullptr) {
+        return std::nullopt;
+    }
+    const std::vector<HighsInt> cols(row->cols.begin(), row->cols.end());
+    if (cols.size() != row->values.size() ||
+        highs.addRow(-kInf, row->upper, static_cast<HighsInt>(cols.size()), cols.data(),
+                     row->values.data()) == HighsStatus::kError) {
+        return "HiGHS rejected the neighbourhood's row";
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing> fixings,
@@ -244,7 +262,7 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
                                    std::chrono::steady_clock::time_point deadline,
                                    const std::function<void()>& on_new_best,
                                    std::span<const double> pool_lower,
-                                   std::span<const double> pool_upper) {
+                                   std::span<const double> pool_upper, const LinearRow* row) {
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     SubSolveResult result{.objective = sense * kInf};
     const double left =
@@ -276,8 +294,8 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
         result.detail = std::move(configured.error());
         return result;
     }
-    if (highs.passModel(std::move(*fixed)) == HighsStatus::kError) {
-        result.detail = "HiGHS rejected the model";
+    if (std::optional<std::string> refused = load(highs, std::move(*fixed), row)) {
+        result.detail = std::move(*refused);
         return result;
     }
 
@@ -436,28 +454,60 @@ std::optional<double> objective_bound(const LnsParams& params, double sense, dou
     return min_improvement_bound(sense, cutoff, dual, params.min_improve);
 }
 
+// What an LNS worker builds neighbourhoods from besides the pool's
+// solutions: whether the extended operators run and, for local branching,
+// whether the model has enough binaries (`local_branching_row`), fixed for
+// the run.  `row` is local branching's row for the current reference.
+struct Extended {
+    bool on = false;
+    bool local_branching = false;
+    LinearRow row;
+};
+
 // Fills `fixings` for the operator the controller chooses (crossover only
-// while the pool holds a pair from two workers) and returns it.  Its reads
-// of the pool are timed in `counts`; `a` and `b` hold the solutions the
-// fixings came from.  The pool must hold a solution.
+// while the pool holds a pair from two workers, RINS once the root LP
+// solution is published, local branching with enough binaries) and returns
+// it, with `extended.row` set for local branching.  Its reads of the pool are
+// timed in `counts`; `a` and `b` hold the solutions the fixings came from.
+// The pool must hold a solution.
 LnsOperator next_neighbourhood(ExchangePool& pool, LnsController& controller,
                                const LnsParams& params, SharedSolution& a, SharedSolution& b,
-                               std::vector<Fixing>& fixings, ExchangeCounts& counts) {
+                               std::vector<Fixing>& fixings, Extended& extended,
+                               ExchangeCounts& counts) {
     std::mt19937_64& rng = controller.rng();
+    const std::vector<double>* lp = nullptr;
     const bool paired = [&] {
         const ExchangeTimer timer(counts.pool_read_s);
+        lp = extended.on ? pool.root_lp() : nullptr;
         return pool.crossover_pair(rng, a, b);
     }();
-    const LnsOperator op = controller.choose(paired);
+    LnsAvailable available{};
+    available[static_cast<std::size_t>(LnsOperator::kCrossover)] = paired;
+    available[static_cast<std::size_t>(LnsOperator::kRins)] = lp != nullptr;
+    available[static_cast<std::size_t>(LnsOperator::kLocalBranching)] = extended.local_branching;
+    const LnsOperator op = controller.choose(available);
     if (op == LnsOperator::kCrossover) {
         crossover_fixings(pool.model(), *a, *b, controller.fixing_rate(), rng, fixings,
                           params.fix_tolerance, params.unfix_tolerance);
-    } else {
-        {
-            const ExchangeTimer timer(counts.pool_read_s);
-            a = pool.best_solution();  // non-null: the pool holds a solution
-        }
-        mutation_fixings(pool.model(), *a, controller.fixing_rate(), rng, fixings);
+        return op;
+    }
+    {
+        const ExchangeTimer timer(counts.pool_read_s);
+        a = pool.best_solution();  // non-null: the pool holds a solution
+    }
+    switch (op) {
+        case LnsOperator::kRins:
+            rins_fixings(pool.model(), *a, *lp, controller.fixing_rate(), rng, fixings,
+                         params.fix_tolerance, params.unfix_tolerance);
+            break;
+        case LnsOperator::kLocalBranching:
+            local_branching_fixings(pool.model(), *a, controller.fixing_rate(), rng, fixings,
+                                    params.fix_tolerance, params.unfix_tolerance);
+            local_branching_row(pool.model(), *a, extended.row);
+            break;
+        default:
+            mutation_fixings(pool.model(), *a, controller.fixing_rate(), rng, fixings);
+            break;
     }
     return op;
 }
@@ -479,7 +529,7 @@ std::optional<LnsOperator> empty_pool_neighbourhood(
     if (!started) {
         return std::nullopt;
     }
-    const LnsOperator op = controller.choose(/*crossover_available=*/false);
+    const LnsOperator op = controller.choose(LnsAvailable{});
     mutation_fixings(pool.model(), point, controller.fixing_rate(), controller.rng(), fixings);
     return op;
 }
@@ -524,6 +574,14 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
     std::vector<Fixing> fixings;
     PooledBounds pooled(model, bounds);
     std::vector<double> start_point;
+    Extended extended{.on = params.extended_operators};
+    // Whether the model has enough binaries, read once: the reference only
+    // sets the row's coefficients.
+    extended.local_branching =
+        extended.on &&
+        local_branching_row(pool.model(),
+                            std::vector<double>(static_cast<std::size_t>(pool.model().num_col)),
+                            extended.row);
     while (!stop.stop_requested() && Clock::now() < deadline) {
         // Read once, so a first solution arriving meanwhile cannot pair an
         // empty-pool neighbourhood with its cutoff: infinite iff the pool is
@@ -539,7 +597,8 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             }
             op = *started;
         } else {
-            op = next_neighbourhood(pool, controller, params, a, b, fixings, result.exchange);
+            op = next_neighbourhood(pool, controller, params, a, b, fixings, extended,
+                                    result.exchange);
             // Again, after the reference: the pool only improves, so the
             // cutoff is never worse than the solution the fixings came from.
             cutoff = pool.best_objective();
@@ -554,9 +613,10 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
             .live_cutoff = params.live_cutoff};
         // A fresh HiGHS seed per neighbourhood, in [0, 2^31).
         const int seed = static_cast<int>(rng() >> 33);
-        SubSolveResult sub = solve_neighbourhood(
-            model, fixings, cutoff, limits, seed, feasibility_tolerance, pool, worker, stop,
-            deadline, on_new_best, pooled.lower(), pooled.upper());
+        SubSolveResult sub =
+            solve_neighbourhood(model, fixings, cutoff, limits, seed, feasibility_tolerance, pool,
+                                worker, stop, deadline, on_new_best, pooled.lower(), pooled.upper(),
+                                op == LnsOperator::kLocalBranching ? &extended.row : nullptr);
         const double gain = sub.outcome == LnsOutcome::kImproved
                                 ? relative_gain(sense, cutoff, sub.objective)
                                 : 0.0;
@@ -583,7 +643,8 @@ WorkerResult run_lns_worker(const HighsLp& model, const WorkerConfig& config,
         }
     }
     result.lns = {controller.counts(LnsOperator::kMutation),
-                  controller.counts(LnsOperator::kCrossover)};
+                  controller.counts(LnsOperator::kCrossover), controller.counts(LnsOperator::kRins),
+                  controller.counts(LnsOperator::kLocalBranching)};
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     return result;
 }

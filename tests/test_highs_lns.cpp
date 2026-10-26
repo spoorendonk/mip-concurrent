@@ -92,12 +92,13 @@ SubSolveResult solve(const HighsLp& model, std::span<const Fixing> fixings, doub
                      const std::stop_token& stop = {},
                      const std::function<void()>& on_new_best = {},
                      std::span<const double> pool_lower = {},
-                     std::span<const double> pool_upper = {}) {
+                     std::span<const double> pool_upper = {},
+                     const mip_concurrent::LinearRow* row = nullptr) {
     SubSolveResult result;
     std::jthread([&] {
         result = mip_concurrent::solve_neighbourhood(
             model, fixings, cutoff, limits, kSeed, pool.model().feasibility_tolerance, pool,
-            kWorker, stop, kNoDeadline, on_new_best, pool_lower, pool_upper);
+            kWorker, stop, kNoDeadline, on_new_best, pool_lower, pool_upper, row);
     }).join();
     return result;
 }
@@ -598,4 +599,111 @@ TEST_CASE("the LNS worker pulls the bound pool and searches within it", "[highs]
         return best.worker == kWorker &&
                std::round((*best.solution)[static_cast<std::size_t>(pinned)]) == value;
     }) == std::optional<bool>(true));
+}
+
+namespace {
+
+// `model`'s root LP solution in its original columns, from a plain HiGHS
+// run's root LP hook (#75), on a thread of its own; empty on a failure.
+std::vector<double> root_lp(const HighsLp& model) {
+    std::vector<double> x;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", HighsInt{1});
+        highs.setOptionValue("mip_max_nodes", HighsInt{1});
+        highs.setRootLpHook({.run = [&x](const std::vector<double>& lp) { x = lp; }});
+        if (highs.passModel(model) != HighsStatus::kError) {
+            highs.run();
+        }
+    }).join();
+    REQUIRE(x.size() == static_cast<std::size_t>(model.num_col_));
+    return x;
+}
+
+double activity(const mip_concurrent::LinearRow& row, const std::vector<double>& x) {
+    double sum = 0.0;
+    for (std::size_t k = 0; k < row.cols.size(); ++k) {
+        sum += row.values[k] * x[static_cast<std::size_t>(row.cols[k])];
+    }
+    return sum;
+}
+
+}  // namespace
+
+TEST_CASE("RINS and local branching neighbourhoods give feasible solutions", "[highs][lns]") {
+    // egout: binaries and continuous columns, so both operators run.  Around
+    // its first incumbent, with no cutoff, so each neighbourhood, which
+    // holds the reference, yields a solution.
+    const HighsLp model = read(kInstancesDir + "/egout.mps");
+    const OriginalModel original = original_of(model);
+    const std::vector<double> reference = plain_solution(model, /*first_only=*/true);
+    const std::vector<double> lp = root_lp(model);
+    std::mt19937_64 rng = seeded(31);
+    std::vector<Fixing> fixings;
+
+    SECTION("RINS") {
+        mip_concurrent::rins_fixings(original, reference, lp, 0.5, rng, fixings);
+        REQUIRE(!fixings.empty());
+        for (const Fixing& f : fixings) {
+            const auto col = static_cast<std::size_t>(f.col);
+            REQUIRE(original.is_integer[col]);
+            REQUIRE(f.value >= original.col_lower[col]);
+            REQUIRE(f.value <= original.col_upper[col]);
+        }
+        ExchangePool pool(original, kCapacity);
+        const SubSolveResult result = solve(model, fixings, kInf, kUnlimited, pool);
+        INFO(result.detail);
+        REQUIRE(result.outcome != LnsOutcome::kError);
+        REQUIRE(!result.solution.empty());
+        CHECK(is_feasible(model, result.solution));
+        CHECK(honours(fixings, result.solution));
+    }
+    SECTION("local branching") {
+        mip_concurrent::LinearRow row;
+        REQUIRE(mip_concurrent::local_branching_row(original, reference, row));
+        mip_concurrent::local_branching_fixings(original, reference, 0.5, rng, fixings);
+        REQUIRE(!fixings.empty());
+        ExchangePool pool(original, kCapacity);
+        const SubSolveResult result =
+            solve(model, fixings, kInf, kUnlimited, pool, {}, {}, {}, {}, &row);
+        INFO(result.detail);
+        REQUIRE(result.outcome != LnsOutcome::kError);
+        REQUIRE(!result.solution.empty());
+        CHECK(is_feasible(model, result.solution));
+        CHECK(honours(fixings, result.solution));
+        CHECK(activity(row, result.solution) <= row.upper + kFeasTol);
+    }
+}
+
+TEST_CASE("the LNS worker with the extended operators improves the pool", "[highs][lns]") {
+    const HighsLp model = read(kInstancesDir + "/egout.mps");
+    const OriginalModel original = original_of(model);
+    ExchangePool pool(original, kCapacity);
+    REQUIRE(pool.publish(0, plain_solution(model, /*first_only=*/true)) ==
+            mip_concurrent::PublishResult::kNewBest);
+    REQUIRE(pool.publish_root_lp(root_lp(model)));
+    const double before = pool.best_objective();
+    // As the two-operator case above: the first new best ends the run.
+    std::stop_source stop;
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    mip_concurrent::WorkerConfig config{
+        .name = "lns", .kind = mip_concurrent::WorkerKind::kLns, .seed = kSeed};
+    mip_concurrent::LnsParams params = kNoMinImprove;
+    params.extended_operators = true;
+    mip_concurrent::WorkerResult result;
+    std::jthread([&] {
+        result = mip_concurrent::run_lns_worker(
+            model, config, stop.get_token(), guard, pool, kWorker,
+            pool.model().feasibility_tolerance, [&stop] { stop.request_stop(); }, params);
+    }).join();
+    INFO(result.detail);
+    REQUIRE(stop.stop_requested());
+    CHECK(result.detail == "lns");
+    CHECK(pool.best_objective() < before);
+    std::size_t tried = 0;
+    for (const mip_concurrent::LnsCounts& c : result.lns) {
+        tried += c.tried;
+    }
+    CHECK(tried >= 1);
 }

@@ -82,6 +82,10 @@ std::string_view to_string(LnsOperator op) {
             return "mutation";
         case LnsOperator::kCrossover:
             return "crossover";
+        case LnsOperator::kRins:
+            return "rins";
+        case LnsOperator::kLocalBranching:
+            return "local-branching";
     }
     return "unknown";
 }
@@ -123,23 +127,32 @@ void mutation_fixings(const OriginalModel& model, std::span<const double> refere
     }
 }
 
-void crossover_fixings(const OriginalModel& model, std::span<const double> a,
-                       std::span<const double> b, double rate, std::mt19937_64& rng,
-                       std::vector<Fixing>& out, double fix_tolerance, double unfix_tolerance) {
+namespace {
+
+// SCIP's `neighborhoodFixVariables` (lines 1815-1905) over the agreed
+// columns `agreed_value` gives (nullopt for a column not agreed), with n
+// integer columns:
+//
+// - more than floor((rate + unfix_tolerance) * n) agreed: keep
+//   floor(rate * n) of them, drawn uniformly (`alnsUnfixVariables`, line
+//   1668);
+// - fewer than floor((rate - fix_tolerance) * n) agreed: keep every agreed
+//   column and fix floor(rate * n) minus that many more to their value in
+//   `reference`, drawn uniformly from the rest (`alnsFixMoreVariables`,
+//   line 1430);
+// - otherwise: exactly the agreed columns.
+//
+// SCIP ranks the columns to keep or add by variable-graph distance, reduced
+// cost and pseudo cost, with a random score only breaking ties; none of
+// those exists outside a branch-and-bound engine, so the draw here is the
+// random score alone.  `out` is cleared first, in column order, reserved to
+// `model.num_col`.
+template <typename AgreedValue>
+void fix_to_target(const OriginalModel& model, std::span<const double> reference,
+                   const AgreedValue& agreed_value, double rate, std::mt19937_64& rng,
+                   std::vector<Fixing>& out, double fix_tolerance, double unfix_tolerance) {
     out.clear();
     out.reserve(static_cast<std::size_t>(model.num_col));
-    // The agreed value of column `col`, nullopt where `a` and `b` disagree.
-    // SCIP compares the raw values within its feasibility tolerance
-    // (`fixMatchingSolutionValues`, line 2870); comparing rounded values is
-    // the same on integer-feasible solutions.
-    const auto agreed_value = [&](int col) -> std::optional<double> {
-        const auto j = static_cast<std::size_t>(col);
-        if (!std::isfinite(a[j]) || !std::isfinite(b[j]) || std::round(a[j]) != std::round(b[j])) {
-            return std::nullopt;
-        }
-        return fixing_value(model, col, a[j]);
-    };
-
     int num_integer = 0;
     int num_agreed = 0;
     for (int col = 0; col < model.num_col; ++col) {
@@ -155,7 +168,7 @@ void crossover_fixings(const OriginalModel& model, std::span<const double> a,
     const int max_fixings = std::min(static_cast<int>((rate + unfix_tolerance) * n), num_integer);
 
     // How many agreed columns to keep, out of how many; how many others to
-    // add from `a`, out of how many.
+    // add from `reference`, out of how many.
     int keep = num_agreed;
     int agreed_left = num_agreed;
     int add = 0;
@@ -177,17 +190,100 @@ void crossover_fixings(const OriginalModel& model, std::span<const double> a,
         } else if (add > 0 && take(rng, add, others_left)) {
             // SCIP skips a reference value outside the column's bounds or
             // fractional (lines 1539-1547); `fixing_value` rounds and clamps
-            // instead, which is the same on a feasible `a`.
+            // instead, which is the same on a feasible `reference`.
             if (const std::optional<double> value =
-                    fixing_value(model, col, a[static_cast<std::size_t>(col)])) {
+                    fixing_value(model, col, reference[static_cast<std::size_t>(col)])) {
                 out.push_back({.col = col, .value = *value});
             }
         }
     }
 }
 
+}  // namespace
+
+void crossover_fixings(const OriginalModel& model, std::span<const double> a,
+                       std::span<const double> b, double rate, std::mt19937_64& rng,
+                       std::vector<Fixing>& out, double fix_tolerance, double unfix_tolerance) {
+    // The agreed value of column `col`, nullopt where `a` and `b` disagree.
+    // SCIP compares the raw values within its feasibility tolerance
+    // (`fixMatchingSolutionValues`, line 2870); comparing rounded values is
+    // the same on integer-feasible solutions.  `a` is SCIP's reference
+    // solution: the better of the two drawn parents (`nhRefsolCrossover`,
+    // line 3110).
+    const auto agreed_value = [&](int col) -> std::optional<double> {
+        const auto j = static_cast<std::size_t>(col);
+        if (!std::isfinite(a[j]) || !std::isfinite(b[j]) || std::round(a[j]) != std::round(b[j])) {
+            return std::nullopt;
+        }
+        return fixing_value(model, col, a[j]);
+    };
+    fix_to_target(model, a, agreed_value, rate, rng, out, fix_tolerance, unfix_tolerance);
+}
+
+void rins_fixings(const OriginalModel& model, std::span<const double> reference,
+                  std::span<const double> lp, double rate, std::mt19937_64& rng,
+                  std::vector<Fixing>& out, double fix_tolerance, double unfix_tolerance) {
+    // The LP value is fractional where it disagrees, so the raw values are
+    // compared, as SCIP compares them, not rounded ones.
+    const auto agreed_value = [&](int col) -> std::optional<double> {
+        const auto j = static_cast<std::size_t>(col);
+        if (!std::isfinite(reference[j]) || !std::isfinite(lp[j]) ||
+            std::abs(reference[j] - lp[j]) > model.feasibility_tolerance) {
+            return std::nullopt;
+        }
+        return fixing_value(model, col, reference[j]);
+    };
+    fix_to_target(model, reference, agreed_value, rate, rng, out, fix_tolerance, unfix_tolerance);
+}
+
+void local_branching_fixings(const OriginalModel& model, std::span<const double> reference,
+                             double rate, std::mt19937_64& rng, std::vector<Fixing>& out,
+                             double fix_tolerance, double unfix_tolerance) {
+    const auto none = [](int /*col*/) -> std::optional<double> { return std::nullopt; };
+    fix_to_target(model, reference, none, rate, rng, out, fix_tolerance, unfix_tolerance);
+}
+
+bool local_branching_row(const OriginalModel& model, std::span<const double> reference,
+                         LinearRow& out) {
+    // SCIPisEQ's default epsilon.
+    static constexpr double kEpsilon = 1e-9;
+    // SCIP's distance, a share of the binaries, and its floor (lines 3313,
+    // 3270).
+    static constexpr double kDistanceShare = 0.2;
+    static constexpr double kMinDistance = 2.0;
+    static constexpr int kMinBinaries = 4;
+    out.cols.clear();
+    out.values.clear();
+    for (int col = 0; col < model.num_col; ++col) {
+        const auto j = static_cast<std::size_t>(col);
+        if (is_integer_col(model, col) && model.col_lower[j] == 0.0 && model.col_upper[j] == 1.0) {
+            out.cols.push_back(col);
+        }
+    }
+    const auto binaries = static_cast<int>(out.cols.size());
+    if (binaries < kMinBinaries) {
+        out.cols.clear();
+        return false;
+    }
+    out.values.reserve(out.cols.size());
+    out.upper =
+        std::max(static_cast<double>(static_cast<int>(kDistanceShare * binaries)), kMinDistance);
+    for (const int col : out.cols) {
+        if (std::abs(reference[static_cast<std::size_t>(col)]) <= kEpsilon) {
+            out.values.push_back(1.0);
+        } else {
+            out.values.push_back(-1.0);
+            out.upper -= 1.0;
+        }
+    }
+    return true;
+}
+
 LnsController::LnsController(const LnsParams& params, std::uint64_t seed)
-    : params_(params), rng_(seed), target_nodes_(params.min_nodes) {
+    : params_(params),
+      active_(params.extended_operators ? kOperators : kPaperOperators),
+      rng_(seed),
+      target_nodes_(params.min_nodes) {
     if (params.min_fixing_rate < 0.0 || params.min_fixing_rate > params.max_fixing_rate ||
         params.max_fixing_rate > 1.0) {
         throw std::invalid_argument("LnsParams: need 0 <= min_fixing_rate <= max_fixing_rate <= 1");
@@ -201,9 +297,11 @@ LnsController::LnsController(const LnsParams& params, std::uint64_t seed)
         fx = {.target = params.max_fixing_rate, .increment = params.fixing_rate_increment};
     }
     // `SCIPbanditResetExp3IX` (bandit_exp3ix.c line 196): unit weights,
-    // iteration 1.
-    weights_.fill(1.0);
-    weight_sum_ = kOperators;
+    // iteration 1; none for an inactive operator, which is never drawn.
+    for (int i = 0; i < active_; ++i) {
+        weights_[static_cast<std::size_t>(i)] = 1.0;
+    }
+    weight_sum_ = active_;
 }
 
 double LnsController::fixing_rate(LnsOperator op) const {
@@ -214,23 +312,40 @@ double LnsController::probability(LnsOperator op) const {
     return weights_[index(op)] / weight_sum_;
 }
 
-LnsOperator LnsController::choose(bool crossover_available) {
+LnsOperator LnsController::draw() {
     // `SCIPbanditSelectExp3IX` (bandit_exp3ix.c line 85): walk the
-    // cumulative distribution; the last operator takes what is left.
+    // cumulative distribution; the last active operator takes what is left.
     std::uniform_real_distribution<double> unit(0.0, 1.0);
-    const double draw = unit(rng_);
-    auto op = static_cast<LnsOperator>(kOperators - 1);
+    const double value = unit(rng_);
     double cumulative = 0.0;
-    for (int i = 0; i < kOperators - 1; ++i) {
+    for (int i = 0; i < active_ - 1; ++i) {
         cumulative += weights_[static_cast<std::size_t>(i)] / weight_sum_;
-        if (draw <= cumulative) {
-            op = static_cast<LnsOperator>(i);
-            break;
+        if (value <= cumulative) {
+            return static_cast<LnsOperator>(i);
         }
     }
-    if (op == LnsOperator::kCrossover && !crossover_available) {
-        update_bandit(LnsOperator::kCrossover, 0.0);
+    return static_cast<LnsOperator>(active_ - 1);
+}
+
+LnsOperator LnsController::choose(const LnsAvailable& available) {
+    const auto usable = [&](LnsOperator op) {
+        return op == LnsOperator::kMutation || available[index(op)];
+    };
+    bool others = false;
+    for (int i = 1; i < active_; ++i) {
+        others = others || usable(static_cast<LnsOperator>(i));
+    }
+    LnsOperator op = LnsOperator::kMutation;
+    for (int tries = 0; tries < active_; ++tries) {
+        op = draw();
+        if (usable(op)) {
+            break;
+        }
+        update_bandit(op, 0.0);
         op = LnsOperator::kMutation;
+        if (!others) {
+            break;
+        }
     }
     last_ = op;
     return op;
@@ -267,7 +382,7 @@ void LnsController::record(LnsOperator op, LnsOutcome outcome, double gain, std:
     // least once per active neighbourhood (line 2717), counting its calls;
     // here, once per operator, counting the neighbourhoods that adapt.
     ++adaptive_calls_;
-    if (adaptive_calls_ >= kOperators) {
+    if (adaptive_calls_ >= active_) {
         adapt_node_limit(outcome);
     }
     update_bandit(op, gained);
@@ -352,7 +467,7 @@ double LnsController::reward(LnsOutcome outcome, double gain, std::int64_t nodes
 // `SCIPbanditUpdateExp3IX` (bandit_exp3ix.c line 148).
 void LnsController::update_bandit(LnsOperator op, double reward) {
     const std::size_t i = index(op);
-    const double k = kOperators;
+    const double k = active_;
     const double gamma = std::sqrt(std::log(k) / (4.0 * static_cast<double>(iteration_) * k));
     const double eta = 2.0 * gamma;
     const double prob = weights_[i] / weight_sum_;

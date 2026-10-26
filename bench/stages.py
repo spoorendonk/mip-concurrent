@@ -247,7 +247,7 @@ RACE_COSTS = (
 LNS_RE = re.compile(
     r"^lns\s+(\d+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$", re.MULTILINE
 )
-LNS_OPERATORS = ("mutation", "crossover")
+LNS_OPERATORS = ("mutation", "crossover", "rins", "local-branching")
 # Bound sharing (a build from Stage 4 on): a HiGHS worker's
 # `bounds <worker> <exported> <imported> <infeasible> <export s> <import s>`,
 # and the pool's `boundpool <publishes> <tightenings> <pulls> <locks> <waits>

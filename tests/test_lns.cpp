@@ -20,6 +20,8 @@ namespace {
 
 using Catch::Matchers::WithinAbs;
 using mip_concurrent::Fixing;
+using mip_concurrent::LinearRow;
+using mip_concurrent::LnsAvailable;
 using mip_concurrent::LnsController;
 using mip_concurrent::LnsOperator;
 using mip_concurrent::LnsOutcome;
@@ -62,6 +64,19 @@ bool is_integer(const OriginalModel& model, int col) {
     return model.is_integer[static_cast<std::size_t>(col)];
 }
 
+// Crossover available or not; the extended operators unavailable.
+LnsAvailable crossover(bool available) {
+    LnsAvailable out{};
+    out[static_cast<std::size_t>(LnsOperator::kCrossover)] = available;
+    return out;
+}
+
+LnsParams extended() {
+    LnsParams params;
+    params.extended_operators = true;
+    return params;
+}
+
 // Record one neighbourhood on `op` with no gain and no time.
 void record(LnsController& controller, LnsOperator op, LnsOutcome outcome, std::int64_t nodes = 0) {
     controller.record(op, outcome, 0.0, nodes);
@@ -73,6 +88,8 @@ TEST_CASE("operators and outcomes have names", "[lns]") {
     using mip_concurrent::to_string;
     REQUIRE(to_string(LnsOperator::kMutation) == "mutation");
     REQUIRE(to_string(LnsOperator::kCrossover) == "crossover");
+    REQUIRE(to_string(LnsOperator::kRins) == "rins");
+    REQUIRE(to_string(LnsOperator::kLocalBranching) == "local-branching");
     REQUIRE(to_string(LnsOutcome::kImproved) == "improved");
     REQUIRE(to_string(LnsOutcome::kNoBetter) == "no-better");
     REQUIRE(to_string(LnsOutcome::kLimit) == "limit");
@@ -202,6 +219,14 @@ TEST_CASE("the controller starts at SCIP's initial values", "[lns]") {
     REQUIRE(controller.time_limit_s() == params.time_limit_s);
     REQUIRE(controller.probability(LnsOperator::kMutation) == 0.5);
     REQUIRE(controller.probability(LnsOperator::kCrossover) == 0.5);
+    REQUIRE(controller.probability(LnsOperator::kRins) == 0.0);
+    REQUIRE(controller.probability(LnsOperator::kLocalBranching) == 0.0);
+    const LnsController wide(extended(), 0);
+    for (const LnsOperator op : {LnsOperator::kMutation, LnsOperator::kCrossover,
+                                 LnsOperator::kRins, LnsOperator::kLocalBranching}) {
+        REQUIRE(wide.probability(op) == 0.25);
+        REQUIRE(wide.fixing_rate(op) == params.max_fixing_rate);
+    }
 }
 
 TEST_CASE("inconsistent parameters are refused", "[lns]") {
@@ -330,7 +355,7 @@ TEST_CASE("the bandit comes to prefer the operator that keeps improving", "[lns]
         LnsController controller(LnsParams{}, 5);
         int good_late = 0;
         for (int k = 0; k < 300; ++k) {
-            const LnsOperator op = controller.choose(true);
+            const LnsOperator op = controller.choose(crossover(true));
             REQUIRE(controller.fixing_rate() == controller.fixing_rate(op));
             if (op == good) {
                 controller.record(op, LnsOutcome::kImproved, 0.05, 10);
@@ -347,7 +372,7 @@ TEST_CASE("the bandit comes to prefer the operator that keeps improving", "[lns]
 TEST_CASE("crossover is never chosen while unavailable, and pays for it", "[lns]") {
     LnsController controller(LnsParams{}, 6);
     for (int k = 0; k < 50; ++k) {
-        REQUIRE(controller.choose(false) == LnsOperator::kMutation);
+        REQUIRE(controller.choose(crossover(false)) == LnsOperator::kMutation);
     }
     // Every draw that picked crossover rewarded it 0.
     REQUIRE(controller.probability(LnsOperator::kCrossover) < 0.5);
@@ -370,4 +395,142 @@ TEST_CASE("the minimum-improvement bound is SCIP's, in either sense", "[lns]") {
     CHECK(min_improvement_bound(1.0, 100.0, 120.0, 0.01) == 100.0);
     CHECK(min_improvement_bound(1.0, 100.0, 50.0, 0.0) == 100.0);
     CHECK(min_improvement_bound(1.0, kInf, 50.0, 0.01) == kInf);
+}
+
+TEST_CASE("RINS fixes where the reference and the LP agree, to the reference", "[lns]") {
+    // Integer columns in [0, 5] but the third, continuous.  The LP agrees
+    // with the reference on columns 0 and 4 (within the 1e-6 tolerance), not
+    // on 1 (fractional) or 3, though both round to the reference.
+    OriginalModel model = columns({0.0, 0.0, 0.0, 0.0, 0.0}, {5.0, 5.0, 5.0, 5.0, 5.0},
+                                  {true, true, false, true, true});
+    model.feasibility_tolerance = 1e-6;
+    const std::vector<double> reference{2.0, 1.0, 0.7, 3.0, 0.0};
+    const std::vector<double> lp{2.0 + 1e-7, 0.8, 0.7, 3.4, 0.0};
+    std::mt19937_64 rng = seeded(11);
+    std::vector<Fixing> out;
+    // Rate 0.5 of 4 integers: target 2, tolerances [1, 2]; both agreed kept.
+    mip_concurrent::rins_fixings(model, reference, lp, 0.5, rng, out);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].col == 0);
+    CHECK(out[0].value == 2.0);
+    CHECK(out[1].col == 4);
+    CHECK(out[1].value == 0.0);
+    // Rate 1: target 4, so the two disagreeing integers are fixed to the
+    // reference as well.
+    mip_concurrent::rins_fixings(model, reference, lp, 1.0, rng, out);
+    REQUIRE(out.size() == 4);
+    for (const Fixing& f : out) {
+        REQUIRE(is_integer(model, f.col));
+        REQUIRE(f.value == reference[static_cast<std::size_t>(f.col)]);
+    }
+}
+
+TEST_CASE("RINS is cut down to the target rate when most columns agree", "[lns]") {
+    constexpr std::size_t kIntegers = 1000;
+    const OriginalModel model = interleaved(kIntegers);
+    const std::vector<double> reference(2 * kIntegers, 3.0);
+    std::mt19937_64 rng = seeded(12);
+    std::vector<Fixing> out;
+    mip_concurrent::rins_fixings(model, reference, reference, 0.3, rng, out);
+    REQUIRE(out.size() == 300);
+    for (const Fixing& f : out) {
+        REQUIRE(is_integer(model, f.col));
+        REQUIRE(f.value == 3.0);
+    }
+}
+
+TEST_CASE("local branching fixes the target share of the reference", "[lns]") {
+    constexpr std::size_t kIntegers = 1000;
+    const OriginalModel model = interleaved(kIntegers);
+    std::vector<double> reference(2 * kIntegers, 0.0);
+    for (std::size_t j = 0; j < reference.size(); ++j) {
+        reference[j] = static_cast<double>(j % 7);
+    }
+    std::mt19937_64 rng = seeded(13);
+    std::vector<Fixing> out;
+    for (const double rate : {0.3, 0.9}) {
+        mip_concurrent::local_branching_fixings(model, reference, rate, rng, out);
+        REQUIRE(out.size() == static_cast<std::size_t>(rate * kIntegers));
+        for (const Fixing& f : out) {
+            REQUIRE(is_integer(model, f.col));
+            REQUIRE(f.value == reference[static_cast<std::size_t>(f.col)]);
+        }
+    }
+    // Below the fixing tolerance nothing is filled up, as in SCIP.
+    mip_concurrent::local_branching_fixings(model, reference, 0.05, rng, out);
+    REQUIRE(out.empty());
+}
+
+TEST_CASE("the local branching row bounds the distance on the binaries", "[lns]") {
+    // Twelve binaries, an integer in [0, 5] and a continuous column in
+    // [0, 1]; neither of the last two is a binary.  The reference has three
+    // binaries at 1.
+    std::vector<double> lower(14, 0.0);
+    std::vector<double> upper(14, 1.0);
+    upper[12] = 5.0;
+    std::vector<bool> integer(14, true);
+    integer[13] = false;
+    const OriginalModel model = columns(lower, upper, integer);
+    std::vector<double> reference(14, 0.0);
+    reference[2] = reference[5] = reference[9] = 1.0;
+    reference[12] = 4.0;
+    LinearRow row;
+    REQUIRE(mip_concurrent::local_branching_row(model, reference, row));
+    REQUIRE(row.cols.size() == 12);
+    REQUIRE(row.values.size() == 12);
+    // max(2, floor(0.2 * 12)) = 2, less one for each binary at 1.
+    CHECK(row.upper == 2.0 - 3.0);
+    for (std::size_t k = 0; k < row.cols.size(); ++k) {
+        const auto col = static_cast<std::size_t>(row.cols[k]);
+        CHECK(row.values[k] == (reference[col] == 0.0 ? 1.0 : -1.0));
+    }
+    // The reference itself is at distance 0: its activity is -3 <= -1.
+    double activity = 0.0;
+    for (std::size_t k = 0; k < row.cols.size(); ++k) {
+        activity += row.values[k] * reference[static_cast<std::size_t>(row.cols[k])];
+    }
+    CHECK(activity <= row.upper);
+    // Three binaries are too few, as in SCIP.
+    const OriginalModel few = columns({0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}, {true, true, true});
+    const std::vector<double> few_reference{0.0, 1.0, 0.0};
+    CHECK_FALSE(mip_concurrent::local_branching_row(few, few_reference, row));
+    CHECK(row.cols.empty());
+}
+
+TEST_CASE("the extended operators are drawn only when available", "[lns]") {
+    LnsController controller(extended(), 21);
+    LnsAvailable rins_only{};
+    rins_only[static_cast<std::size_t>(LnsOperator::kRins)] = true;
+    int rins = 0;
+    for (int k = 0; k < 200; ++k) {
+        const LnsOperator op = controller.choose(rins_only);
+        REQUIRE((op == LnsOperator::kMutation || op == LnsOperator::kRins));
+        rins += op == LnsOperator::kRins ? 1 : 0;
+    }
+    CHECK(rins > 0);
+    // Every draw of crossover or local branching rewarded it 0.
+    CHECK(controller.probability(LnsOperator::kCrossover) < 0.25);
+    CHECK(controller.probability(LnsOperator::kLocalBranching) < 0.25);
+    // Mutation alone available: never anything else.
+    for (int k = 0; k < 50; ++k) {
+        REQUIRE(controller.choose(LnsAvailable{}) == LnsOperator::kMutation);
+    }
+}
+
+TEST_CASE("without the extended operators their availability changes nothing", "[lns]") {
+    LnsController plain(LnsParams{}, 22);
+    LnsController offered(LnsParams{}, 22);
+    LnsAvailable all{};
+    all.fill(true);
+    for (int k = 0; k < 200; ++k) {
+        const bool paired = k % 3 != 0;
+        LnsAvailable with = all;
+        with[static_cast<std::size_t>(LnsOperator::kCrossover)] = paired;
+        const LnsOperator a = plain.choose(crossover(paired));
+        const LnsOperator b = offered.choose(with);
+        REQUIRE(a == b);
+        REQUIRE((a == LnsOperator::kMutation || a == LnsOperator::kCrossover));
+        record(plain, a, LnsOutcome::kLimit, 10);
+        record(offered, b, LnsOutcome::kLimit, 10);
+    }
 }

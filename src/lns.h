@@ -37,7 +37,21 @@ enum class LnsOperator {
     // workers agree, fixed to that value, brought to the target fixing rate
     // as SCIP does (see `crossover_fixings`).
     kCrossover,
+    // An extension beyond the paper (#54), with `LnsParams::extended_operators`:
+    // SCIP ALNS's RINS, the integer columns on which the pool's best and the
+    // root LP solution agree (see `rins_fixings`).
+    kRins,
+    // An extension beyond the paper (#54), with `LnsParams::extended_operators`:
+    // SCIP ALNS's local branching, a row bounding the distance from the pool's
+    // best on the binary columns (see `local_branching_row`).  Taken in place
+    // of SCIP's proximity neighbourhood, which replaces the objective that
+    // the sub-solve's cutoff, outcome and publishes read.
+    kLocalBranching,
 };
+
+// Which operators can build a neighbourhood now, indexed by `LnsOperator`.
+// Mutation always can, whatever its entry says.
+using LnsAvailable = std::array<bool, kLnsOperators>;
 
 // How one sub-solve ended, as the adaptation reads it.
 enum class LnsOutcome {
@@ -59,7 +73,7 @@ struct Fixing {
     double value = 0.0;
 };
 
-// "mutation", "crossover".
+// "mutation", "crossover", "rins", "local-branching".
 std::string_view to_string(LnsOperator op);
 // "improved", "no-better", "limit", "stopped", "error".
 std::string_view to_string(LnsOutcome outcome);
@@ -103,6 +117,10 @@ struct LnsParams {
     // Whether the sub-solve follows the pool's best while it runs
     // (`HeuristicSettings::lns_live_cutoff`).
     bool live_cutoff = HeuristicSettings{}.lns_live_cutoff;
+    // Whether the bandit also chooses RINS and local branching
+    // (`HeuristicSettings::lns_extended_operators`); off, it chooses between
+    // mutation and crossover alone, the paper's two.
+    bool extended_operators = HeuristicSettings{}.lns_extended_operators;
     // The bandit's reward (`getReward`, lines 2074-2145): an improving
     // neighbourhood earns `reward_control` for finding a new best plus the
     // rest for the gap it closed, divided by its effort when
@@ -172,6 +190,51 @@ void crossover_fixings(const OriginalModel& model, std::span<const double> a,
                        std::vector<Fixing>& out, double fix_tolerance = LnsParams{}.fix_tolerance,
                        double unfix_tolerance = LnsParams{}.unfix_tolerance);
 
+// RINS (#54, an extension beyond the paper): the integer columns on which
+// `reference` and the root LP solution `lp` agree within the model's
+// feasibility tolerance, fixed to `reference`'s value clamped to the
+// column's integral bounds, then brought to the target rate as
+// `crossover_fixings` brings its agreed columns, with `reference` filling
+// up.  SCIP's `varFixingsRins` (line 2936) compares the incumbent with the
+// current node's LP solution through `fixMatchingSolutionValues` (line
+// 2870, SCIPisFeasZero of the difference); the only LP solution the race
+// shares is the root's (`ExchangePool::root_lp`), so that is the one read.
+// `reference` and `lp` must have `model.num_col` entries.
+void rins_fixings(const OriginalModel& model, std::span<const double> reference,
+                  std::span<const double> lp, double rate, std::mt19937_64& rng,
+                  std::vector<Fixing>& out, double fix_tolerance = LnsParams{}.fix_tolerance,
+                  double unfix_tolerance = LnsParams{}.unfix_tolerance);
+
+// Local branching's fixings (#54, an extension beyond the paper): SCIP's
+// local branching neighbourhood has no fixings of its own, so
+// `neighborhoodFixVariables` (line 1815) fixes floor(rate * n) of the n
+// integer columns to their value in `reference` (`alnsFixMoreVariables`,
+// line 1430), drawn uniformly here as in `crossover_fixings`, unless
+// floor((rate - fix_tolerance) * n) is 0, when it fixes none.
+void local_branching_fixings(const OriginalModel& model, std::span<const double> reference,
+                             double rate, std::mt19937_64& rng, std::vector<Fixing>& out,
+                             double fix_tolerance = LnsParams{}.fix_tolerance,
+                             double unfix_tolerance = LnsParams{}.unfix_tolerance);
+
+// One linear row, sum of values[k] * x[cols[k]] <= upper, added to a
+// sub-solve.
+struct LinearRow {
+    std::vector<int> cols;
+    std::vector<double> values;
+    double upper = 0.0;
+};
+
+// Local branching's row (#54, an extension beyond the paper): SCIP's
+// `addLocalBranchingConstraint` (line 3244) with the distance of
+// `changeSubscipLocalbranching` (line 3313).  Over the binary columns (an
+// integer column with bounds [0, 1]), the number that differ from
+// `reference` is at most max(2, floor(0.2 * binaries)): coefficient 1 where
+// `reference` is 0 (within 1e-9, SCIPisEQ's epsilon), else -1 with 1 taken
+// off the right-hand side.  False, `out` cleared, with 3 binaries or fewer,
+// where SCIP adds no row and the neighbourhood does not run.
+bool local_branching_row(const OriginalModel& model, std::span<const double> reference,
+                         LinearRow& out);
+
 // The LNS worker's adaptation: SCIP ALNS's target fixing rates, target node
 // limit and Exp3-IX operator bandit, fed one finished neighbourhood at a
 // time.  Owned and used by one worker thread; not thread-safe.
@@ -179,14 +242,17 @@ class LnsController {
 public:
     LnsController(const LnsParams& params, std::uint64_t seed);
 
-    // The operator for the next neighbourhood, drawn from the bandit;
-    // kMutation whenever !crossover_available.  When the draw picks
-    // crossover and it is unavailable, the bandit is rewarded 0 for
-    // crossover, as SCIP rewards a neighbourhood that cannot run (lines
-    // 2540-2547), and mutation is returned.  SCIP draws again instead; with
-    // two operators and crossover unavailable the only other one is
-    // mutation.
-    LnsOperator choose(bool crossover_available);
+    // The operator for the next neighbourhood, drawn from the bandit among
+    // the active ones (mutation and crossover, and with
+    // `extended_operators` RINS and local branching), one that is
+    // `available`.  A draw that picks an unavailable operator rewards it 0,
+    // as SCIP rewards a neighbourhood that cannot run, and draws again
+    // (lines 2540-2547), at most once per active operator, after which
+    // mutation is returned.  Unlike SCIP, it does not draw again when
+    // mutation is the only available operator left, and returns it: with
+    // the two paper operators, that keeps the random stream as it was before
+    // the extended ones existed.
+    LnsOperator choose(const LnsAvailable& available);
 
     // The target fixing rate of the operator `choose` last returned
     // (mutation before the first call), and of a given operator.  SCIP keeps
@@ -221,6 +287,8 @@ public:
 
 private:
     static constexpr int kOperators = static_cast<int>(kLnsOperators);
+    // The paper's two operators, without `extended_operators`.
+    static constexpr int kPaperOperators = 2;
     static constexpr std::size_t index(LnsOperator op) { return static_cast<std::size_t>(op); }
 
     // One operator's target fixing rate and the step it moves by (SCIP's
@@ -235,8 +303,13 @@ private:
     [[nodiscard]] double reward(LnsOutcome outcome, double gain, std::int64_t nodes,
                                 double fixed_share) const;
     void update_bandit(LnsOperator op, double reward);
+    // The draw itself: walks the active operators' cumulative distribution.
+    LnsOperator draw();
 
     LnsParams params_;
+    // The active operators, the first `active_` of `LnsOperator`; every
+    // inactive one has weight 0.
+    int active_ = kPaperOperators;
     std::mt19937_64 rng_;
     LnsOperator last_ = LnsOperator::kMutation;
     std::array<FixingRate, kOperators> fixing_rates_{};

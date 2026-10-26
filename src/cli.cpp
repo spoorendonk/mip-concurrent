@@ -193,6 +193,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
         cli.heuristics.local_search_presolve = false;
     } else if (arg == "--lns-live-cutoff") {
         cli.heuristics.lns_live_cutoff = true;
+    } else if (arg == "--lns-extended-operators") {
+        cli.heuristics.lns_extended_operators = true;
     } else if (arg == "--no-lns-pool-bounds") {
         cli.heuristics.lns_pool_bounds = false;
     } else if (arg == "--crossover-restarts") {
