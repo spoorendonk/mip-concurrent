@@ -134,3 +134,26 @@ What it shows:
 - Few bounds land: an import counts only where a pooled bound beats the worker's own, and only integer columns that presolve left untransformed are shared. HiGHS shifts every integer column with a nonzero lower bound, which excludes it; #34 maps those through. The confinement's cost (seven seats without dual reductions or symmetry handling) and the gain from the bounds that do land roughly cancel on this set.
 - Correctness, the epic's exit criterion, is not something this run can show: no arm proves an optimum here, so no wrong proof could surface. The evidence comes from elsewhere. The tests check every export against optima of the original model. A 180-race stress run on HiGHS's bundled models (60 parallel races, three rounds, with sharing and confinement live) had no crash or hang, and every race that ended "optimal" was at the true optimum.
 - One seed and 10 instances: a preliminary signal. The full suite (#30) decides.
+
+## Extended LNS operators (#77, 2026-10-27)
+
+Smoke and feature lists at the smoke settings (60 s, seeds 0 to 4, `--workers 8`, every solve alone), each list in a tree of its own, with the stage's A/A control. Laptop (6 physical cores for 10 threads, turbo on, unpinned), so the A/A intervals are wide. mip-concurrent at 6d71d57 (staged hash 4ca5b41b639b). `stage4-lnsext` (`--lns-extended-operators`) adds RINS, around the root LP solution the first HiGHS seat publishes, and local branching to the LNS bandit's mutation and crossover (#76). Feature seed 3 ran across a nine-hour suspend; it was discarded and rerun.
+
+| list | pair | ratio | 95% CI | p | better/tied/worse | verdict |
+|---|---|---|---|---|---|---|
+| smoke | stage4-lnsext/stage4 | 0.980 | [0.874, 1.099] | 0.704 | 6/0/4 | undecided |
+| smoke | stage4/stage4-aa (A/A) | 1.040 | [0.882, 1.225] | 0.604 | 5/0/5 | undecided |
+| feature | stage4-lnsext/stage4 | 0.971 | [0.894, 1.055] | 0.444 | 4/1/5 | undecided |
+| feature | stage4/stage4-aa (A/A) | 1.136 | [0.976, 1.323] | 0.089 | 4/1/5 | undecided |
+
+LNS outcomes of `stage4-lnsext`, summed over the 10 instances, range over the five seeds:
+
+| list | rins tried | rins success | local branching tried | local branching success | mutation success | crossover success |
+|---|---|---|---|---|---|---|
+| smoke | 47-82 | 4.4-7.7% | 607-1144 | 2.2-3.8% | 1.7-3.2% | 1.6-4.7% |
+| feature | 16-62 | 0.0-16.7% | 123-306 | 5.2-11.8% | 0.7-3.3% | 1.8-8.0% |
+
+What it shows:
+- **Neither list's interval excludes 1**, and both are narrower than their A/A intervals: the point estimate (about −2% and −3% on the primal integral) is within the noise. **`--lns-extended-operators` stays off by default.**
+- The new operators work as neighbourhoods: RINS and local branching improve the pool at rates comparable to or above the mutation's, and the bandit shifts tries towards local branching. But they replace mutation tries rather than adding to them (smoke mutation tries fall from 960-3200 to 330-830 per seed), so the LNS worker's total of improvements barely moves (smoke: 54-63 per seed, against 46-67 for `stage4` and 37-63 for its twin).
+- The whole exchange's median share stays below 0.05% of the workers' time on both lists with or without the operators.
