@@ -6,6 +6,7 @@
 // Every option name is HiGHS v1.15.1's with the mip-heuristics patch; a test
 // checks each seat against the linked HiGHS.
 
+#include <array>
 #include <string_view>
 
 namespace mip_concurrent {
@@ -36,9 +37,10 @@ inline constexpr std::string_view kDefaultPortfolio =
 #          permutations, the feasibility pair copied once, then a third LNS
 #          worker.
 #
-# HiGHS has no emphasis settings, and its node selection and depth-first
-# search are not configurable without a patch, so the seats rebuild each
-# intent from the switches HiGHS does have; each says how.  There is no FJ
+# HiGHS has no emphasis settings, so the seats rebuild each intent from the
+# switches HiGHS does have; each says how.  Child and node selection are
+# switches of this repository's HiGHS patch (#53), which only --dfs-seats
+# sets (kDfsSeats below): the depth-first seats wait for their measurement.  There is no FJ
 # worker: the periodic-FJ seat covers FJ (#51).
 #
 # FJ and LocalMIP inside the search (mip-concurrent #66): SCIP 11's
@@ -138,7 +140,7 @@ tree_local_search = local-mip
 
 [heuristic-heavy]
 # Paper: depth-first search with aggressive restarts and primal heuristics,
-# without the depth-first search: ten times HiGHS's B&B heuristic budget, and
+# without the depth-first search unless --dfs-seats: ten times HiGHS's B&B heuristic budget, and
 # ZI round and shifting on (both off by default).  Restarts are on by default.
 # Chain off: this seat tries HiGHS's own heuristics hard, not the chain's.
 mip_heuristic_effort = 0.5
@@ -160,9 +162,8 @@ worker = lns
 
 [fast-branching]
 # Paper: SAT-like depth-first search without LP; SCIP configs 5 and 8 (CP
-# solver emphasis).  HiGHS solves an LP at every node, and its node
-# selection is fixed, so what is left of the intent is a fast, different
-# tree:
+# solver emphasis).  HiGHS solves an LP at every node, so what is left of
+# the intent is a fast, different tree, depth-first with --dfs-seats:
 # - No strong branching: pseudocost branching from the first node, so nodes
 #   are cheaper and the search goes deeper sooner.
 # - No symmetry detection: symmetry handling prunes symmetric subtrees in
@@ -244,5 +245,26 @@ like = heuristic-heavy
 [lns-3]
 worker = lns
 )";
+
+// --dfs-seats (#53): the seats that search depth-first-like, approximating
+// the paper's two depth-first seats, each with its own child rule, as
+// SCIP's concurrent solver changes child selection per seat
+// (concurrent/changechildsel).  They never take the best-bound node
+// (mip_best_bound_interval = 0): each plunges, then takes the best-estimate
+// node.  fast-branching, the SAT-like seat's stand-in, branches down first,
+// as a SAT solver's default phase; heuristic-heavy up, and its copy by
+// hybrid inference/cost, HiGHS's rule in sub-MIPs.  The rules are untuned.
+// Matched by seat name, so a --config portfolio's seats of these names take
+// them too.
+struct DfsSeat {
+    std::string_view name;
+    // A HiGHS mip_child_selection value (this repository's patch).
+    std::string_view child_selection;
+};
+inline constexpr std::array<DfsSeat, 3> kDfsSeats = {{
+    {.name = "fast-branching", .child_selection = "1"},     // down
+    {.name = "heuristic-heavy", .child_selection = "0"},    // up
+    {.name = "heuristic-heavy-2", .child_selection = "8"},  // hybrid inference/cost
+}};
 
 }  // namespace mip_concurrent

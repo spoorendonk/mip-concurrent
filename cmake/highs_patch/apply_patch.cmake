@@ -63,7 +63,8 @@ endif()
 # Version 15: the local search hook at the root and in the tree (#66).
 # Version 16: the repair LP switchable for imports (#61).
 # Version 17: the root LP solution handed out once (#75).
-set(PATCH_VERSION "17")
+# Version 18: child and node selection options (#53).
+set(PATCH_VERSION "18")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2365,4 +2366,90 @@ void HighsMipSolverData::runRootLpHook() {
     message(STATUS "Applied the root LP hook (#75) to HighsMipSolverData.cpp")
 else()
     message(STATUS "Root LP hook (#75) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── Child and node selection, switchable (#53) ──
+# Two of the paper's ten seats search depth-first, and SCIP's concurrent
+# solver changes child selection per seat (concurrent/changechildsel).
+# HiGHS fixes both: the top-level search picks the child guided by the root
+# LP solution (HighsSearch's constructor; sub-MIPs and heuristic dives use
+# hybrid inference/cost), and with one search worker HighsMipSolver::run
+# hands out the queue's best-bound node once 10 leaves have passed since the
+# last one and its best-estimate node otherwise.  Two options expose them,
+# each defaulting to upstream behaviour:
+#   mip_child_selection      -1 keeps HiGHS's choice; 0-8 picks
+#                            HighsSearch::ChildSelectionRule in its declared
+#                            order (up, down, root solution, objective,
+#                            random, best cost, worst cost, disjunction,
+#                            hybrid inference/cost), at the top level only:
+#                            sub-MIPs and heuristic dives keep theirs.
+#   mip_best_bound_interval  the 10; 0 never takes the best-bound node, so
+#                            the search plunges and then takes the
+#                            best-estimate node: depth-first-like.
+# With several search workers (threads > 1; the race runs one), worker 0
+# still takes the best-bound node every round, as upstream.
+set(_key "mip-concurrent #53")
+file(READ "${HOPTIONS_H}" HOPTIONS_CONTENT)
+string(FIND "${HOPTIONS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HOPTIONS_CONTENT
+      "  HighsInt mip_max_leaves;\n"
+      "  HighsInt mip_max_leaves;\n  HighsInt mip_child_selection;  // ${_key}\n  HighsInt mip_best_bound_interval;  // ${_key}\n"
+      "the selection options' members (#53)")
+    mc_replace_once(HOPTIONS_CONTENT
+      "        mip_max_leaves(0),\n"
+      "        mip_max_leaves(0),\n        mip_child_selection(-1),\n        mip_best_bound_interval(10),\n"
+      "the selection options' initialisers (#53)")
+    set(_anchor "        &mip_max_leaves, 0, kHighsIInf, kHighsIInf);\n    records.push_back(record_int);\n")
+    mc_replace_once(HOPTIONS_CONTENT "${_anchor}"
+      "${_anchor}\n    // ${_key}\n    record_int = new OptionRecordInt(\n        \"mip_child_selection\",\n        \"Child selection of the top-level search: -1 HiGHS's choice; 0 up, \"\n        \"1 down, 2 root solution, 3 objective, 4 random, 5 best cost, \"\n        \"6 worst cost, 7 disjunction, 8 hybrid inference/cost\",\n        advanced, &mip_child_selection, -1, -1, 8);\n    records.push_back(record_int);\n\n    // ${_key}\n    record_int = new OptionRecordInt(\n        \"mip_best_bound_interval\",\n        \"Leaves between best-bound node selections, best estimate otherwise; \"\n        \"0 never selects by best bound\",\n        advanced, &mip_best_bound_interval, 0, 10, kHighsIInf);\n    records.push_back(record_int);\n"
+      "the selection options' records (#53)")
+    mc_expect("${HOPTIONS_CONTENT}" "mip_child_selection" 4 "HighsOptions.h"
+        "the child selection option (#53)")
+    mc_expect("${HOPTIONS_CONTENT}" "mip_best_bound_interval" 4 "HighsOptions.h"
+        "the best-bound interval option (#53)")
+    file(WRITE "${HOPTIONS_H}" "${HOPTIONS_CONTENT}")
+    message(STATUS "Applied the selection options (#53) to HighsOptions.h")
+else()
+    message(STATUS "Selection options (#53) already in HighsOptions.h, skipping")
+endif()
+
+# The cast relies on the enum's order, which the anchor pins.
+file(READ "${MIP_DIR}/HighsSearch.h" SEARCH_H_CONTENT)
+mc_count(_enum_hits "${SEARCH_H_CONTENT}" "  enum class ChildSelectionRule {\n    kUp,\n    kDown,\n    kRootSol,\n    kObj,\n    kRandom,\n    kBestCost,\n    kWorstCost,\n    kDisjunction,\n    kHybridInferenceCost,\n  };\n")
+if(NOT _enum_hits EQUAL 1)
+    message(FATAL_ERROR
+        "HighsSearch.h: ChildSelectionRule no longer lists its nine rules in "
+        "the order mip_child_selection numbers them (#53). Update that block "
+        "in cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
+endif()
+
+file(READ "${MIP_DIR}/HighsSearch.cpp" SEARCH_CONTENT)
+string(FIND "${SEARCH_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(SEARCH_CONTENT
+      "  childselrule = mipsolver.submip ? ChildSelectionRule::kHybridInferenceCost\n                                  : ChildSelectionRule::kRootSol;\n"
+      "  childselrule = mipsolver.submip ? ChildSelectionRule::kHybridInferenceCost\n                                  : ChildSelectionRule::kRootSol;\n  // ${_key}: the top-level search's child selection, by option.\n  if (!mipsolver.submip && mipsolver.options_mip_->mip_child_selection >= 0)\n    childselrule = static_cast<ChildSelectionRule>(\n        mipsolver.options_mip_->mip_child_selection);\n"
+      "the child selection option's read (#53)")
+    mc_expect("${SEARCH_CONTENT}" "${_key}" 1 "HighsSearch.cpp"
+        "the child selection option (#53)")
+    file(WRITE "${MIP_DIR}/HighsSearch.cpp" "${SEARCH_CONTENT}")
+    message(STATUS "Applied the child selection option (#53) to HighsSearch.cpp")
+else()
+    message(STATUS "Child selection option (#53) already in HighsSearch.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
+string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT
+      "      if ((indices.size() == 1 && numQueueLeaves - lastLbLeave >= 10) ||\n"
+      "      // ${_key}: the best-bound interval, by option; 0 never.\n      const HighsInt bestBoundInterval = options_mip_->mip_best_bound_interval;\n      if ((indices.size() == 1 && bestBoundInterval > 0 &&\n           numQueueLeaves - lastLbLeave >= bestBoundInterval) ||\n"
+      "the best-bound interval's read (#53)")
+    mc_expect("${MIP_SOLVER_CPP_CONTENT}" "${_key}" 1 "HighsMipSolver.cpp"
+        "the best-bound interval option (#53)")
+    file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${MIP_SOLVER_CPP_CONTENT}")
+    message(STATUS "Applied the best-bound interval option (#53) to HighsMipSolver.cpp")
+else()
+    message(STATUS "Best-bound interval option (#53) already in HighsMipSolver.cpp, skipping")
 endif()

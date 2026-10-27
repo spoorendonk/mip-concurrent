@@ -336,3 +336,13 @@ TEST_CASE("parse_args turns the seats' own local search off on request", "[cli]"
     CHECK_FALSE(off->seat_local_search);
     CHECK(std::string_view(mip_concurrent::kUsage).contains("--no-seat-local-search"));
 }
+
+TEST_CASE("parse_args makes the depth-first seats on request", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK_FALSE(defaults->dfs_seats);
+    const auto on = parse({"--dfs-seats", "m.mps"});
+    REQUIRE(on.has_value());
+    CHECK(on->dfs_seats);
+    CHECK(std::string_view(mip_concurrent::kUsage).contains("--dfs-seats"));
+}

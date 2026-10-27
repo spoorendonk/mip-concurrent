@@ -263,6 +263,9 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
     if (!cli.seat_local_search) {
         mip_concurrent::drop_seat_local_search(configs);
     }
+    if (cli.dfs_seats) {
+        mip_concurrent::use_dfs_seats(configs);
+    }
     if (!cli.log_dir.empty()) {
         // HiGHS and LNS workers only: a LocalMIP or FJ worker writes no log.
         for (std::size_t i = 0; i < configs.size(); ++i) {

@@ -8,6 +8,7 @@
 #include "highs_lns_worker.h"
 #include "highs_local_search.h"
 #include "highs_original_model.h"
+#include "highs_portfolio.h"
 #include "highs_run.h"
 #include "incumbent_trace.h"
 #include "least_violated.h"
@@ -320,6 +321,18 @@ void drop_seat_local_search(std::span<WorkerConfig> configs) {
         if (config.kind == WorkerKind::kMip) {
             config.options.push_back({.name = "mip_local_search_freq", .value = "-1"});
         }
+    }
+}
+
+void use_dfs_seats(std::span<WorkerConfig> configs) {
+    for (WorkerConfig& config : configs) {
+        const auto* const seat = std::ranges::find(kDfsSeats, config.name, &DfsSeat::name);
+        if (config.kind != WorkerKind::kMip || seat == kDfsSeats.end()) {
+            continue;
+        }
+        config.options.push_back(
+            {.name = "mip_child_selection", .value = std::string(seat->child_selection)});
+        config.options.push_back({.name = "mip_best_bound_interval", .value = "0"});
     }
 }
 

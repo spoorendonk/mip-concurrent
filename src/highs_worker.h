@@ -123,6 +123,12 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed);
 // options are not read, are left alone.
 void drop_seat_local_search(std::span<WorkerConfig> configs);
 
+// Makes the MIP workers of `kDfsSeats` (highs_portfolio.h) search
+// depth-first-like (#53, `--dfs-seats`): appends each one's child rule and
+// `mip_best_bound_interval = 0`, so they win over its seat's settings.
+// Every other worker is left alone.
+void use_dfs_seats(std::span<WorkerConfig> configs);
+
 // Solves a copy of `model` with one single-threaded HiGHS instance on the
 // calling thread, until it finishes, `stop` is requested or `deadline` passes.
 // The copy's rows are in `config.row_permutation`'s order (`permute_rows`).

@@ -21,7 +21,7 @@ inline constexpr std::string_view kUsage =
     "                      [--bound-import-any]\n"
     "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
     "                      [--import-tries n] [--repair-imports]\n"
-    "                      [--no-permute-rows] [--no-seat-local-search]\n"
+    "                      [--no-permute-rows] [--no-seat-local-search] [--dfs-seats]\n"
     "                      [--no-heuristic-presolve] [--crossover-restarts]\n"
     "                      [--no-lns-least-violated-start]\n"
     "                      [--lns-time-limit s] [--lns-min-improve r] [--lns-live-cutoff]\n"
@@ -104,6 +104,10 @@ inline constexpr std::string_view kUsage =
     "                  node, and the feasibility and periodic seats also every 20\n"
     "                  levels of the tree, as SCIP's B&B seats do (HiGHS's\n"
     "                  mip_local_search_freq)\n"
+    "  --dfs-seats     the fast-branching and heuristic-heavy seats search\n"
+    "                  depth-first-like, each with its own child rule (HiGHS's\n"
+    "                  mip_best_bound_interval and mip_child_selection); by\n"
+    "                  default every seat selects nodes and children as HiGHS does\n"
     "  --no-heuristic-presolve\n"
     "                  the LocalMIP and FJ workers search the original model as it\n"
     "                  is (default: minimally presolved, fixed columns removed and\n"
@@ -242,6 +246,8 @@ struct CliArgs {
     // Whether the HiGHS workers run FJ and LocalMIP in their own searches
     // as their seats ask (#66); off, none does.
     bool seat_local_search = true;
+    // Whether the seats of `kDfsSeats` search depth-first-like (#53).
+    bool dfs_seats = false;
     bool help = false;
 };
 
