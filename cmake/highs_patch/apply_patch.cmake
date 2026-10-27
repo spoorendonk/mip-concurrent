@@ -2385,7 +2385,9 @@ endif()
 #                            sub-MIPs and heuristic dives keep theirs.
 #   mip_best_bound_interval  the 10; 0 never takes the best-bound node, so
 #                            the search plunges and then takes the
-#                            best-estimate node: depth-first-like.
+#                            best-estimate node: depth-first-like.  At the
+#                            top level only: sub-MIPs copy their parent's
+#                            options, and keep HiGHS's 10.
 # With several search workers (threads > 1; the race runs one), worker 0
 # still takes the best-bound node every round, as upstream.
 set(_key "mip-concurrent #53")
@@ -2444,7 +2446,7 @@ string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     mc_replace_once(MIP_SOLVER_CPP_CONTENT
       "      if ((indices.size() == 1 && numQueueLeaves - lastLbLeave >= 10) ||\n"
-      "      // ${_key}: the best-bound interval, by option; 0 never.\n      const HighsInt bestBoundInterval = options_mip_->mip_best_bound_interval;\n      if ((indices.size() == 1 && bestBoundInterval > 0 &&\n           numQueueLeaves - lastLbLeave >= bestBoundInterval) ||\n"
+      "      // ${_key}: the top-level best-bound interval, by option; 0 never.\n      const HighsInt bestBoundInterval =\n          submip ? 10 : options_mip_->mip_best_bound_interval;\n      if ((indices.size() == 1 && bestBoundInterval > 0 &&\n           numQueueLeaves - lastLbLeave >= bestBoundInterval) ||\n"
       "the best-bound interval's read (#53)")
     mc_expect("${MIP_SOLVER_CPP_CONTENT}" "${_key}" 1 "HighsMipSolver.cpp"
         "the best-bound interval option (#53)")

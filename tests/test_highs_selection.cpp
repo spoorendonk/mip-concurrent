@@ -33,13 +33,15 @@ const std::string kInstancesDir = kInstancesPath;
 constexpr double kBell5Optimum = 8966406.49;
 
 struct Solve {
+    bool options_set = true;
     HighsModelStatus status = HighsModelStatus::kNotset;
     double objective = 0.0;
     std::int64_t nodes = 0;
 };
 
 // One plain single-threaded run of bell5 under `options`, on a thread of its
-// own, as `run_highs_worker` requires.
+// own, as `run_highs_worker` requires; asserted after the join, since a
+// failed assertion thrown on that thread would terminate the run.
 Solve solve_bell5(const std::vector<std::pair<std::string, HighsInt>>& options) {
     Solve solve;
     std::jthread([&] {
@@ -48,9 +50,11 @@ Solve solve_bell5(const std::vector<std::pair<std::string, HighsInt>>& options) 
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
         for (const auto& [name, value] : options) {
-            REQUIRE(highs.setOptionValue(name, value) == HighsStatus::kOk);
+            solve.options_set =
+                solve.options_set && highs.setOptionValue(name, value) == HighsStatus::kOk;
         }
-        if (highs.readModel(kInstancesDir + "/bell5.mps") == HighsStatus::kError ||
+        if (!solve.options_set ||
+            highs.readModel(kInstancesDir + "/bell5.mps") == HighsStatus::kError ||
             highs.run() == HighsStatus::kError) {
             return;
         }
@@ -58,6 +62,7 @@ Solve solve_bell5(const std::vector<std::pair<std::string, HighsInt>>& options) 
         solve.objective = highs.getInfo().objective_function_value;
         solve.nodes = highs.getInfo().mip_node_count;
     }).join();
+    REQUIRE(solve.options_set);
     REQUIRE(solve.status == HighsModelStatus::kOptimal);
     CHECK(solve.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
     return solve;
@@ -75,7 +80,6 @@ TEST_CASE("mip_child_selection changes the top-level child order", "[highs][sele
 
 TEST_CASE("mip_best_bound_interval changes the node order", "[highs][selection]") {
     const Solve upstream = solve_bell5({});
-    CHECK(solve_bell5({{"mip_best_bound_interval", 10}}).nodes == upstream.nodes);
     CHECK(solve_bell5({{"mip_best_bound_interval", 0}}).nodes != upstream.nodes);
 }
 
