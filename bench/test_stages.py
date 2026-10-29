@@ -216,6 +216,8 @@ class StagesCase(unittest.TestCase):
         os.makedirs(os.path.join(build, "bin"))
         os.symlink(MH_SRC, os.path.join(build, "_deps", "mip_heuristics-src"))
         os.symlink(PATCHED, os.path.join(build, "bin", "highs"))
+        with open(os.path.join(build, "CMakeCache.txt"), "w") as f:
+            f.write(f"CMAKE_HOME_DIRECTORY:INTERNAL={os.path.dirname(HERE)}\n")
         if race:
             other = os.path.join(build, "mip-concurrent")
             shutil.copy2(RACE, other)
@@ -447,24 +449,34 @@ class DryRun(StagesCase):
             ],
         )
         # Unnamed, the earlier stages' arms would be staged from today's
-        # build: refused before anything is read, with the command that
-        # stages the first of them from its own build.
-        args = self.run_args("--dry-run", "--suite", "final")
-        proc = stages(*args[: args.index("--arms")], "--dry-run", "--suite", "final")
+        # build: refused before anything is staged, with the command that
+        # stages the first of them from its own build.  A dry run, which
+        # stages nothing, warns and prints every run.
+        args = self.run_args()
+        args = [*args[: args.index("--arms")], "--suite", "final"]
+        proc = stages(*args, "--wall-time-budget", "0")
         self.assertFails(proc, "then stage each earlier stage from its own build")
         self.assertIn(
             "--arms stage1 stage1-noexchange stage1-noheur --build-dir <stage1 build>",
             proc.stderr,
         )
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "out")))
+        proc = stages(*args, "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("then stage each earlier stage from its own build", proc.stderr)
+        self.assertIn(
+            "arms   " + " ".join(stages_py.SUITES["final"]["arms"]), proc.stdout
+        )
+        self.assertEqual(proc.stdout.count("$ "), 2 * 13)  # at run_args' one seed
 
     def test_unnamed_stages_skip_what_the_tree_has(self) -> None:
         # Named, or a twin of an arm in the tree, or the newest stage's: no refusal.
         check = stages_py.check_unnamed_stages
-        check(["stage1", "stage2"], {}, True)
-        check(["vanilla", "all", "stage4", "stage4-aa"], {}, False)
-        check(["stage1-aa"], {"stage1-aa": {}}, False)
+        check(["stage1", "stage2"], {}, True, False)
+        check(["vanilla", "all", "stage4", "stage4-aa"], {}, False, False)
+        check(["stage1-aa"], {"stage1-aa": {}}, False, False)
         with self.assertRaises(SystemExit) as e:
-            check(["stage4", "stage3"], {}, False)
+            check(["stage4", "stage3"], {}, False, False)
         self.assertIn("--arms stage3 --build-dir <stage3 build>", str(e.exception))
 
     def test_smoke_suite_runs_five_seeds(self) -> None:
@@ -775,6 +787,10 @@ class Resume(StagesCase):
         self.assertEqual(record["mip_heuristics"], head)
         self.assertEqual(record["mip_concurrent"], {"commit": head, "dirty": False})
         proc = self.dry_run(build_dir=build, output=os.path.join(self.dir, "new"))
+        self.assertFails(proc, f"is at {head}, CMakeLists.txt pins")
+        # The newest stage is today's build: held to the pin.
+        self.arms = ("stage4",)
+        proc = self.dry_run(build_dir=build)
         self.assertFails(proc, f"is at {head}, CMakeLists.txt pins")
 
     def test_aa_twin_runs_its_arms_staged_binary(self) -> None:

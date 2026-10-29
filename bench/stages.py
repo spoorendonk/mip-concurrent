@@ -305,6 +305,10 @@ def die(msg: str) -> None:
     sys.exit(f"stages: {msg}")
 
 
+def warn(msg: str) -> None:
+    print(f"stages: warning: {msg}", file=sys.stderr)
+
+
 def sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -607,13 +611,16 @@ def seed_offset(arm: str) -> int:
     return AA_SEED_OFFSET if twin_of(arm) else 0
 
 
-def check_unnamed_stages(new: list[str], from_tree: dict, named: bool) -> None:
+def check_unnamed_stages(
+    new: list[str], from_tree: dict, named: bool, dry_run: bool
+) -> None:
     """Refuse to stage an earlier stage's arm that only the suite's default named.
 
     Today's build is the newest stage; the final suite's earlier-stage arms
     are staged from their own builds first, named on the command line, into
     a tree started from today's build (which stages the harness at the pin),
-    and a default run then finds them there.
+    and a default run then finds them there.  A dry run stages nothing, so
+    it only warns, and still prints every run.
     """
     early = [
         a
@@ -622,7 +629,7 @@ def check_unnamed_stages(new: list[str], from_tree: dict, named: bool) -> None:
     ]
     if early and not named:
         stages = list(dict.fromkeys(map(stage_prefix, early)))
-        die(
+        (warn if dry_run else die)(
             f"{' '.join(early)} would be staged from --build-dir, which builds "
             f"{NEWEST_STAGE}; start the tree from it (`run --suite final --arms vanilla "
             f"all --wall-time-budget 0`), then stage each earlier stage from its own "
@@ -677,14 +684,13 @@ def staged_path(harness: str, arm: str, source: str) -> str:
     return os.path.join(harness, f"mip-concurrent-{sha256(source)[:12]}")
 
 
-def arm_record(
-    arm: str, binary: str, build_dir: str, workers: int
-) -> dict[str, object]:
+def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, object]:
     """The manifest's record of an arm: what decides its numbers.
 
     A built arm records the mip-heuristics commit of the build it is staged
-    from, and a race arm the checkout that build was configured from: for an
-    earlier stage's build, that stage's own, not this checkout's.
+    from, and a race arm the checkout that build was configured from (`build`,
+    read by `cmd_run`): for an earlier stage's build, that stage's own, not
+    this checkout's.
     """
     record: dict[str, object] = {"binary": binary, "sha256": sha256(binary)}
     if arm in RACE_ARMS:
@@ -694,15 +700,15 @@ def arm_record(
             "seed_offset": seed_offset(arm),
             "threads": race_threads(arm, workers),
             "busy_threads": busy_threads(arm, workers),
-            "mip_heuristics": fetched_source(build_dir)[1],
-            "mip_concurrent": build_checkout(build_dir),
+            "mip_heuristics": build["mip_heuristics"],
+            "mip_concurrent": build["mip_concurrent"],
         }
     else:
         record["threads"] = highs_threads(workers)
         record["busy_threads"] = busy_threads(arm, workers)
         record["heuristic_threads"] = heuristic_threads(arm, workers)
         if arm == "all":
-            record["mip_heuristics"] = fetched_source(build_dir)[1]
+            record["mip_heuristics"] = build["mip_heuristics"]
     return record
 
 
@@ -957,19 +963,20 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     # An A/A twin of an arm in the tree runs that arm's staged binary, so
     # the control needs no build and is the same binary by construction.
     from_tree = {a: known[t] for a in new if (t := twin_of(a)) in known}
-    check_unnamed_stages(new, from_tree, args.arms_named)
+    check_unnamed_stages(new, from_tree, args.arms_named, args.dry_run)
     if manifest is not None and "all" in new and manifest["mip_heuristics"] != pin:
         die(
             f"the tree's harness is at mip-heuristics {manifest['mip_heuristics']}, "
             f"CMakeLists.txt pins {pin}; `all` is measured at the harness's pin"
         )
     # A build is needed only for what must be staged, and held to the pin
-    # only for the harness and `all`: an earlier stage's race binary is
-    # staged from its own build, at that stage's pin.
+    # for the harness, `all` and the newest stage: an earlier stage's race
+    # binary is staged from its own build, at that stage's pin.
     built = [a for a in new if a not in from_tree]
     src = (
         build_source(args.build_dir, pin)
-        if manifest is None or "all" in built
+        if manifest is None
+        or any(a not in RACE_ARMS or stage_prefix(a) == NEWEST_STAGE for a in built)
         else None
     )
     bench = staged_bench if manifest is not None else os.path.join(src, "bench")
@@ -997,6 +1004,14 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     instances = load_instances(args.instances)
     rb = import_harness(bench, "run_benchmark")
     data_dir = preflight(rb, binaries, args.data_dir, instances)
+    # What the build records, read before anything is staged (and on a dry
+    # run), so a build that cannot say fails here.
+    build = {
+        "mip_heuristics": fetched_source(args.build_dir)[1] if built else None,
+        "mip_concurrent": build_checkout(args.build_dir)
+        if any(a in RACE_ARMS for a in built)
+        else None,
+    }
     staged = {
         a: staged_path(harness, a, b) if a in new else b for a, b in binaries.items()
     }
@@ -1125,7 +1140,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         if a in from_tree:
             manifest["arms"][a] = from_tree[a] | {"seed_offset": seed_offset(a)}
         elif a not in manifest["arms"]:
-            manifest["arms"][a] = arm_record(a, staged[a], args.build_dir, args.workers)
+            manifest["arms"][a] = arm_record(a, staged[a], build, args.workers)
     instance_list = os.path.abspath(args.instances)
     manifest["invocations"].append(
         {
