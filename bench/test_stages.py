@@ -427,11 +427,45 @@ class DryRun(StagesCase):
             ],
         )
 
-    def test_full_suite_leaves_out_the_aa_twin(self) -> None:
-        args = self.run_args("--dry-run", "--suite", "full")
-        proc = stages(*args[: args.index("--arms")], "--dry-run", "--suite", "full")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("arms   vanilla all stage4 stage4-nobounds", proc.stdout)
+    def test_final_suite_runs_every_stage(self) -> None:
+        self.assertEqual(
+            stages_py.SUITES["final"]["arms"],
+            [
+                "vanilla",
+                "all",
+                "stage1",
+                "stage1-noexchange",
+                "stage1-noheur",
+                "stage2",
+                "stage3",
+                "stage4",
+                "stage4-aa",
+                "stage4-nobounds",
+                "stage4-intbounds",
+                "stage4-importany",
+                "stage4-split7",
+            ],
+        )
+        # Unnamed, the earlier stages' arms would be staged from today's
+        # build: refused before anything is read, with the command that
+        # stages the first of them from its own build.
+        args = self.run_args("--dry-run", "--suite", "final")
+        proc = stages(*args[: args.index("--arms")], "--dry-run", "--suite", "final")
+        self.assertFails(proc, "then stage each earlier stage from its own build")
+        self.assertIn(
+            "--arms stage1 stage1-noexchange stage1-noheur --build-dir <stage1 build>",
+            proc.stderr,
+        )
+
+    def test_unnamed_stages_skip_what_the_tree_has(self) -> None:
+        # Named, or a twin of an arm in the tree, or the newest stage's: no refusal.
+        check = stages_py.check_unnamed_stages
+        check(["stage1", "stage2"], {}, True)
+        check(["vanilla", "all", "stage4", "stage4-aa"], {}, False)
+        check(["stage1-aa"], {"stage1-aa": {}}, False)
+        with self.assertRaises(SystemExit) as e:
+            check(["stage4", "stage3"], {}, False)
+        self.assertIn("--arms stage3 --build-dir <stage3 build>", str(e.exception))
 
     def test_smoke_suite_runs_five_seeds(self) -> None:
         args = self.run_args("--dry-run")
@@ -455,7 +489,8 @@ class DryRun(StagesCase):
     def test_lists_are_held_apart(self) -> None:
         # MIPFEAS instances (each has the benchmark's reference objective):
         # the feature list's ten on no other list, the tuning list's eleven
-        # on neither the smoke nor the feature list.
+        # on neither the smoke nor the feature list, the final list's fifty
+        # both lists and thirty more, none of them the tuning list's.
         def names(path: str) -> list[str]:
             with open(path) as f:
                 return [
@@ -473,6 +508,12 @@ class DryRun(StagesCase):
         self.assertFalse(set(feature) & set(smoke))
         self.assertFalse(set(tuning) & (set(smoke) | set(feature)))
         self.assertLessEqual(set(feature) | set(tuning), set(mipfeas))
+        final = names(os.path.join(HERE, "final", "instances.txt"))
+        self.assertEqual(len(set(final)), len(final))
+        self.assertEqual(len(final), 50)
+        self.assertLessEqual(set(smoke) | set(feature), set(final))
+        self.assertFalse(set(final) & set(tuning))
+        self.assertLessEqual(set(final), set(mipfeas))
 
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")
@@ -698,6 +739,43 @@ class Resume(StagesCase):
         )
         self.assertFails(proc, "a stage's arms share one binary")
         self.assertIn("new --output", proc.stderr)
+
+    def test_stages_an_earlier_stage_from_its_own_build(self) -> None:
+        # An earlier stage's build fetched its own mip-heuristics: its race
+        # arm joins the tree with that commit and its own checkout recorded,
+        # while a new tree or `all` from that build stays held to the pin.
+        old = os.path.join(self.dir, "old")
+        os.makedirs(old)
+        for cmd in (
+            ["init", "-q"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        ):
+            subprocess.run(["git", "-C", old, *cmd], check=True)
+        head = stages_py.git("-C", old, "rev-parse", "HEAD")
+        build = os.path.join(self.dir, "b")
+        os.makedirs(os.path.join(build, "_deps"))
+        os.symlink(old, os.path.join(build, "_deps", "mip_heuristics-src"))
+        shutil.copy2(RACE, os.path.join(build, "mip-concurrent"))
+        with open(os.path.join(build, "CMakeCache.txt"), "w") as f:
+            f.write(f"CMAKE_HOME_DIRECTORY:INTERNAL={old}\n")
+        self.arms = ("stage1",)
+        proc = self.stages_run("--wall-time-budget", "0", build_dir=build)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        record = self.manifest()["arms"]["stage1"]
+        self.assertEqual(record["mip_heuristics"], head)
+        self.assertEqual(record["mip_concurrent"], {"commit": head, "dirty": False})
+        proc = self.dry_run(build_dir=build, output=os.path.join(self.dir, "new"))
+        self.assertFails(proc, f"is at {head}, CMakeLists.txt pins")
 
     def test_aa_twin_runs_its_arms_staged_binary(self) -> None:
         # The A/A control joins a tree its arm is in without a build: it runs
@@ -1744,7 +1822,7 @@ def candidate(name: str, **fields) -> dict:
 
 
 class Selection(unittest.TestCase):
-    """The feature and tuning lists' rule (bench/select_instances.py) on
+    """The feature, tuning and final lists' rule (bench/select_instances.py) on
     hand-made rows; the committed lists are its output on the real data."""
 
     def setUp(self) -> None:
@@ -1810,6 +1888,36 @@ class Selection(unittest.TestCase):
             rows, 1, frozenset({"chromaticindex", "coursetimetabling"})
         )
         self.assertEqual([(r["name"], p) for r, p in picks], [("t2", "timetabling")])
+
+    def test_final_draw_in_salted_hash_order(self) -> None:
+        # The SHA-256 of salt and name orders the draw; the common filter, a
+        # held group and a group already drawn skip a row; group "–" is no
+        # group; the draw stops at FINAL_DRAWN.
+        import hashlib
+
+        def rank(name: str) -> str:
+            return hashlib.sha256(f"{self.si.FINAL_SALT} {name}".encode()).hexdigest()
+
+        def drawn(rows: list[dict]) -> list[str]:
+            return [r["name"] for r in self.si.draw(rows, frozenset({"h"}))]
+
+        rows = [candidate(f"i{k}") for k in range(5)]
+        rows += [
+            candidate("killed", killed=True),
+            candidate("infeasible", gap60_van=None),
+            candidate("held", group="h"),
+            candidate("x1", group="x"),
+            candidate("x2", group="x"),
+        ]
+        first = min(["x1", "x2"], key=rank)
+        self.assertEqual(
+            drawn(rows), sorted([f"i{k}" for k in range(5)] + [first], key=rank)
+        )
+        self.assertEqual(self.si.FINAL_DRAWN, 30)
+        many = [f"i{k}" for k in range(40)]
+        self.assertEqual(
+            drawn([candidate(n) for n in many]), sorted(many, key=rank)[:30]
+        )
 
     def test_scan_reads_marker_integers_as_highs_does(self) -> None:
         # Between MARKERs, y has no bound entry: binary, as HiGHS reads it,

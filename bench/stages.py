@@ -19,8 +19,9 @@ under a second label: the A/A control.
 Three suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
 at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
 bench/feature/instances.txt, chosen for the property each feature needs, at
-the same limit and seeds; and `full`, the harness's 233 MIPFEAS instances at
-600 s, run once at the last stage.
+the same limit and seeds; and `final`, the 50 instances of
+bench/final/instances.txt (both lists and 30 drawn from MIPFEAS) at the same
+limit and seeds, every stage's arms, run once at the last stage.
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -210,15 +211,32 @@ SUITES = {
         "seeds": [0, 1, 2, 3, 4],
         "arms": list(DEFAULT_RUN_ARMS),
     },
-    # The harness's instances_mipfeas.txt, resolved where the harness lies.
-    "full": {
-        "instances": None,
-        "time_limit": 600.0,
-        "output": os.path.join(REPO, "bench", "results", "full"),
-        "seeds": [0],
-        # The A/A control is a smoke-run instrument: on the full suite it
-        # would add a whole race arm's campaign.
-        "arms": [a for a in DEFAULT_RUN_ARMS if not a.endswith(AA_SUFFIX)],
+    # The final run (#30), in place of the 233 MIPFEAS instances at 600 s:
+    # both lists and 30 drawn instances at the smoke settings, every stage's
+    # main arm and ablations, the newest stage's A/A twin, and the arms of
+    # #63 (continuous bounds, the import filter) and #51 (the thread split).
+    # The earlier stages' arms are staged from their own builds first
+    # (`check_unnamed_stages`).
+    "final": {
+        "instances": os.path.join(REPO, "bench", "final", "instances.txt"),
+        "time_limit": 60.0,
+        "output": os.path.join(REPO, "bench", "results", "final"),
+        "seeds": [0, 1, 2, 3, 4],
+        "arms": [
+            "vanilla",
+            "all",
+            "stage1",
+            "stage1-noexchange",
+            "stage1-noheur",
+            "stage2",
+            "stage3",
+            "stage4",
+            "stage4-aa",
+            "stage4-nobounds",
+            "stage4-intbounds",
+            "stage4-importany",
+            "stage4-split7",
+        ],
     },
 }
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
@@ -311,6 +329,17 @@ def git(*args: str) -> str:
 
 def build_source(build_dir: str, pin: str) -> str:
     """The fetched mip-heuristics tree of a configured build, at the pin."""
+    src, head = fetched_source(build_dir)
+    if head != pin:
+        die(
+            f"mip-heuristics source at {src} is at {head or 'no commit'}, "
+            f"CMakeLists.txt pins {pin}; reconfigure and rebuild"
+        )
+    return src
+
+
+def fetched_source(build_dir: str) -> tuple[str, str]:
+    """A configured build's fetched mip-heuristics tree and its commit."""
     src = os.path.join(build_dir, "_deps", "mip_heuristics-src")
     if not os.path.isdir(build_dir):
         die(f"no configured build at {build_dir}; run: cmake -B build ...")
@@ -325,12 +354,19 @@ def build_source(build_dir: str, pin: str) -> str:
         text=True,
         check=False,
     ).stdout.strip()
-    if head != pin:
-        die(
-            f"mip-heuristics source at {src} is at {head or 'no commit'}, "
-            f"CMakeLists.txt pins {pin}; reconfigure and rebuild"
-        )
-    return src
+    return src, head
+
+
+def build_checkout(build_dir: str) -> dict[str, object]:
+    """The state of the checkout a configured build was configured from."""
+    with (
+        contextlib.suppress(OSError),
+        open(os.path.join(build_dir, "CMakeCache.txt")) as f,
+    ):
+        for ln in f:
+            if ln.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
+                return checkout_state(ln.split("=", 1)[1].strip())
+    die(f"no CMakeCache.txt naming its source in {build_dir}")
 
 
 def built_binary(build_dir: str, arm: str) -> str:
@@ -477,9 +513,9 @@ def write_manifest(output: str, manifest: dict) -> None:
     os.replace(tmp, manifest_path(output))
 
 
-def checkout_state() -> dict[str, object]:
-    dirty = git("-C", REPO, "status", "--porcelain", "--untracked-files=no")
-    return {"commit": git("-C", REPO, "rev-parse", "HEAD"), "dirty": bool(dirty)}
+def checkout_state(repo: str = REPO) -> dict[str, object]:
+    dirty = git("-C", repo, "status", "--porcelain", "--untracked-files=no")
+    return {"commit": git("-C", repo, "rev-parse", "HEAD"), "dirty": bool(dirty)}
 
 
 def race_threads(arm: str, workers: int) -> int:
@@ -571,6 +607,31 @@ def seed_offset(arm: str) -> int:
     return AA_SEED_OFFSET if twin_of(arm) else 0
 
 
+def check_unnamed_stages(new: list[str], from_tree: dict, named: bool) -> None:
+    """Refuse to stage an earlier stage's arm that only the suite's default named.
+
+    Today's build is the newest stage; the final suite's earlier-stage arms
+    are staged from their own builds first, named on the command line, into
+    a tree started from today's build (which stages the harness at the pin),
+    and a default run then finds them there.
+    """
+    early = [
+        a
+        for a in new
+        if a in RACE_ARMS and a not in from_tree and stage_prefix(a) != NEWEST_STAGE
+    ]
+    if early and not named:
+        stages = list(dict.fromkeys(map(stage_prefix, early)))
+        die(
+            f"{' '.join(early)} would be staged from --build-dir, which builds "
+            f"{NEWEST_STAGE}; start the tree from it (`run --suite final --arms vanilla "
+            f"all --wall-time-budget 0`), then stage each earlier stage from its own "
+            f"build, e.g. `run --suite final --arms "
+            f"{' '.join(a for a in early if stage_prefix(a) == stages[0])} "
+            f"--build-dir <{stages[0]} build> --wall-time-budget 0`"
+        )
+
+
 def check_stage_binary(known: dict, new: dict[str, str]) -> None:
     """Refuse a new race arm built from another binary than its stage's arms.
 
@@ -616,8 +677,15 @@ def staged_path(harness: str, arm: str, source: str) -> str:
     return os.path.join(harness, f"mip-concurrent-{sha256(source)[:12]}")
 
 
-def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, object]:
-    """The manifest's record of an arm: what decides its numbers."""
+def arm_record(
+    arm: str, binary: str, build_dir: str, workers: int
+) -> dict[str, object]:
+    """The manifest's record of an arm: what decides its numbers.
+
+    A built arm records the mip-heuristics commit of the build it is staged
+    from, and a race arm the checkout that build was configured from: for an
+    earlier stage's build, that stage's own, not this checkout's.
+    """
     record: dict[str, object] = {"binary": binary, "sha256": sha256(binary)}
     if arm in RACE_ARMS:
         record |= {
@@ -626,15 +694,15 @@ def arm_record(arm: str, binary: str, pin: str, workers: int) -> dict[str, objec
             "seed_offset": seed_offset(arm),
             "threads": race_threads(arm, workers),
             "busy_threads": busy_threads(arm, workers),
-            "mip_heuristics": pin,
-            "mip_concurrent": checkout_state(),
+            "mip_heuristics": fetched_source(build_dir)[1],
+            "mip_concurrent": build_checkout(build_dir),
         }
     else:
         record["threads"] = highs_threads(workers)
         record["busy_threads"] = busy_threads(arm, workers)
         record["heuristic_threads"] = heuristic_threads(arm, workers)
         if arm == "all":
-            record["mip_heuristics"] = pin
+            record["mip_heuristics"] = fetched_source(build_dir)[1]
     return record
 
 
@@ -889,14 +957,21 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     # An A/A twin of an arm in the tree runs that arm's staged binary, so
     # the control needs no build and is the same binary by construction.
     from_tree = {a: known[t] for a in new if (t := twin_of(a)) in known}
+    check_unnamed_stages(new, from_tree, args.arms_named)
     if manifest is not None and "all" in new and manifest["mip_heuristics"] != pin:
         die(
             f"the tree's harness is at mip-heuristics {manifest['mip_heuristics']}, "
             f"CMakeLists.txt pins {pin}; `all` is measured at the harness's pin"
         )
-    # A build is needed only for what must be staged.
+    # A build is needed only for what must be staged, and held to the pin
+    # only for the harness and `all`: an earlier stage's race binary is
+    # staged from its own build, at that stage's pin.
     built = [a for a in new if a not in from_tree]
-    src = build_source(args.build_dir, pin) if manifest is None or built else None
+    src = (
+        build_source(args.build_dir, pin)
+        if manifest is None or "all" in built
+        else None
+    )
     bench = staged_bench if manifest is not None else os.path.join(src, "bench")
     # The binary each arm runs, and for a new arm the build's it is staged from.
     binaries = {
@@ -919,9 +994,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     if manifest is not None:
         check_resume(manifest, binaries, args.workers, args.time_limit, pinning)
         check_stage_binary(known, {a: binaries[a] for a in new if a in RACE_ARMS})
-    instances = load_instances(
-        args.instances or os.path.join(bench, "instances_mipfeas.txt")
-    )
+    instances = load_instances(args.instances)
     rb = import_harness(bench, "run_benchmark")
     data_dir = preflight(rb, binaries, args.data_dir, instances)
     staged = {
@@ -1052,10 +1125,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         if a in from_tree:
             manifest["arms"][a] = from_tree[a] | {"seed_offset": seed_offset(a)}
         elif a not in manifest["arms"]:
-            manifest["arms"][a] = arm_record(a, staged[a], pin, args.workers)
-    instance_list = os.path.abspath(
-        args.instances or os.path.join(staged_bench, "instances_mipfeas.txt")
-    )
+            manifest["arms"][a] = arm_record(a, staged[a], args.build_dir, args.workers)
+    instance_list = os.path.abspath(args.instances)
     manifest["invocations"].append(
         {
             "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1926,8 +1997,8 @@ def main() -> None:
             choices=SUITES,
             default="smoke",
             help="smoke: bench/smoke/instances.txt at 60 s; feature: "
-            "bench/feature/instances.txt at 60 s; full: the harness's "
-            "233 MIPFEAS instances at 600 s (default: %(default)s)",
+            "bench/feature/instances.txt at 60 s; final: the 50 instances of "
+            "bench/final/instances.txt at 60 s, every stage (default: %(default)s)",
         )
         s.add_argument("--output", help="results tree (default: the suite's)")
         s.add_argument(
@@ -1946,16 +2017,15 @@ def main() -> None:
         "--arms",
         nargs="+",
         choices=ARMS,
-        help=f"default: the suite's; smoke and feature {' '.join(SUITES['smoke']['arms'])}, full "
-        f"the same without the A/A twin; an earlier stage's arms only from that "
-        "stage's build (--build-dir)",
+        help=f"default: the suite's; smoke and feature {' '.join(SUITES['smoke']['arms'])}, "
+        f"final {' '.join(SUITES['final']['arms'])}; an earlier stage's arms only from "
+        "that stage's build (--build-dir), named here",
     )
     run.add_argument(
         "--seeds",
         type=int,
         nargs="+",
-        help="interleaved per instance (default: the suite's; smoke and feature 0 1 2 3 4, "
-        "full 0)",
+        help="interleaved per instance (default: the suite's, 0 1 2 3 4)",
     )
     run.add_argument(
         "--workers",
@@ -2035,6 +2105,7 @@ def main() -> None:
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
         args.seeds = list(dict.fromkeys(args.seeds or suite["seeds"]))
+        args.arms_named = args.arms is not None
         args.arms = args.arms or suite["arms"]
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.

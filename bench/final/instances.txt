@@ -1,0 +1,71 @@
+# The final list: 50 MIPFEAS instances at 60 s, seeds 0 to 4, every arm of
+# every stage, measured as the smoke list is, into a tree of its own
+# (bench/README.md, "The final run").  It replaces the full suite (233
+# instances at 600 s), cut to a smoke-style run on 50 instances (#30).
+#
+# Selection rule: bench/select_instances.py, whose docstring states it and
+# whose output (`bench/select_instances.py final`) the lines below are.
+# In short: the smoke list and the feature list, so their verdicts are rows
+# of the final run too, then 30 drawn rather than chosen for a property, so
+# the cut stays representative of MIPFEAS: of the MIPFEAS instances on none
+# of the smoke, feature and tuning lists, sharing no MIPLIB group with the
+# tuning list (tuning never sees an instance the final run validates on),
+# feasible by 60 s in both arms of mip-heuristics' 600 s headline run and
+# killed in neither, in the order of the SHA-256 of "mip-concurrent final"
+# and the name, the first 30, at most one per MIPLIB group among them.
+#
+# Known overlap: a draw may share its group with a smoke or feature
+# instance (rococoC10-001000 with rococoB10-011000); the rule keeps groups
+# apart among the draws only.
+#
+# instance           source
+CMS750_4             # smoke
+comp21-2idx          # smoke
+cvs16r128-89         # smoke
+nexp-150-20-8-5      # smoke
+neos-4300652-rahue   # smoke
+rococoB10-011000     # smoke
+b1c1s1               # smoke
+supportcase40        # smoke
+graphdraw-domain     # smoke
+ns1830653            # smoke
+csched007            # feature
+dws008-01            # feature
+radiationm18-12-05   # feature
+supportcase42        # feature
+rd-rplusc-21         # feature
+comp07-2idx          # feature
+chromaticindex512-7  # feature
+supportcase12        # feature
+ex10                 # feature
+mzzv42z              # feature
+n3div36              # drawn    group nseq
+mzzv11               # drawn    group –
+neos-1456979         # drawn    group neos-pseudoapplication-102
+mik-250-20-75-4      # drawn    group mik_250
+neos-4387871-tavua   # drawn    group neos-pseudoapplication-58
+dano3_3              # drawn    group dano
+neos-5052403-cygnet  # drawn    group neos-pseudoapplication-100
+beasleyC3            # drawn    group beasley
+neos-3083819-nubu    # drawn    group neos-pseudoapplication-31
+supportcase18        # drawn    group –
+bppc4-08             # drawn    group bppc
+roi2alpha3n4         # drawn    group –
+leo2                 # drawn    group –
+ic97_potential       # drawn    group –
+supportcase10        # drawn    group –
+markshare2           # drawn    group markshare
+traininstance6       # drawn    group traininstance
+icir97_tension       # drawn    group –
+neos-873061          # drawn    group neos-pseudoapplication-61
+supportcase26        # drawn    group –
+n5-3                 # drawn    group nxy-z
+pk1                  # drawn    group –
+neos-5188808-nattai  # drawn    group neos-pseudoapplication-98
+drayage-25-23        # drawn    group drayage
+eil33-2              # drawn    group eil
+neos-3216931-puriri  # drawn    group neos-pseudoapplication-56
+neos-827175          # drawn    group neos-pseudoapplication-87
+rococoC10-001000     # drawn    group rococo
+sp150x300d           # drawn    group sp_product
+roi5alpha10n8        # drawn    group –

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The selection rule of the feature list and the tuning list, executable.
+"""The selection rule of the feature, tuning and final lists, executable.
 
     bench/select_instances.py feature    the 10 lines of bench/feature/instances.txt
     bench/select_instances.py tuning     the lines of bench/tuning/instances.txt
+    bench/select_instances.py final      the 50 lines of bench/final/instances.txt
 
 Both lists are drawn by one rule from the MIPFEAS instances (the pinned
 harness's instances_mipfeas.txt, so the benchmark's reference objective
@@ -42,6 +43,15 @@ recorded solve per candidate, patched HiGHS at 10 threads (the race's
 count), seed 0, 60 s; the candidates are screened in rank order until the
 lists are full, and the command names any that still needs a screen.
 
+The final list, the final run's (#30), is the smoke and feature lists, so
+their verdicts are rows of the final run too, and FINAL_DRAWN more, drawn
+rather than chosen for a property, so the cut stays representative of
+MIPFEAS: of the MIPFEAS instances on none of the three lists, sharing no
+MIPLIB group with the tuning list (so tuning never sees an instance the
+final run validates on) and passing the common filter, in the order of the
+SHA-256 of FINAL_SALT and the name (a fixed uniform order no Python version
+changes), the first FINAL_DRAWN, at most one per MIPLIB group among them.
+
 Sources: the harness's mipfeas_optimal_objective.csv (MIPLIB 2017's
 collection table: columns, group), its headline/tables.txt, and the
 .mps.gz files of the MIPLIB directory (--data-dir, else $MIPLIB_DIR, else
@@ -53,6 +63,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import math
 import os
 import sys
@@ -100,6 +111,9 @@ SCREEN: dict[str, float | None] = {
 }
 SCREEN_RANGE = (20.0, 45.0)
 BIG_M_RATIO = 1e3
+# The final list's draw: 50 instances with the smoke and feature lists' 20.
+FINAL_SALT = "mip-concurrent final"
+FINAL_DRAWN = 30
 
 
 def gap(row: dict, arm: str, t: int) -> float | None:
@@ -235,6 +249,26 @@ def choose(
             picks.append((r, name))
             taken += 1
     return picks, unscreened
+
+
+def draw(rows: list[dict], held: frozenset[str]) -> list[dict]:
+    """The final list's draws from `rows`: those passing the common filter
+    and of no `held` group, in the salted SHA-256 order of their names, the
+    first FINAL_DRAWN, at most one per MIPLIB group (group "–" is no group)."""
+    picks: list[dict] = []
+    groups = set(held)
+    for r in sorted(
+        (r for r in rows if common(r)),
+        key=lambda r: hashlib.sha256(f"{FINAL_SALT} {r['name']}".encode()).hexdigest(),
+    ):
+        if len(picks) == FINAL_DRAWN:
+            break
+        if r["group"] in groups:
+            continue
+        picks.append(r)
+        if r["group"] != "–":
+            groups.add(r["group"])
+    return picks
 
 
 def _neg(key):
@@ -378,16 +412,22 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("list", choices=("feature", "tuning"))
+    p.add_argument("list", choices=("feature", "tuning", "final"))
     p.add_argument("--harness", default=HARNESS, help="the pinned harness's bench/")
     p.add_argument(
         "--data-dir",
         default=os.environ.get("MIPLIB_DIR", os.path.expanduser("~/data/miplib")),
     )
     args = p.parse_args()
-    exclude = set(names(os.path.join(HERE, "smoke", "instances.txt")))
-    if args.list == "tuning":
-        exclude |= set(names(os.path.join(HERE, "feature", "instances.txt")))
+    lists = {
+        k: names(os.path.join(HERE, k, "instances.txt"))
+        for k in ("smoke", "feature", "tuning")
+    }
+    exclude = set(lists["smoke"])
+    if args.list != "feature":
+        exclude |= set(lists["feature"])
+    if args.list == "final":
+        exclude |= set(lists["tuning"])
     candidates = [
         n
         for n in names(os.path.join(args.harness, "instances_mipfeas.txt"))
@@ -395,6 +435,22 @@ def main() -> None:
     ]
     table = miplib(os.path.join(args.harness, "mipfeas_optimal_objective.csv"))
     runs = headline(os.path.join(args.harness, "headline", "tables.txt"))
+    if args.list == "final":
+        # The draw reads no model.
+        held = frozenset(table[n]["group"] for n in lists["tuning"]) - {"–"}
+        picks = draw([{"name": n, **table[n], **runs[n]} for n in candidates], held)
+        lines = [
+            *((n, "smoke") for n in lists["smoke"]),
+            *((n, "feature") for n in lists["feature"]),
+            *((r["name"], f"drawn    group {r['group']}") for r in picks),
+        ]
+        width = max(len(n) for n, _ in lines) + 2
+        for n, source in lines:
+            print(f"{n:<{width}}# {source}")
+        if len(picks) < FINAL_DRAWN:
+            print(f"only {len(picks)} of {FINAL_DRAWN} draws", file=sys.stderr)
+            sys.exit(1)
+        return
     paths = [os.path.join(args.data_dir, f"{n}.mps.gz") for n in candidates]
     with ProcessPoolExecutor() as pool:
         scanned = list(pool.map(scan, paths))

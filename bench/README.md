@@ -1,10 +1,10 @@
-# Benchmarks: a smoke run per stage, the full suite at the last
+# Benchmarks: a smoke run per stage, the final run at the last
 
 Every stage is measured on the same **smoke benchmark**: the 10 MIPFEAS instances in [`smoke/instances.txt`](smoke/instances.txt), at 60 s, seeds 0 to 4. One results tree holds every arm measured so far: Stage 0's vanilla and patched HiGHS, then each stage's race arms, added as the stage lands, and the newest stage's A/A control. `report` scores them side by side with the harness's own metrics, and compares the pairs a stage is judged on with a paired interval. **A stage's verdict is the interval: a change is claimed only when the 95% interval of the paired ratio excludes 1 (no change)**, and read next to the A/A control's interval, which shows the run-to-run noise of the same session. **A stage is judged only on its own named pairs** (its entries in `COMPARISONS`, written before its runs), not on whichever of the other pairs happens to come out decided. One seed of 10 instances could not tell an effect from noise: an A/A pair differed by 11% there, and one instance alone swung an aggregate by 24% (#39).
 
 The smoke list hides most of what bound sharing and the heuristic workers change: it keeps instances HiGHS finds feasible within a second, with small files, still open at 60 s. The **feature list**, [`feature/instances.txt`](feature/instances.txt), holds 10 other MIPFEAS instances chosen for the property each feature needs (a late first incumbent, general integers with nonzero lower bounds, big-M rows over continuous columns, symmetry, more than 10⁵ columns, a proof within 60 s), measured the same way into a tree of its own (`--suite feature`, see [The feature list](#the-feature-list)).
 
-The **full suite**, the 233 MIPFEAS instances (the MIPLIB 2017 benchmark set minus the known-infeasible instances) at 600 s and several seeds, runs once, at the last stage, for every arm.
+The **final run**, every stage's arms on the 50 MIPFEAS instances of [`final/instances.txt`](final/instances.txt) (the smoke and feature lists and 30 drawn ones) at the smoke settings, runs once, at the last stage (see [The final run](#the-final-run-last-stage-only)).
 
 | arm | binary | options | threads | busy threads |
 |---|---|---|---|---|
@@ -129,28 +129,29 @@ Tuning is done on instances outside both lists, so that both lists stay able to 
 3. Compare each against the main arm, beside the A/A pair: `report --output bench/results/tuning --pairs stage4/stage4-aa stage4-lns2/stage4 ...`. A default changes only when its pair's interval excludes 1 there, read against the A/A interval.
 4. Change the default in `HeuristicSettings` (`src/race.h`) and the usage, drop the tuning arms, and confirm on the smoke and feature lists with the next stage's runs.
 
-## The full evaluation (last stage only)
+## The final run (last stage only)
+
+The final run measures every stage on [`final/instances.txt`](final/instances.txt): 50 MIPFEAS instances at the smoke settings (60 s, seeds 0 to 4, `--workers 8`, one solve at a time), every arm interleaved per instance and seed in one tree, `bench/results/final`. It takes the place of the full suite (233 instances at 600 s, several seeds), which at its size does not fit the stages' arms. The list is the smoke list, the feature list and 30 instances drawn rather than chosen (`bench/select_instances.py final` prints it and states the rule), so the smoke and feature verdicts are rows of it and the draws keep it representative of MIPFEAS; it shares no instance, and its draws no MIPLIB group, with the tuning list. Its arms (`--suite final`'s default): `vanilla all stage1 stage1-noexchange stage1-noheur stage2 stage3 stage4 stage4-aa stage4-nobounds stage4-intbounds stage4-importany stage4-split7`, each stage's main arm and ablations, the newest stage's A/A twin, and #63's and #67's pairs.
+
+Each earlier stage's arms run from that stage's own build, at its commit, not from today's: the tree is started from today's build, which stages the harness and `all` at the pin, then each earlier stage is staged from its build by name with a zero budget (stage and record, solve nothing), and the default run then finds every arm in the tree. A default run that would stage an earlier stage's arm from today's build is refused. An earlier stage's build pins its own mip-heuristics; its race arms record that commit and the checkout the build was configured from, while the harness and `all` stay held to this checkout's pin.
 
 ```bash
-bench/stages.py run --suite full
-bench/stages.py run --suite full --wall-time-budget 28800   # or in 8-hour windows; rerun to resume
-bench/stages.py report --suite full                         # plus bench/results/full/runs.csv
+# Once: start the tree, then stage each earlier stage from its own build.
+# --pin on every command: a tree keeps the pinning it was started with.
+bench/stages.py run --suite final --pin --arms vanilla all --wall-time-budget 0
+bench/stages.py run --suite final --pin --arms stage1 stage1-noexchange stage1-noheur \
+    --build-dir <stage1 build> --wall-time-budget 0
+bench/stages.py run --suite final --pin --arms stage2 --build-dir <stage2 build> --wall-time-budget 0
+bench/stages.py run --suite final --pin --arms stage3 --build-dir <stage3 build> --wall-time-budget 0
 
-# More seeds: runs only the missing (arm, seed, instance) triples.
-bench/stages.py run --suite full --seeds 0 1 2
+# The campaign, in windows; rerun the same command to resume.
+bench/stages.py run --suite final --pin --wall-time-budget 28620   # an 8-hour window
+bench/stages.py report --suite final                               # plus bench/results/final/runs.csv
 ```
-
-`--suite full` is the harness's `instances_mipfeas.txt` at 600 s into `bench/results/full`. Every solve runs alone, at W + 2 threads (the load rule below), which is what makes the campaign long. The suite's default seeds are `0`, and its default arms leave out the A/A twin, which would add a whole race arm's campaign: the A/A control is the smoke run's instrument.
 
 ### Campaign time
 
-An upper bound for one seed of the two HiGHS arms is 233 × 600 s × 2 = 77.7 h of solver time. Many instances finish early. In mip-heuristics' own 600 s run of the same two arms (16-thread default, same HiGHS tag), vanilla used 25.5 h and patched 25.6 h, 51.1 h together. 132 vanilla and 135 patched runs hit the limit, 22 h of each arm's total, so the estimate depends little on how fast the other runs are. The branch-and-bound in both arms already ran one worker there (`max_workers = 1` in the logs); here the HiGHS arms run at W + 2 threads, which HiGHS's heuristics and LP use, so their times will differ. The HiGHS arms' wall time is about their solver time / jobs, plus one instance pair of tail (normally at most 20 min, 34 min if a solve overruns its limit); one job is the load rule's setting:
-
-| jobs | one seed | three seeds |
-|---|---|---|
-| 1 | ~51 h | ~153 h |
-
-The race arms run one race at a time: at most 233 × 600 s = 38.8 h per arm and seed, less where races finish early, and well below the HiGHS arms' share of limit hits if the race proves more. These are estimates from another configuration's times, not measurements. The first real window's `runner/*.out` timestamps give the actual rate.
+Every solve runs alone at W + 2 = 10 threads (the load rule below) and at most to its 60 s limit, so the campaign is at most 13 arms × 50 instances × 5 seeds × 60 s = 54.2 h of wall time, about 540 core-hours at 10 threads, less where solves finish early (proofs, the feature list's quick ones). A window's budget is its length minus one run's worst case, 1.5 × 60 s + 120 s = 210 s (see below). The first window's `runner/*.out` and log timestamps give the actual rate.
 
 ## What `run` does
 
@@ -278,7 +279,7 @@ xk lock -- bench/bound_bench.py --base <base>/build/mip_concurrent_bound_bench \
 
 `bench/test_stages.py` (standard-library `unittest`) runs in the normal ctest suite as `bench_stages_*` (label `bench`, a few seconds), so the push gate covers it. Where a test needs a solve it uses a fake vanilla binary (a shell script that prints the banner), the patched binary or the built `mip-concurrent`, on bundled models only. The lock tests are event-driven: the fake solve blocks until the test releases it, so no step depends on timing.
 
-- `DryRun`: one harness process per HiGHS arm; `--pin` with `--jobs` above 1 is refused; `--pin` picks one CPU per physical core of this machine (skipped with fewer than four cores), no pinning prints `none`, and `--pin` beyond the cores is refused; the HiGHS arms get the right binaries, `threads` the default race's 10, and the configured time limit, one seed per harness process, instance list, output tree, MIPLIB directory and job count; the race arms get one staged race binary, the model, the limit, `--threads` at `--workers` + 2 (this build's), the seed and their flags; runs are launched interleaved, per instance and seed every arm in turn, the race arms rotated by the seed, with a finished run skipped in place; an A/A twin runs at seed + 1000; the smoke suite defaults to seeds 0 to 4, and the full suite's default arms leave out the twin; the feature suite runs its own list; the feature list's ten and the tuning list's eleven are MIPFEAS instances on no list before them; finished instances are not rerun; a dry run creates nothing.
+- `DryRun`: one harness process per HiGHS arm; `--pin` with `--jobs` above 1 is refused; `--pin` picks one CPU per physical core of this machine (skipped with fewer than four cores), no pinning prints `none`, and `--pin` beyond the cores is refused; the HiGHS arms get the right binaries, `threads` the default race's 10, and the configured time limit, one seed per harness process, instance list, output tree, MIPLIB directory and job count; the race arms get one staged race binary, the model, the limit, `--threads` at `--workers` + 2 (this build's), the seed and their flags; runs are launched interleaved, per instance and seed every arm in turn, the race arms rotated by the seed, with a finished run skipped in place; an A/A twin runs at seed + 1000; the smoke suite defaults to seeds 0 to 4; the final suite's default arms are every stage's, and a default run that would stage an earlier stage's arm from today's build is refused; the feature suite runs its own list; the feature list's ten and the tuning list's eleven are MIPFEAS instances on no list before them, and the final list's fifty hold the smoke and feature lists and none of the tuning list's; finished instances are not rerun; a dry run creates nothing.
 - `Failures`: a missing build, a missing or wrongly pinned mip-heuristics source, a missing patched or race binary, a race binary without the trace, a missing vanilla binary, a patched or wrong-version vanilla binary, a missing MIPLIB directory, an instance not in it, and a tree of the old `stage0.py` each stop with a clear message.
 - `Resume`: a zero budget launches nothing; a missing vanilla binary stops with a message, not a traceback; a resume with another time limit, another vanilla binary, a modified staged patched or race binary, a race arm at another `--workers`, a race whose `--workers` would give the tree's HiGHS arms another thread count, or a stage's arm from another build than its stage's arms is refused; a resume with another pinning is refused; `run` warns when `all`'s 10 heuristic threads exceed this machine's physical cores (skipped with 10 or more); the manifest records the machine's physical cores, no pinning and each invocation's frequency policy, and the tree holds a byte-identical staged `stages.py`; a stage's race arms join a tree with their own records, busy threads equal to their threads (a HiGHS arm's 1, `all`'s heuristic threads 10); an A/A twin joins without a build, runs and records its arm's staged binary with its seed offset, is held to its arm's `--workers`, and is refused at another recorded offset; every invocation is recorded in the manifest.
 - `Hardware`: on a fake sysfs tree (four cores, SMT-2), the CPU list format, the topology (cores by their CPU lists, `core_id` repeating as across dies; the older siblings list as a fallback), the cores a set of allowed CPUs touches, the pinned CPUs (one per core from the last core, only among the allowed CPUs, refused beyond the cores) and the frequency policy (driver, governors, maximum frequency, turbo from each CPU's own `cpufreq/boost`, on where any of the CPUs asked about boosts, else the generic switch or intel_pstate's `no_turbo`, unknown without any).
