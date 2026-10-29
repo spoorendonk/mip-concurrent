@@ -214,7 +214,7 @@ SUITES = {
     # The final run (#30), in place of the 233 MIPFEAS instances at 600 s:
     # both lists and 30 drawn instances at the smoke settings, every stage's
     # main arm and ablations, the newest stage's A/A twin, and the arms of
-    # #63 (continuous bounds, the import filter) and #51 (the thread split).
+    # #63 (continuous bounds, the import filter) and #67 (the thread split).
     # The earlier stages' arms are staged from their own builds first
     # (`check_unnamed_stages`).
     "final": {
@@ -336,7 +336,7 @@ def build_source(build_dir: str, pin: str) -> str:
     src, head = fetched_source(build_dir)
     if head != pin:
         die(
-            f"mip-heuristics source at {src} is at {head or 'no commit'}, "
+            f"mip-heuristics source at {src} is at {head}, "
             f"CMakeLists.txt pins {pin}; reconfigure and rebuild"
         )
     return src
@@ -358,18 +358,25 @@ def fetched_source(build_dir: str) -> tuple[str, str]:
         text=True,
         check=False,
     ).stdout.strip()
+    if not head:
+        die(f"mip-heuristics source at {src} is no git checkout; reconfigure")
     return src, head
 
 
 def build_checkout(build_dir: str) -> dict[str, object]:
-    """The state of the checkout a configured build was configured from."""
+    """The state, now, of the checkout a configured build was configured
+    from: a stage's build keeps its own worktree, left at its commit."""
     with (
         contextlib.suppress(OSError),
         open(os.path.join(build_dir, "CMakeCache.txt")) as f,
     ):
         for ln in f:
             if ln.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
-                return checkout_state(ln.split("=", 1)[1].strip())
+                home = ln.split("=", 1)[1].strip()
+                try:
+                    return checkout_state(home)
+                except subprocess.CalledProcessError:
+                    die(f"{build_dir} was configured from {home}, no git checkout now")
     die(f"no CMakeCache.txt naming its source in {build_dir}")
 
 
@@ -632,7 +639,8 @@ def check_unnamed_stages(
         (warn if dry_run else die)(
             f"{' '.join(early)} would be staged from --build-dir, which builds "
             f"{NEWEST_STAGE}; start the tree from it (`run --suite final --arms vanilla "
-            f"all --wall-time-budget 0`), then stage each earlier stage from its own "
+            f"all --wall-time-budget 0`, plus --pin if the campaign pins), then stage "
+            f"each earlier stage from its own "
             f"build, e.g. `run --suite final --arms "
             f"{' '.join(a for a in early if stage_prefix(a) == stages[0])} "
             f"--build-dir <{stages[0]} build> --wall-time-budget 0`"
@@ -973,6 +981,20 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     # for the harness, `all` and the newest stage: an earlier stage's race
     # binary is staged from its own build, at that stage's pin.
     built = [a for a in new if a not in from_tree]
+    early = [a for a in built if a in RACE_ARMS and stage_prefix(a) != NEWEST_STAGE]
+    # A new tree stages the harness from the build, at the pin.
+    if early and manifest is None and fetched_source(args.build_dir)[1] != pin:
+        die(
+            f"{' '.join(early)}: start the tree from today's build first, which "
+            "stages the harness at the pin; then stage an earlier stage from its build"
+        )
+    # A dry run stages nothing: it warns, and prints every run.
+    if early and not args.build_dir_named:
+        # The default build is today's; an explicit one is trusted to be the
+        # stage's (its commit is recorded, not checked).
+        (warn if args.dry_run else die)(
+            f"{' '.join(early)}: name the stage's own build with --build-dir"
+        )
     src = (
         build_source(args.build_dir, pin)
         if manifest is None
@@ -2023,8 +2045,8 @@ def main() -> None:
         )
         s.add_argument(
             "--build-dir",
-            default=os.path.join(REPO, "build"),
-            help="configured build (default: %(default)s)",
+            help=f"configured build (default: {os.path.join(REPO, 'build')}); an "
+            "earlier stage's arms need theirs named",
         )
     run, report = sub.choices["run"], sub.choices["report"]
     run.add_argument("--instances", help="instance list (default: the suite's)")
@@ -2117,6 +2139,8 @@ def main() -> None:
         cmd_measure(args)
     suite = SUITES[args.suite]
     args.output = args.output or suite["output"]
+    args.build_dir_named = args.build_dir is not None
+    args.build_dir = args.build_dir or os.path.join(REPO, "build")
     if args.cmd == "run":
         args.instances = args.instances or suite["instances"]
         args.seeds = list(dict.fromkeys(args.seeds or suite["seeds"]))

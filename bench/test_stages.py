@@ -787,11 +787,17 @@ class Resume(StagesCase):
         self.assertEqual(record["mip_heuristics"], head)
         self.assertEqual(record["mip_concurrent"], {"commit": head, "dirty": False})
         proc = self.dry_run(build_dir=build, output=os.path.join(self.dir, "new"))
-        self.assertFails(proc, f"is at {head}, CMakeLists.txt pins")
+        self.assertFails(proc, "stage1: start the tree from today's build first")
         # The newest stage is today's build: held to the pin.
         self.arms = ("stage4",)
         proc = self.dry_run(build_dir=build)
         self.assertFails(proc, f"is at {head}, CMakeLists.txt pins")
+        # An earlier stage needs its build named.
+        self.arms = ("stage2",)
+        args = self.run_args("--wall-time-budget", "0")
+        i = args.index("--build-dir")
+        proc = stages(*args[:i], *args[i + 2 :])
+        self.assertFails(proc, "stage2: name the stage's own build with --build-dir")
 
     def test_aa_twin_runs_its_arms_staged_binary(self) -> None:
         # The A/A control joins a tree its arm is in without a build: it runs

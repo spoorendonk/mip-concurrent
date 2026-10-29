@@ -5,9 +5,9 @@
     bench/select_instances.py tuning     the lines of bench/tuning/instances.txt
     bench/select_instances.py final      the 50 lines of bench/final/instances.txt
 
-Both lists are drawn by one rule from the MIPFEAS instances (the pinned
-harness's instances_mipfeas.txt, so the benchmark's reference objective
-scores each), less the smoke list; the tuning list also less the feature
+The feature and tuning lists are drawn by one rule from the MIPFEAS
+instances (the pinned harness's instances_mipfeas.txt, so the benchmark's
+reference objective scores each), less the smoke list; the tuning list also less the feature
 list, so tuning never sees an instance either list validates on (#41).
 Per property, in the order of PROPERTIES, an instance is eligible when it
 passes the property's filter, is not chosen already, and shares no MIPLIB
