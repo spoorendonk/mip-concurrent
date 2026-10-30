@@ -57,9 +57,10 @@ enum class DualConfinement : std::uint8_t { kAll, kStrong };
 // Local-MIP v2's `restart = best`, else LocalMIP's own best.  `kHybrid`:
 // Local-MIP v2's hybrid restart on that point, each column with both bounds
 // finite keeping its value or, on an even coin, taking a random one within
-// them.  FJ's restart is not exposed: the FJ worker hands over to LocalMIP
-// once the race's pool holds a solution, so a stalled FJ has no point to
-// restart from and every policy restarts it as `kDefault` does.
+// them.  FJ's restart is not exposed: a stalled FJ has no point to restart
+// from until the race's pool holds one, and then hands over to LocalMIP
+// within two attempts, so a policy other than `kDefault` would act only in
+// that window.
 enum class HeuristicRestart : std::uint8_t { kDefault, kBest, kHybrid };
 
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line

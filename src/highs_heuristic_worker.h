@@ -121,18 +121,18 @@ std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicMo
 // Every solution the heuristic's own pool accepts that beats `pool`'s best
 // is published to it as worker `worker`, which checks it against the
 // original model; a publish the pool counts a new best calls
-// `on_new_best`, on this thread.  A
-// stalled search restarts from the pool's best, as the paper's local search
-// does (section 2.3), or with `settings.crossover_restarts` from
-// `pool.get_restart`, the best or a crossover of pooled solutions; either
-// falls back to the heuristic's own pool and a fresh construction while the
-// pool is empty; for LocalMIP, `settings.local_mip_restart` says what is
-// made of that point and `local_mip_restart_weights` whether the restarted
-// search draws its weights.  With `least_violated`, every LocalMIP search offers it
-// its least-violated infeasible point, the LNS worker's start while the
-// pool is empty (`least_violated_start`).  Without
-// `config.reads_pool` it never restarts from the pool, and the FJ worker
-// turns to LocalMIP once FJ has found a solution itself (#68).
+// `on_new_best`, on this thread.  A stalled search restarts from the pool's
+// best, as the paper's local search does (section 2.3), or with
+// `settings.crossover_restarts` from `pool.get_restart`, the best or a
+// crossover of pooled solutions; either falls back to the heuristic's own
+// pool and a fresh construction while the pool is empty; for LocalMIP,
+// `settings.local_mip_restart` says what is made of that point and
+// `local_mip_restart_weights` whether the restarted search draws its
+// weights.  With `least_violated`, every LocalMIP search offers it its
+// least-violated infeasible point, the LNS worker's start while the pool is
+// empty (`least_violated_start`).  Without `config.reads_pool` it never
+// restarts from the pool, and the FJ worker turns to LocalMIP once FJ has
+// found a solution itself (#68).
 //
 // `stop` is polled on the heuristic's own cadence (mip-heuristics'
 // `run_until_stopped`): LocalMIP every fixed amount of counted work, FJ in
