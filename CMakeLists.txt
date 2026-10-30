@@ -74,8 +74,8 @@ endif()
 # needs a tag, so the pin is a tag on that commit plus the SHA it must peel to;
 # configure fails if the tag has moved.  Bump it by tagging a newer commit on
 # mip-heuristics' main there and replacing both here, in a commit of its own.
-set(MIP_HEURISTICS_TAG v0.1.5)
-set(MIP_HEURISTICS_SHA 838a406f129f1f98e0985ca909477f0c994d2b9e)
+set(MIP_HEURISTICS_TAG v0.1.6)
+set(MIP_HEURISTICS_SHA 0da1624974a0987955b2c551fa72bf4c11c2dd31)
 #
 # As a subproject mip-heuristics registers no tests, lint gates or hooks and
 # provides two targets: `highs` (alias `highs::highs`), HiGHS v1.15.1 with the
