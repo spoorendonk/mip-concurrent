@@ -1335,13 +1335,13 @@ def race_costs(path: str) -> dict[str, float]:
         text = f.read()
     costs = {}
     rows = [tuple(map(float, m)) for m in OVERHEAD_RE.findall(text)]
-    if (run := sum(r[2] for r in rows)) > 0:
-        costs[RACE_COSTS[0][0]] = sum(r[0] + r[1] for r in rows) / run
+    if (highs_run := sum(r[2] for r in rows)) > 0:
+        costs[RACE_COSTS[0][0]] = sum(r[0] + r[1] for r in rows) / highs_run
     whole = [tuple(map(float, m)) for m in EXCHTIME_RE.findall(text)]
     if (wall := sum(w for _, w in whole)) > 0:
         costs[RACE_COSTS[1][0]] = sum(t for t, _ in whole) / wall
-    if (adopt := ADOPT_RE.findall(text)) and run > 0:
-        costs[RACE_COSTS[2][0]] = sum(map(float, adopt)) / run
+    if (adopt := ADOPT_RE.findall(text)) and highs_run > 0:
+        costs[RACE_COSTS[2][0]] = sum(map(float, adopt)) / highs_run
     if setup := SETUP_RE.search(text):
         costs[RACE_COSTS[3][0]] = float(setup.group(1))
     run = RACE_TIME_RE.search(text)
