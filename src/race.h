@@ -287,8 +287,9 @@ struct ExchangeCounts {
     double pool_read_s = 0.0;
 
     // The worker's whole exchange time: every timed part above but
-    // `adopt_s`, the engine's work rather than the exchange's.  None of
-    // them nests in another (a HiGHS import adopts the solution as a user
+    // `adopt_s`, the engine's work rather than the exchange's, and
+    // `import_repair_s`, already part of `import_s`.  None of the summed
+    // parts nests in another (a HiGHS import adopts the solution as a user
     // solution, which HiGHS does not hand back to the publishing callback).
     [[nodiscard]] double total_s() const {
         return cutoff_s + import_s + bound_export_s + bound_import_s + publish_s + pool_read_s;
