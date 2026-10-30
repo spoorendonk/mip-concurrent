@@ -119,9 +119,9 @@ The race's heuristic tunables are command-line options of `mip-concurrent` (its 
 | `--lns-time-limit` | 5 s | a twelfth of the 60 s smoke race, chosen on the smoke list |
 | `--fj-effort`, `--fj-patience` | 0.3317, 0 | mip-heuristics' presolve defaults at the pin (`mip_heuristic_fj_effort`, `_patience`) |
 | `--local-mip-effort`, `--local-mip-patience` | 3.2865, 3.1943 | mip-heuristics' presolve defaults at the pin (`mip_heuristic_local_mip_effort`, `_patience`) |
-| `--fj-restart`, `--local-mip-restart`, `--local-mip-restart-weights` | default, default, off | mip-heuristics' presolve defaults at the pin (`mip_heuristic_fj_restart`, `mip_heuristic_local_mip_restart`, `_restart_weights`) |
+| `--local-mip-restart`, `--local-mip-restart-weights` | default, off | mip-heuristics' presolve defaults at the pin (`mip_heuristic_local_mip_restart`, `_restart_weights`) |
 
-**None of these defaults is tuned on held-out instances yet.** The LNS limit was chosen on the smoke list, which therefore cannot validate it, and the four budgets were tuned by mip-heuristics for one presolve-time call, not for a worker that searches until the race stops. A test pins the four budgets and the three restart options to mip-heuristics' values at the pin, so a pin bump that changes them fails until the race's defaults change on purpose.
+**None of these defaults is tuned on held-out instances yet.** The LNS limit was chosen on the smoke list, which therefore cannot validate it, and the four budgets were tuned by mip-heuristics for one presolve-time call, not for a worker that searches until the race stops. A test pins the four budgets and the two LocalMIP restart options to mip-heuristics' values at the pin, so a pin bump that changes them fails until the race's defaults change on purpose.
 
 Tuning is done on instances outside both lists, so that both lists stay able to validate the result. The tuning list, [`tuning/instances.txt`](tuning/instances.txt), is committed before any tuning run: 11 MIPFEAS instances on neither list and sharing no MIPLIB group with either, drawn by the same rule (`bench/select_instances.py tuning`, the counts above). The tuning run itself is still to do:
 

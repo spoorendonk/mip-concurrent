@@ -127,9 +127,6 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
     if (arg == "--local-mip-patience") {
         return set_budget(heuristics.local_mip_patience, arg, value, false);
     }
-    if (arg == "--fj-restart") {
-        return set_restart(heuristics.fj_restart, arg, value);
-    }
     if (arg == "--local-mip-restart") {
         return set_restart(heuristics.local_mip_restart, arg, value);
     }

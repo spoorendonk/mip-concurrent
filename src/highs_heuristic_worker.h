@@ -126,9 +126,9 @@ std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicMo
 // does (section 2.3), or with `settings.crossover_restarts` from
 // `pool.get_restart`, the best or a crossover of pooled solutions; either
 // falls back to the heuristic's own pool and a fresh construction while the
-// pool is empty; `settings.fj_restart` and `local_mip_restart` say what is
-// made of that point, `local_mip_restart_weights` whether the restarted
-// LocalMIP search draws its weights.  With `least_violated`, every LocalMIP search offers it
+// pool is empty; for LocalMIP, `settings.local_mip_restart` says what is
+// made of that point and `local_mip_restart_weights` whether the restarted
+// search draws its weights.  With `least_violated`, every LocalMIP search offers it
 // its least-violated infeasible point, the LNS worker's start while the
 // pool is empty (`least_violated_start`).  Without
 // `config.reads_pool` it never restarts from the pool, and the FJ worker

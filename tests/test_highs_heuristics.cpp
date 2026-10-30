@@ -253,10 +253,10 @@ TEST_CASE("the heuristic workers' default budgets are mip-heuristics' at the pin
     CHECK(race.fj_patience == engine.mip_heuristic_fj_patience);
     CHECK(race.local_mip_effort == engine.mip_heuristic_local_mip_effort);
     CHECK(race.local_mip_patience == engine.mip_heuristic_local_mip_patience);
-    // The options' 0 is `RestartPoint::kDefault`.
-    CHECK(engine.mip_heuristic_fj_restart == 0);
-    CHECK(race.fj_restart == mip_concurrent::HeuristicRestart::kDefault);
-    CHECK(engine.mip_heuristic_local_mip_restart == 0);
+    // Read as mip-heuristics' dispatch reads the option; the adapter maps
+    // `HeuristicRestart` onto `RestartPoint` by name.
+    CHECK(static_cast<RestartPoint>(engine.mip_heuristic_local_mip_restart) ==
+          RestartPoint::kDefault);
     CHECK(race.local_mip_restart == mip_concurrent::HeuristicRestart::kDefault);
     CHECK(race.local_mip_restart_weights == engine.mip_heuristic_local_mip_restart_weights);
 }
