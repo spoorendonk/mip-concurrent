@@ -49,6 +49,16 @@ enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 // reduction (Stage 4's original confinement, `--confine-dual-reductions`).
 enum class DualConfinement : std::uint8_t { kAll, kStrong };
 
+// The point a stalled LocalMIP or FJ worker restarts from (mip-concurrent
+// #83, mip-heuristics' `RestartPoint`), its base the worker's restart point
+// from the race's pool (the best, or with `crossover_restarts` a draw), else
+// its own pool's best.  `kDefault`: LocalMIP perturbs the base, FJ takes it
+// as is.  `kBest`: the base unperturbed, Local-MIP v2's `restart = best`;
+// for FJ the same as `kDefault`.  `kHybrid`: Local-MIP v2's hybrid restart,
+// each column the base's value or, on an even coin, a random one within its
+// bounds.
+enum class HeuristicRestart : std::uint8_t { kDefault, kBest, kHybrid };
+
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
 // sets them.  The defaults were not tuned on held-out instances: the LNS
 // limit was chosen on the smoke list, and the four budgets are
@@ -91,6 +101,13 @@ struct HeuristicSettings {
     // pool's first solution.
     bool crossover_restarts = false;
     bool lns_least_violated_start = true;
+    // mip-concurrent #83, mip-heuristics' defaults: what a stalled FJ and
+    // LocalMIP search restarts from, and `local_mip_restart_weights`, which
+    // starts a restarted LocalMIP search's weights, with probability one
+    // half, at draws from {1, 2} instead of 1 (CP-SAT's restart weight draw).
+    HeuristicRestart fj_restart = HeuristicRestart::kDefault;
+    HeuristicRestart local_mip_restart = HeuristicRestart::kDefault;
+    bool local_mip_restart_weights = false;
     // In mip-heuristics' unit, multiples of nnz << 10 of counted work.  Only
     // the race's stop ends a search, so the effort is no budget: a tenth of
     // it is one attempt, between which the stop is polled, and a quarter of

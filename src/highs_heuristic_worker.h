@@ -110,7 +110,7 @@ std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicMo
 //   heuristic, and once the race has a solution the thread is worth more as
 //   a second local search than as an idle core.
 // `config.seed` seeds the worker; `config.options` are not read.
-// `settings` gives each heuristic's effort and patience (see
+// `settings` gives each heuristic's effort, patience and restart (see
 // `HeuristicSettings`); the other fields are not read.  An effort whose
 // budget comes to no work on this model (one below 1 / (nnz << 10)) ends
 // the worker at once, before it searches, as `kError` with the reason as its
@@ -126,7 +126,9 @@ std::function<bool(std::vector<double>&)> least_violated_start(const HeuristicMo
 // does (section 2.3), or with `settings.crossover_restarts` from
 // `pool.get_restart`, the best or a crossover of pooled solutions; either
 // falls back to the heuristic's own pool and a fresh construction while the
-// pool is empty.  With `least_violated`, every LocalMIP search offers it
+// pool is empty; `settings.fj_restart` and `local_mip_restart` say what is
+// made of that point, `local_mip_restart_weights` whether the restarted
+// LocalMIP search draws its weights.  With `least_violated`, every LocalMIP search offers it
 // its least-violated infeasible point, the LNS worker's start while the
 // pool is empty (`least_violated_start`).  Without
 // `config.reads_pool` it never restarts from the pool, and the FJ worker

@@ -81,6 +81,23 @@ std::expected<void, std::string> set_budget(double& field, std::string_view arg,
     return {};
 }
 
+// `value`, one of `default`, `best` and `hybrid`, as a restart point into
+// `field`.
+std::expected<void, std::string> set_restart(HeuristicRestart& field, std::string_view arg,
+                                             std::string_view value) {
+    if (value == "default") {
+        field = HeuristicRestart::kDefault;
+    } else if (value == "best") {
+        field = HeuristicRestart::kBest;
+    } else if (value == "hybrid") {
+        field = HeuristicRestart::kHybrid;
+    } else {
+        return std::unexpected(
+            std::format("{} must be one of default, best and hybrid, got '{}'", arg, value));
+    }
+    return {};
+}
+
 // Sets the tunable of `heuristics` that option `arg` names from its `value`,
 // or nothing when `arg` names none.
 std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& heuristics,
@@ -109,6 +126,12 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
     }
     if (arg == "--local-mip-patience") {
         return set_budget(heuristics.local_mip_patience, arg, value, false);
+    }
+    if (arg == "--fj-restart") {
+        return set_restart(heuristics.fj_restart, arg, value);
+    }
+    if (arg == "--local-mip-restart") {
+        return set_restart(heuristics.local_mip_restart, arg, value);
     }
     return std::nullopt;
 }
@@ -201,6 +224,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
         cli.heuristics.lns_pool_bounds = false;
     } else if (arg == "--crossover-restarts") {
         cli.heuristics.crossover_restarts = true;
+    } else if (arg == "--local-mip-restart-weights") {
+        cli.heuristics.local_mip_restart_weights = true;
     } else if (arg == "--no-lns-least-violated-start") {
         cli.heuristics.lns_least_violated_start = false;
     } else {

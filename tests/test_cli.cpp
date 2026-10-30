@@ -292,6 +292,40 @@ TEST_CASE("parse_args takes the paper's restart and LNS start by default", "[cli
     CHECK_FALSE(set->heuristics.lns_least_violated_start);
 }
 
+TEST_CASE("parse_args takes the restart points at mip-heuristics' defaults", "[cli]") {
+    using mip_concurrent::HeuristicRestart;
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->heuristics.fj_restart == HeuristicRestart::kDefault);
+    CHECK(defaults->heuristics.local_mip_restart == HeuristicRestart::kDefault);
+    CHECK_FALSE(defaults->heuristics.local_mip_restart_weights);
+    const std::string_view usage = mip_concurrent::kUsage;
+    for (const char* const option : {"--fj-restart r ", "--local-mip-restart r\n"}) {
+        INFO(option);
+        const std::size_t begin = usage.find(option);
+        REQUIRE(begin != std::string_view::npos);
+        const std::string_view entry = usage.substr(begin, usage.find("\n  --", begin) - begin);
+        CHECK(entry.contains("(default: default)"));
+    }
+
+    const auto set = parse({"m.mps", "--fj-restart", "hybrid", "--local-mip-restart-weights",
+                            "--local-mip-restart", "best"});
+    REQUIRE(set.has_value());
+    CHECK(set->heuristics.fj_restart == HeuristicRestart::kHybrid);
+    CHECK(set->heuristics.local_mip_restart == HeuristicRestart::kBest);
+    CHECK(set->heuristics.local_mip_restart_weights);
+    CHECK(parse({"m.mps", "--local-mip-restart", "hybrid", "--local-mip-restart", "default"})
+              ->heuristics.local_mip_restart == HeuristicRestart::kDefault);
+    for (const auto* bad : {"Best", "1", "", "perturbed"}) {
+        INFO(bad);
+        const auto refused = parse({"m.mps", "--local-mip-restart", bad});
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().contains("--local-mip-restart"));
+        CHECK_FALSE(parse({"m.mps", "--fj-restart", bad}).has_value());
+    }
+    CHECK_FALSE(parse({"m.mps", "--fj-restart"}).has_value());
+}
+
 TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defaults", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

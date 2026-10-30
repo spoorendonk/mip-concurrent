@@ -242,10 +242,10 @@ TEST_CASE("a heuristic worker reports a maximization in its own sense", "[heuris
     CHECK(run.result.dual_bound == kInf);
 }
 
-// Until held-out tuning gives the race defaults of its own, its budgets are
-// mip-heuristics' presolve defaults at the pin: a pin bump that changes
-// them changes the race, and must change these defaults (and the usage) on
-// purpose.
+// Until held-out tuning gives the race defaults of its own, its budgets and
+// restarts are mip-heuristics' presolve defaults at the pin: a pin bump that
+// changes them changes the race, and must change these defaults (and the
+// usage) on purpose.
 TEST_CASE("the heuristic workers' default budgets are mip-heuristics' at the pin", "[heuristics]") {
     const mip_concurrent::HeuristicSettings race;
     const HighsOptions engine;
@@ -253,6 +253,12 @@ TEST_CASE("the heuristic workers' default budgets are mip-heuristics' at the pin
     CHECK(race.fj_patience == engine.mip_heuristic_fj_patience);
     CHECK(race.local_mip_effort == engine.mip_heuristic_local_mip_effort);
     CHECK(race.local_mip_patience == engine.mip_heuristic_local_mip_patience);
+    // The options' 0 is `RestartPoint::kDefault`.
+    CHECK(engine.mip_heuristic_fj_restart == 0);
+    CHECK(race.fj_restart == mip_concurrent::HeuristicRestart::kDefault);
+    CHECK(engine.mip_heuristic_local_mip_restart == 0);
+    CHECK(race.local_mip_restart == mip_concurrent::HeuristicRestart::kDefault);
+    CHECK(race.local_mip_restart_weights == engine.mip_heuristic_local_mip_restart_weights);
 }
 
 TEST_CASE("an effort that comes to no work on the model is refused before the search",

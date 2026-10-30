@@ -137,6 +137,19 @@ std::expected<HeuristicBudget, std::string> until_stopped_budget(const ProblemVi
     return make_until_stopped_budget(make_budget(total, 1, stale).attempt_cap, stale);
 }
 
+// mip-heuristics' name for `restart`, which names the same three points.
+RestartPoint restart_point(HeuristicRestart restart) {
+    switch (restart) {
+        case HeuristicRestart::kDefault:
+            return RestartPoint::kDefault;
+        case HeuristicRestart::kBest:
+            return RestartPoint::kBest;
+        case HeuristicRestart::kHybrid:
+            return RestartPoint::kHybrid;
+    }
+    std::unreachable();
+}
+
 // A model, reduced or not, and how its columns map onto the original's.
 struct Reduced {
     HighsLp model;
@@ -578,16 +591,19 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     // worker before it searches at all.  The FJ worker's LocalMIP follows
     // its FJ, so every worker needs LocalMIP's.
     const bool fj_first = config.kind == WorkerKind::kFj;
-    const auto fj_budget =
+    auto fj_budget =
         fj_first ? until_stopped_budget(view, "FJ", settings.fj_effort, settings.fj_patience)
                  : std::expected<HeuristicBudget, std::string>{};
-    const auto local_mip_budget = until_stopped_budget(view, "LocalMIP", settings.local_mip_effort,
-                                                       settings.local_mip_patience);
+    auto local_mip_budget = until_stopped_budget(view, "LocalMIP", settings.local_mip_effort,
+                                                 settings.local_mip_patience);
     for (const auto* budget : {&fj_budget, &local_mip_budget}) {
         if (!budget->has_value()) {
             return error_result(config.kind, model.sense(), budget->error());
         }
     }
+    fj_budget->restart = restart_point(settings.fj_restart);
+    local_mip_budget->restart = restart_point(settings.local_mip_restart);
+    local_mip_budget->randomize_restart_weights = settings.local_mip_restart_weights;
 
     bool ran_fj = false;
     if (fj_first) {
