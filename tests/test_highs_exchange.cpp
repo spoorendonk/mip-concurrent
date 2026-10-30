@@ -190,6 +190,10 @@ TEST_CASE("a published solution becomes another worker's primal bound by import"
     REQUIRE(importer.exchange.import_rejected == 0);
     REQUIRE(importer.primal_bound == Catch::Approx(pool.best_objective()));
     REQUIRE(is_feasible(model, importer.solution));
+    // The import improved the upper limit, so HiGHS adopted it, timed apart
+    // from the import (#87); the finder imported nothing and adopted nothing.
+    REQUIRE(importer.exchange.adopt_s > 0.0);
+    REQUIRE(finder.exchange.adopt_s == 0.0);
     // Pins the import to that first query: from then on HiGHS reports at
     // most the imported optimum found again, rounding below it, which the
     // pool admits without counting it a new best.  Had the worker started

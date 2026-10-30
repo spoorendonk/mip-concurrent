@@ -64,7 +64,8 @@ endif()
 # Version 16: the repair LP switchable for imports (#61).
 # Version 17: the root LP solution handed out once (#75).
 # Version 18: child and node selection options (#53).
-set(PATCH_VERSION "18")
+# Version 19: HiGHS's adoption of an imported limit timed apart (#87).
+set(PATCH_VERSION "19")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2454,4 +2455,81 @@ if(_found EQUAL -1)
     message(STATUS "Applied the best-bound interval option (#53) to HighsMipSolver.cpp")
 else()
     message(STATUS "Best-bound interval option (#53) already in HighsMipSolver.cpp, skipping")
+endif()
+
+# ── HiGHS's adoption of an imported limit, timed apart (#87) ──
+# An import that becomes the incumbent, and a cutoff that lowers the upper
+# limit, are followed by what HiGHS does after any improved limit, its own
+# incumbents' included: propagation, root reduced-cost fixing, the
+# objective's cliques (extractObjCliques) and pruning the node queue.  That
+# is the engine's work, not the exchange's, and it can dominate: on
+# comp07-2idx each extractObjCliques takes 0.2-0.5 s, as long for an
+# incumbent HiGHS found itself as for an imported one, against 1-7 ms for
+# the import's pull, postsolve and check.  `adopt_time` counts those seconds
+# after an import or a cutoff; `import_time`, `import_repair_time` and
+# `cutoff_time` leave them out, so the three time the exchange alone.
+#
+# Where: addIncumbent's improved-limit block, timed from its first step to
+# its every return while an external solution is being imported, and the
+# same steps in applyExternalCutoff.
+set(_key "mip-concurrent #87")
+file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
+string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(CALLBACK_H_CONTENT "  double cutoff_time = 0.0;\n"
+        "  double cutoff_time = 0.0;\n  // ${_key}: the seconds HiGHS spent adopting the upper limit an import\n  // or a cutoff improved (propagation, root reduced-cost fixing, the\n  // objective's cliques, pruning the node queue), as it does after its own\n  // incumbents; in none of the times above.\n  double adopt_time = 0.0;\n"
+        "HighsExternalExchange::adopt_time")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 1 "HighsCallback.h"
+        "the external exchange hook's adoption time (#87)")
+    file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
+    message(STATUS "Applied the adoption time (#87) to HighsCallback.h")
+else()
+    message(STATUS "Adoption time (#87) already in HighsCallback.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(MIP_DATA_CONTENT "#include \"util/HighsIntegers.h\"\n"
+        "#include \"util/HighsIntegers.h\"\n\nnamespace {\n// ${_key}: adds the seconds from its construction to its destruction\n// to `*seconds`; nothing with nullptr.\nclass ExternalAdoptTimer {\n public:\n  explicit ExternalAdoptTimer(double* seconds)\n      : seconds_(seconds), start_(std::chrono::steady_clock::now()) {}\n  ~ExternalAdoptTimer() {\n    if (seconds_ != nullptr)\n      *seconds_ += std::chrono::duration<double>(\n                       std::chrono::steady_clock::now() - start_)\n                       .count();\n  }\n  ExternalAdoptTimer(const ExternalAdoptTimer&) = delete;\n  ExternalAdoptTimer& operator=(const ExternalAdoptTimer&) = delete;\n\n private:\n  double* seconds_;\n  std::chrono::steady_clock::time_point start_;\n};\n}  // namespace\n"
+        "the adoption timer (#87)")
+    mc_replace_once(MIP_DATA_CONTENT "      debugSolution.newIncumbentFound();\n"
+        "      debugSolution.newIncumbentFound();\n      // ${_key}: an import's adoption, to every return below.\n      const ExternalAdoptTimer adopt_timer(\n          external_import ? &mipsolver.callback_->external_exchange.adopt_time\n                          : nullptr);\n"
+        "the import's adoption timer (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "  getDomain().propagate();\n  if (!getDomain().infeasible()) redcostfixing.propagateRootRedcost(mipsolver);\n"
+        "  // ${_key}: the cutoff's adoption, to every return below.\n  const ExternalAdoptTimer adopt_timer(\n      &mipsolver.callback_->external_exchange.adopt_time);\n  getDomain().propagate();\n  if (!getDomain().infeasible()) redcostfixing.propagateRootRedcost(mipsolver);\n"
+        "the cutoff's adoption timer (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "  const Clock::time_point start = Clock::now();\n  double objective = 0.0;\n"
+        "  const Clock::time_point start = Clock::now();\n  const double adopt_start = exchange.adopt_time;  // ${_key}\n  double objective = 0.0;\n"
+        "the poll's adoption start (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "  exchange.import_time +=\n      std::chrono::duration<double>(imported - start).count();\n"
+        "  const double adopt_imported = exchange.adopt_time;\n  exchange.import_time +=\n      std::chrono::duration<double>(imported - start).count() -\n      (adopt_imported - adopt_start);\n"
+        "the import time less its adoption (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "    exchange.cutoff_time +=\n        std::chrono::duration<double>(Clock::now() - imported).count();\n"
+        "    exchange.cutoff_time +=\n        std::chrono::duration<double>(Clock::now() - imported).count() -\n        (exchange.adopt_time - adopt_imported);\n"
+        "the cutoff time less its adoption (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "  const auto start = std::chrono::steady_clock::now();\n  external_import = true;\n"
+        "  const auto start = std::chrono::steady_clock::now();\n  const double adopt_before =  // ${_key}\n      mipsolver.callback_->external_exchange.adopt_time;\n  external_import = true;\n"
+        "the repair's adoption start (#87)")
+    mc_replace_once(MIP_DATA_CONTENT
+        "    exchange.import_repair_time += std::chrono::duration<double>(\n        std::chrono::steady_clock::now() - start).count();\n"
+        "    exchange.import_repair_time +=\n        std::chrono::duration<double>(std::chrono::steady_clock::now() -\n                                      start).count() -\n        (exchange.adopt_time - adopt_before);\n"
+        "the repair time less its adoption (#87)")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 5 "HighsMipSolverData.cpp"
+        "the adoption timers (#87)")
+    mc_expect("${MIP_DATA_CONTENT}" "(adopt_imported - adopt_start)" 1 "HighsMipSolverData.cpp"
+        "the import time less its adoption (#87)")
+    mc_expect("${MIP_DATA_CONTENT}" "(exchange.adopt_time - adopt_imported)" 1 "HighsMipSolverData.cpp"
+        "the cutoff time less its adoption (#87)")
+    mc_expect("${MIP_DATA_CONTENT}" "(exchange.adopt_time - adopt_before)" 1 "HighsMipSolverData.cpp"
+        "the repair time less its adoption (#87)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the adoption timers (#87) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Adoption timers (#87) already in HighsMipSolverData.cpp, skipping")
 endif()

@@ -258,11 +258,16 @@ OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILI
 EXCHTIME_RE = re.compile(r"^exchtime\s+\d+\s+\S+\s+\S+\s+(\S+)\s+(\S+)$", re.MULTILINE)
 SETUP_RE = re.compile(r"^setup\s+(\S+)$", re.MULTILINE)
 SEARCH_RE = re.compile(r"^search\s+\d+\s+(\S+)$", re.MULTILINE)
+# The seconds a HiGHS worker's engine spent adopting the upper limit its
+# imports and cutoffs improved, in neither the overhead nor the exchtime
+# lines (a build from #87 on): `adopt <worker> <s>`.
+ADOPT_RE = re.compile(r"^adopt\s+\d+\s+(\S+)$", re.MULTILINE)
 # The race costs the overhead table reports, in its row order, each with
 # the format of its median and maximum.
 RACE_COSTS = (
     ("cutoff and import share", ".4%"),
     ("whole exchange share", ".4%"),
+    ("adoption share", ".4%"),
     ("setup (s)", ".3f"),
     ("time to search (s)", ".3f"),
 )
@@ -1315,7 +1320,9 @@ def parse_race_log(ph: ModuleType, path: str):
 def race_costs(path: str) -> dict[str, float]:
     """A race's costs, keyed as `RACE_COSTS`: its HiGHS workers' cutoff and
     import time as a share of their run time; every worker's whole exchange
-    time as a share of their thread time summed; its setup seconds; and its
+    time as a share of their thread time summed; their engines' adoption of
+    the limits imports and cutoffs improved as a share of their run time; its
+    setup seconds; and its
     time to search, until every HiGHS worker began its search or the race
     ended: the latest of their `search` times, the setup and the slowest
     presolve and pre-root chain together, a `-` (a worker that never began
@@ -1333,11 +1340,13 @@ def race_costs(path: str) -> dict[str, float]:
     whole = [tuple(map(float, m)) for m in EXCHTIME_RE.findall(text)]
     if (wall := sum(w for _, w in whole)) > 0:
         costs[RACE_COSTS[1][0]] = sum(t for t, _ in whole) / wall
+    if (adopt := ADOPT_RE.findall(text)) and run > 0:
+        costs[RACE_COSTS[2][0]] = sum(map(float, adopt)) / run
     if setup := SETUP_RE.search(text):
-        costs[RACE_COSTS[2][0]] = float(setup.group(1))
+        costs[RACE_COSTS[3][0]] = float(setup.group(1))
     run = RACE_TIME_RE.search(text)
     if (search := SEARCH_RE.findall(text)) and (run or "-" not in search):
-        costs[RACE_COSTS[3][0]] = max(
+        costs[RACE_COSTS[4][0]] = max(
             float(run.group(1)) if t == "-" else float(t) for t in search
         )
     return costs
@@ -1509,6 +1518,10 @@ def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
         "of their run time; the whole exchange (every worker's publishes with "
         "their checks, pool reads, cutoffs, imports and bound exchange, waits "
         "for a pool's lock included) as a share of the workers' thread time; "
+        "the HiGHS workers' adoption of the upper limits their imports and "
+        "cutoffs improved (HiGHS's propagation, reduced-cost fixing, objective "
+        "cliques and node pruning, as after its own incumbents; in neither "
+        "share before it) as a share of their run time; "
         "the race's setup, from its start until its workers start; and its "
         "time to search, from its start until every HiGHS worker began its "
         "search (presolve, setup, trivial heuristics and the mip-heuristics "

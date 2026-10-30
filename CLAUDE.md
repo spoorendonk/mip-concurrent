@@ -233,7 +233,7 @@ do not matter; staged and unstaged changes to tracked files do.
 - **Match references exactly.** When implementing from a paper (ReXi, Local-MIP, FJ, LNS literature), no shortcuts that change behaviour. Where the reference is ambiguous, take a reading, implement it, and record the ambiguity in a comment beside the code.
 - **Don't invent APIs.** Verify functions, options and callbacks exist in the pinned HiGHS before using them.
 - **Don't ignore type errors.** If clang-tidy flags something, fix the root cause — don't suppress.
-- **Performance matters.** Profile before micro-optimizing, but don't sacrifice perf for "clean code". Exchange overhead must stay far below 1% of solve time: the report's whole-exchange share, publishes, pool reads and lock waits included.
+- **Performance matters.** Profile before micro-optimizing, but don't sacrifice perf for "clean code". Exchange overhead must stay far below 1% of solve time: the report's whole-exchange share, publishes, pool reads and lock waits included. The engine's adoption of a limit an import or cutoff improved (HiGHS's propagation, objective cliques and node pruning, the same work as after its own incumbents) is its own adoption share, outside that budget; watch it, but it is not exchange overhead.
 
 ## Code Hygiene Bar
 

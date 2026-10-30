@@ -1422,14 +1422,16 @@ class RaceScoring(unittest.TestCase):
         # mik-250-20-75-4's without overhead lines; times to search, the
         # latest HiGHS worker's, 2.5 and 6 s on two and, on air05, whose
         # worker 1 never began its search, the race's 100 s; nothing on the
-        # killed race.
-        for inst, rows, whole, setup, search in (
+        # killed race.  Adoption shares (over the overhead lines' run time)
+        # 0.01 and 0.03 on two, cbs-cta's log from a build before them.
+        for inst, rows, whole, setup, search, adopt in (
             (
                 "30n20b8",
                 [(0.1, 0.4, 50), (0.0, 0.5, 50)],
                 [(0.2, 50), (0.8, 50)],
                 0.2,
                 [1.5, 2.5],
+                [0.5, 0.5],
             ),
             (
                 "air05",
@@ -1437,9 +1439,10 @@ class RaceScoring(unittest.TestCase):
                 [(1, 100), (3, 100)],
                 0.4,
                 [2.0, "-"],
+                [2, 4],
             ),
-            ("cbs-cta", [(2, 2, 100), (2, 2, 100)], [], None, []),
-            ("mik-250-20-75-4", [], [(4, 100), (4, 100)], 1.0, [6.0, 0.5]),
+            ("cbs-cta", [(2, 2, 100), (2, 2, 100)], [], None, [], []),
+            ("mik-250-20-75-4", [], [(4, 100), (4, 100)], 1.0, [6.0, 0.5], []),
         ):
             with open(
                 os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
@@ -1451,6 +1454,7 @@ class RaceScoring(unittest.TestCase):
                     for w, (c, i, r) in enumerate(rows)
                 )
                 f.writelines(f"search      {w} {t}\n" for w, t in enumerate(search))
+                f.writelines(f"adopt       {w} {t:.17g}\n" for w, t in enumerate(adopt))
                 f.writelines(
                     f"exchtime    {w} 0.001 0.002 {t:.17g} {wall:.17g}\n"
                     for w, (t, wall) in enumerate(whole)
@@ -1464,6 +1468,7 @@ class RaceScoring(unittest.TestCase):
             [
                 "cutoff and import share | 3 | 2.0000% | 4.0000%",
                 "whole exchange share | 3 | 2.0000% | 4.0000%",
+                "adoption share | 2 | 2.0000% | 3.0000%",
                 "setup (s) | 3 | 0.400 | 1.000",
                 "time to search (s) | 3 | 6.000 | 100.000",
             ],

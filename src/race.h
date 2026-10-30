@@ -249,6 +249,12 @@ struct ExchangeCounts {
     std::size_t polls = 0;
     double cutoff_s = 0.0;
     double import_s = 0.0;
+    // Seconds the engine spent adopting the upper limit an import or a
+    // cutoff improved (HiGHS: propagation, root reduced-cost fixing, the
+    // objective's cliques, pruning the node queue), the work it does after
+    // its own incumbents too, and which can cost far more than the exchange
+    // (#87).  In neither `cutoff_s` nor `import_s`, nor in `total_s`.
+    double adopt_s = 0.0;
     // Bound sharing (Stage 4), zero without it: columns' bounds this
     // worker handed to the bound pool, single lower or upper bounds from the pool
     // that tightened its global domain (an LNS worker: columns whose pooled

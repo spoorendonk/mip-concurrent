@@ -79,14 +79,15 @@ void print_workers(std::span<const mip_concurrent::WorkerResult> workers,
 }
 
 // Each worker's statistics, a line per worker and kind: each HiGHS worker's
-// exchange overhead and import repairs, then when each began its search, then every worker's
+// exchange overhead, import repairs and the engine's adoption of what it
+// imported, then when each began its search, then every worker's
 // whole exchange time, then with bound sharing each HiGHS worker's bounds and
 // the bound pool's statistics, then each LNS worker's neighbourhoods, then
 // every worker's CPU and wall time (the formats are in `kUsage`).
 void print_worker_stats(const mip_concurrent::RaceResult& race) {
     // Each HiGHS worker's exchange overhead: seconds applying the pool's
-    // cutoffs and importing, beside its run time, and its imports' repair
-    // LPs (see `ExchangeCounts`).
+    // cutoffs and importing, beside its run time, its imports' repair LPs,
+    // and the engine's adoption of the improved limits (see `ExchangeCounts`).
     for (std::size_t i = 0; i < race.workers.size(); ++i) {
         const mip_concurrent::WorkerResult& r = race.workers[i];
         if (r.kind == mip_concurrent::WorkerKind::kMip) {
@@ -94,6 +95,7 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
                          r.exchange.import_s, r.run_time_s);
             std::println("repair      {} {} {} {:.17g}", i, r.exchange.import_repairs,
                          r.exchange.import_repaired, r.exchange.import_repair_s);
+            std::println("adopt       {} {:.17g}", i, r.exchange.adopt_s);
         }
     }
     // Each HiGHS worker's start of search, counted from the race's start

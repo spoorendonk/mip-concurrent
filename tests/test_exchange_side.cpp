@@ -275,6 +275,7 @@ TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
     hook.import_repair_time = 0.125;
     hook.cutoff_time = 0.25;
     hook.import_time = 0.5;
+    hook.adopt_time = 0.75;
     const ExchangeCounts counts = side.finish(hook);
     REQUIRE(counts.published == 1);
     REQUIRE(counts.polls == 7);
@@ -286,4 +287,7 @@ TEST_CASE("the counts take what HiGHS recorded in the hook", "[exchange]") {
     REQUIRE(counts.import_repair_s == 0.125);
     REQUIRE(counts.cutoff_s == 0.25);
     REQUIRE(counts.import_s == 0.5);
+    REQUIRE(counts.adopt_s == 0.75);
+    // The engine's adoption is not the exchange's time.
+    REQUIRE(counts.total_s() == counts.cutoff_s + counts.import_s + counts.publish_s);
 }
