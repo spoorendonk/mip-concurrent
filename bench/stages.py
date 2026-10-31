@@ -21,8 +21,8 @@ at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
 bench/feature/instances.txt, chosen for the property each feature needs, at
 the same limit and seeds; and `final`, the 50 instances of
 bench/final/instances.txt (both lists and 30 drawn from MIPFEAS) at the same
-limit, seeds 0-2, each stage's main arm, Stage 1's ablations and Stage 4's
-bound-sharing ablation, run once at the last stage.
+limit, seeds 0-2, each stage's main arm, Stage 1's ablations, Stage 4's
+bound-sharing ablation and A/A twin, run once at the last stage.
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -217,8 +217,8 @@ SUITES = {
     # 0-2 (Simon, 2026-10-30), each stage's main arm, Stage 1's ablations,
     # Stage 4's bound-sharing ablation and the newest stage's A/A twin.  The
     # default questions (#63's and #67's arms) are settled by the tuning run
-    # (#86), and the race's no-exchange ablations are not repeated: the
-    # design cites ReXi's (Mexi & Rehfeldt, arXiv:2609.05954, Table 2) (#88).
+    # (#86), and Stage 4's no-exchange ablations (`stage4-nosolx`,
+    # `stage4-noexchange`) are not repeated: the design cites ReXi's (Mexi & Rehfeldt, arXiv:2609.05954, Table 2) (#88).
     # The earlier stages' arms are staged from their own builds first
     # (`check_unnamed_stages`).
     "final": {
@@ -2049,7 +2049,7 @@ def main() -> None:
             default="smoke",
             help="smoke: bench/smoke/instances.txt at 60 s; feature: "
             "bench/feature/instances.txt at 60 s; final: the 50 instances of "
-            "bench/final/instances.txt at 60 s and seeds 0-2, every stage's main arm (default: %(default)s)",
+            "bench/final/instances.txt at 60 s and seeds 0-2, #81's ten arms (default: %(default)s)",
         )
         s.add_argument("--output", help="results tree (default: the suite's)")
         s.add_argument(

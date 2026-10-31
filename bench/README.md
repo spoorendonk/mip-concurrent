@@ -4,7 +4,7 @@ Every stage is measured on the same **smoke benchmark**: the 10 MIPFEAS instance
 
 The smoke list hides most of what bound sharing and the heuristic workers change: it keeps instances HiGHS finds feasible within a second, with small files, still open at 60 s. The **feature list**, [`feature/instances.txt`](feature/instances.txt), holds 10 other MIPFEAS instances chosen for the property each feature needs (a late first incumbent, general integers with nonzero lower bounds, big-M rows over continuous columns, symmetry, more than 10⁵ columns, a proof within 60 s), measured the same way into a tree of its own (`--suite feature`, see [The feature list](#the-feature-list)).
 
-The **final run**, each stage's main arm, Stage 1's ablations and Stage 4's bound-sharing ablation on the 50 MIPFEAS instances of [`final/instances.txt`](final/instances.txt) (the smoke and feature lists and 30 drawn ones) at the smoke settings but seeds 0 to 2, runs once, at the last stage (see [The final run](#the-final-run-last-stage-only)).
+The **final run**, each stage's main arm, Stage 1's ablations, Stage 4's bound-sharing ablation and A/A twin on the 50 MIPFEAS instances of [`final/instances.txt`](final/instances.txt) (the smoke and feature lists and 30 drawn ones) at the smoke settings but seeds 0 to 2, runs once, at the last stage (see [The final run](#the-final-run-last-stage-only)).
 
 | arm | binary | options | threads | busy threads |
 |---|---|---|---|---|
