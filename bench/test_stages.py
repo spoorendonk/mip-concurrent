@@ -443,9 +443,6 @@ class DryRun(StagesCase):
                 "stage4",
                 "stage4-aa",
                 "stage4-nobounds",
-                "stage4-intbounds",
-                "stage4-importany",
-                "stage4-split7",
             ],
         )
         # Unnamed, the earlier stages' arms would be staged from today's
@@ -467,7 +464,7 @@ class DryRun(StagesCase):
         self.assertIn(
             "arms   " + " ".join(stages_py.SUITES["final"]["arms"]), proc.stdout
         )
-        self.assertEqual(proc.stdout.count("$ "), 2 * 13)  # at run_args' one seed
+        self.assertEqual(proc.stdout.count("$ "), 2 * 10)  # at run_args' one seed
 
     def test_unnamed_stages_skip_what_the_tree_has(self) -> None:
         # Named, or a twin of an arm in the tree, or the newest stage's: no refusal.
