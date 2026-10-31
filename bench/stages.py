@@ -21,8 +21,8 @@ at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
 bench/feature/instances.txt, chosen for the property each feature needs, at
 the same limit and seeds; and `final`, the 50 instances of
 bench/final/instances.txt (both lists and 30 drawn from MIPFEAS) at the same
-limit, seeds 0-2, each stage's main arm and its named ablations, run once at
-the last stage.
+limit, seeds 0-2, each stage's main arm, Stage 1's ablations and Stage 4's
+bound-sharing ablation, run once at the last stage.
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -2049,7 +2049,7 @@ def main() -> None:
             default="smoke",
             help="smoke: bench/smoke/instances.txt at 60 s; feature: "
             "bench/feature/instances.txt at 60 s; final: the 50 instances of "
-            "bench/final/instances.txt at 60 s, every stage (default: %(default)s)",
+            "bench/final/instances.txt at 60 s and seeds 0-2, every stage's main arm (default: %(default)s)",
         )
         s.add_argument("--output", help="results tree (default: the suite's)")
         s.add_argument(
@@ -2076,8 +2076,9 @@ def main() -> None:
         "--seeds",
         type=int,
         nargs="+",
-        help="interleaved per instance (default: the suite's; smoke and feature 0 1 2 3 4, "
-        "final 0 1 2)",
+        help="interleaved per instance (default: the suite's; smoke and feature "
+        f"{' '.join(map(str, SUITES['smoke']['seeds']))}, "
+        f"final {' '.join(map(str, SUITES['final']['seeds']))})",
     )
     run.add_argument(
         "--workers",

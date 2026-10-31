@@ -445,6 +445,7 @@ class DryRun(StagesCase):
                 "stage4-nobounds",
             ],
         )
+        self.assertEqual(stages_py.SUITES["final"]["seeds"], [0, 1, 2])
         # Unnamed, the earlier stages' arms would be staged from today's
         # build: refused before anything is staged, with the command that
         # stages the first of them from its own build.  A dry run, which
