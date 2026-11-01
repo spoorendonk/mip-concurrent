@@ -368,6 +368,16 @@ TEST_CASE("parse_args turns the seats' own local search off on request", "[cli]"
     CHECK(std::string_view(mip_concurrent::kUsage).contains("--no-seat-local-search"));
 }
 
+TEST_CASE("parse_args restores LocalMIP's best-only patience on request", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->local_mip_violation_patience);
+    const auto off = parse({"--no-local-mip-violation-patience", "m.mps"});
+    REQUIRE(off.has_value());
+    CHECK_FALSE(off->local_mip_violation_patience);
+    CHECK(std::string_view(mip_concurrent::kUsage).contains("--no-local-mip-violation-patience"));
+}
+
 TEST_CASE("parse_args makes the depth-first seats on request", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

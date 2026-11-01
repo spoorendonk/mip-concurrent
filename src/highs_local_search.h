@@ -41,7 +41,9 @@ namespace mip_concurrent {
 // - LocalMIP starts from HiGHS's incumbent, after FJ's, and counts only
 //   solutions better than it (SCIP's objective target, the cutoff); it stops
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
-//   nonzeros) of its effort without improving.
+//   nonzeros) of its effort without progress: neither a better solution nor
+//   its violated rows falling to at most 90% of their count when the counter
+//   last restarted (mip-heuristics' `local_mip_stall_ends_run`).
 // Our readings where the two differ:
 // - mip-heuristics' effort units (FJ steps, LocalMIP coefficient accesses)
 //   stand in for SCIP's.
@@ -49,9 +51,14 @@ namespace mip_concurrent {
 //   or every 500000 units of effort (`CALLBACK_EFFORT`), as HiGHS's FJ
 //   does, so below about 1950 nonzeros its stall limit is that, not
 //   `kFjStall` x nnz (and below about 490 its total).
-// - LocalMIP's patience restarts on a better solution of the call's own:
-//   it starts from the incumbent and searches below it, so that is SCIP's
-//   rule (the cutoff is its one violated row).
+// - LocalMIP's progress is SCIP's rule in both starts.  From the incumbent,
+//   whose one violated row is the cutoff, it is a better solution, which
+//   resets the count to 0, so only the objective counts from then on.  With
+//   no incumbent (FJ found nothing) the bound is infinite, and the 10% cuts
+//   in violated rows keep the run going while they fall.  mip-heuristics
+//   reads the 10% against the count at the counter's last restart, not the
+//   fewest seen, so a LocalMIP restart, which raises the count, must cut
+//   below that again.
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.
@@ -77,12 +84,18 @@ public:
 
     // The budget of one FJ call over a view of `nnz` nonzeros.
     [[nodiscard]] static HeuristicBudget fj_budget(std::size_t nnz);
+    // The budget of one LocalMIP call over a view of `size` nonzeros, the
+    // objective's included.  Without `violations` (the
+    // `--no-local-mip-violation-patience` ablation, the rule before #89) only
+    // a better solution restarts the patience, and a worker LocalMIP retires
+    // is rebuilt from the incumbent.
+    [[nodiscard]] static HeuristicBudget local_mip_budget(std::size_t size, bool violations = true);
 
     // `seed` is the worker's; `feastol` its `mip_feasibility_tolerance`,
     // `epsilon` HiGHS's `small_matrix_value`; `tree` what runs below the
-    // root.
+    // root; `violations` as `local_mip_budget`'s.
     SeatLocalSearch(int seed, double feastol, double epsilon,
-                    TreeLocalSearch tree = TreeLocalSearch::kBoth);
+                    TreeLocalSearch tree = TreeLocalSearch::kBoth, bool violations = true);
 
     [[nodiscard]] HighsLocalSearchHook hook();
 
@@ -118,6 +131,7 @@ private:
     double feastol_;
     double epsilon_;
     TreeLocalSearch tree_;
+    bool violations_;
 };
 
 }  // namespace mip_concurrent

@@ -286,6 +286,7 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
         config.exports_bounds = cli.dual_worker_exports || !config.dual_worker;
         config.reads_pool = cli.solution_exchange;
         config.repair_imports = cli.repair_imports;
+        config.local_mip_violation_patience = cli.local_mip_violation_patience;
         if (cli.bound_import_any) {
             config.bound_strengthening = 0.0;
         }

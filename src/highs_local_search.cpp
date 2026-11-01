@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace mip_concurrent {
@@ -56,19 +57,26 @@ std::size_t check_interval(std::size_t patience) {
     return std::max<std::size_t>(patience / 10, 1);
 }
 
-// A LocalMIP `run_until_stopped` budget that only `patience` of effort
-// without a better solution, the caller's stop or the terminator ends: no
-// ceiling on the run, a slot never rebuilt for staleness.
-HeuristicBudget patience_budget(std::size_t patience) {
-    constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
-    return HeuristicBudget{.total = kUnbounded,
-                           .per_worker = kUnbounded,
-                           .attempt_cap = check_interval(patience),
-                           .stale = patience,
-                           .worker_stale = kUnbounded};
-}
-
 }  // namespace
+
+// SCIP's single localsearch run: LocalMIP's patience counter, reset by a
+// better solution or by its violated rows falling to at most 90% of their
+// count at the last reset, crossing `kLocalMipPatience` x `size` ends the
+// run (mip-heuristics' `local_mip_stall_ends_run`), as do the caller's stop
+// and the terminator; no ceiling on the run.  At least 1, because 0 would
+// mean no gate.  Without `violations`, the patience is the slot's, effort
+// since the sink's best moved alone, and a worker is never retired for
+// staleness.
+HeuristicBudget SeatLocalSearch::local_mip_budget(std::size_t size, bool violations) {
+    const std::size_t patience = std::max<std::size_t>(kLocalMipPatience * size, 1);
+    HeuristicBudget budget = make_until_stopped_budget(check_interval(patience), patience);
+    if (violations) {
+        budget.local_mip_stall_ends_run = true;
+    } else {
+        std::swap(budget.stale, budget.worker_stale);
+    }
+    return budget;
+}
 
 // HiGHS's single FJ run: FJ's own stall counter, reset by a new low in
 // violated rows as well as by a better solution, crossing `kFjStall` x nnz,
@@ -83,8 +91,13 @@ HeuristicBudget SeatLocalSearch::fj_budget(std::size_t nnz) {
     return budget;
 }
 
-SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon, TreeLocalSearch tree)
-    : seed_(heuristic_base_seed(seed)), feastol_(feastol), epsilon_(epsilon), tree_(tree) {
+SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon, TreeLocalSearch tree,
+                                 bool violations)
+    : seed_(heuristic_base_seed(seed)),
+      feastol_(feastol),
+      epsilon_(epsilon),
+      tree_(tree),
+      violations_(violations) {
     quiet_.output_flag = false;
 }
 
@@ -182,7 +195,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
         return true;
     };
     static_cast<void>(local_mip::run_until_stopped(
-        view, patience_budget(kLocalMipPatience * (view.nnz + objective_nnz)), exec,
+        view, local_mip_budget(view.nnz + objective_nnz, violations_), exec,
         /*worker=*/0, from_incumbent, sink));
 }
 

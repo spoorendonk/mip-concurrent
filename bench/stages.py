@@ -122,6 +122,9 @@ STAGE_ARMS = {
     "stage4-lnsext": ("--lns-extended-operators",),
     # mip-concurrent #53: depth-first-like seats with their own child rules.
     "stage4-dfs": ("--dfs-seats",),
+    # mip-concurrent #89: the seats' LocalMIP patience before SCIP's 10% cut
+    # in violated rows counted as progress.
+    "stage4-lmbest": ("--no-local-mip-violation-patience",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -164,6 +167,7 @@ COMPARISONS = (
     ("stage4-repair", "stage4"),
     ("stage4-lnsext", "stage4"),
     ("stage4-dfs", "stage4"),
+    ("stage4", "stage4-lmbest"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes

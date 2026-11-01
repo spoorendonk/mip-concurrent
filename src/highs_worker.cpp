@@ -395,7 +395,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     // FJ and LocalMIP at the roots and in the tree, as the config's
     // `mip_local_search_freq` asks (none by HiGHS's default).
     SeatLocalSearch local_search(config.seed, highs.getOptions().mip_feasibility_tolerance,
-                                 highs.getOptions().small_matrix_value, config.tree_local_search);
+                                 highs.getOptions().small_matrix_value, config.tree_local_search,
+                                 config.local_mip_violation_patience);
     highs.setLocalSearchHook(local_search.hook());
     // The race's stop reaches a running call inside its attempts, before the
     // terminator's poll between them.

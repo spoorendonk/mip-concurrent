@@ -209,6 +209,8 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
         cli.permute_rows = false;
     } else if (arg == "--no-seat-local-search") {
         cli.seat_local_search = false;
+    } else if (arg == "--no-local-mip-violation-patience") {
+        cli.local_mip_violation_patience = false;
     } else if (arg == "--dfs-seats") {
         cli.dfs_seats = true;
     } else if (arg == "--no-heuristic-presolve") {

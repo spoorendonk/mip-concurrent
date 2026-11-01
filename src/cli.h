@@ -22,6 +22,7 @@ inline constexpr std::string_view kUsage =
     "                      [--confine-dual-reductions] [--dual-worker-import-only]\n"
     "                      [--import-tries n] [--repair-imports]\n"
     "                      [--no-permute-rows] [--no-seat-local-search] [--dfs-seats]\n"
+    "                      [--no-local-mip-violation-patience]\n"
     "                      [--no-heuristic-presolve] [--crossover-restarts]\n"
     "                      [--no-lns-least-violated-start]\n"
     "                      [--lns-time-limit s] [--lns-min-improve r] [--lns-live-cutoff]\n"
@@ -105,7 +106,12 @@ inline constexpr std::string_view kUsage =
     "                  node, and the feasibility and periodic seats also every 20\n"
     "                  levels of the tree, as SCIP's B&B seats do (HiGHS's\n"
     "                  mip_local_search_freq)\n"
-    "  --dfs-seats     the fast-branching and heuristic-heavy seats search\n"
+    "  --no-local-mip-violation-patience\n"
+    "                  the HiGHS workers' LocalMIP counts only a better solution\n"
+    "                  as progress (default: also a 10% cut in its violated\n"
+    "                  rows, as SCIP's localsearch, so a run with no incumbent\n"
+    "                  goes on while its violations fall)\n"
+    "  --dfs-seats    the fast-branching and heuristic-heavy seats search\n"
     "                  depth-first-like, each with its own child rule (HiGHS's\n"
     "                  mip_best_bound_interval and mip_child_selection); by\n"
     "                  default every seat selects nodes and children as HiGHS does\n"
@@ -262,6 +268,8 @@ struct CliArgs {
     // Whether the HiGHS workers run FJ and LocalMIP in their own searches
     // as their seats ask (#66); off, none does.
     bool seat_local_search = true;
+    // Each HiGHS worker's `WorkerConfig::local_mip_violation_patience`.
+    bool local_mip_violation_patience = true;
     // Whether the seats of `kDfsSeats` search depth-first-like (#53).
     bool dfs_seats = false;
     bool help = false;

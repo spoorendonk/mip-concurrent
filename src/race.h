@@ -157,6 +157,11 @@ struct WorkerConfig {
     std::vector<OptionSetting> options;
     // A MIP worker's FJ and LocalMIP below the root (see `TreeLocalSearch`).
     TreeLocalSearch tree_local_search = TreeLocalSearch::kBoth;
+    // Whether a MIP worker's LocalMIP also counts a 10% cut in its violated
+    // rows as progress, as SCIP's localsearch does (#89; see
+    // `SeatLocalSearch`).  Off, only a better solution counts: the
+    // `--no-local-mip-violation-patience` ablation.
+    bool local_mip_violation_patience = true;
     // The worker's own log file; empty turns its output off.
     std::string log_file;
     // Whether this is the race's one MIP worker allowed dual reductions and

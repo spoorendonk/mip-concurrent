@@ -11,6 +11,7 @@
 #include "highs_local_search.h"
 #include "highs_worker.h"
 #include "instances.h"
+#include "local_mip.h"
 #include "race.h"
 #include "small_models.h"
 #include "solution_sink.h"
@@ -259,6 +260,138 @@ TEST_CASE("SeatLocalSearch's FJ stops at HiGHS's FJ limits", "[highs][local-sear
     CHECK(budget.total == std::numeric_limits<std::size_t>::max());
     CHECK(SeatLocalSearch::fj_budget(0).worker_stale == 1);
     CHECK(SeatLocalSearch::fj_budget(0).per_worker == 1);
+}
+
+TEST_CASE("SeatLocalSearch's LocalMIP stops at SCIP's localsearch limit", "[highs][local-search]") {
+    // heur_localsearch.c: maxeffortfac x (nnz + objective nonzeros) without
+    // progress ends the one run, and nothing else does.
+    constexpr std::size_t kSize = 1000;
+    constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
+    const auto budget = SeatLocalSearch::local_mip_budget(kSize);
+    CHECK(budget.worker_stale == kSize * SeatLocalSearch::kLocalMipPatience);
+    CHECK(budget.local_mip_stall_ends_run);
+    CHECK(budget.stale == kUnbounded);
+    CHECK(budget.per_worker == kUnbounded);
+    CHECK(budget.total == kUnbounded);
+    CHECK(SeatLocalSearch::local_mip_budget(0).worker_stale == 1);
+
+    // The ablation: the same patience, on the slot's effort since the
+    // sink's best moved, with retired workers rebuilt.
+    const auto before = SeatLocalSearch::local_mip_budget(kSize, /*violations=*/false);
+    CHECK(before.stale == kSize * SeatLocalSearch::kLocalMipPatience);
+    CHECK(before.worker_stale == kUnbounded);
+    CHECK_FALSE(before.local_mip_stall_ends_run);
+    CHECK(before.attempt_cap == budget.attempt_cap);
+}
+
+namespace {
+
+// minimise sum x  s.t.  x_i >= 1, x binary: from zero every LocalMIP move
+// fixes one violated row, so its violations fall all the way to the one
+// feasible point, all ones.
+HighsLp falling_violations_model(HighsInt n) {
+    HighsLp lp;
+    lp.num_col_ = n;
+    lp.num_row_ = n;
+    lp.col_cost_.assign(n, 1.0);
+    lp.col_lower_.assign(n, 0.0);
+    lp.col_upper_.assign(n, 1.0);
+    lp.integrality_.assign(n, HighsVarType::kInteger);
+    lp.row_lower_.assign(n, 1.0);
+    lp.row_upper_.assign(n, kHighsInf);
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = n;
+    lp.a_matrix_.num_row_ = n;
+    lp.a_matrix_.start_.resize(n + 1);
+    for (HighsInt j = 0; j <= n; ++j) {
+        lp.a_matrix_.start_[j] = j;
+    }
+    lp.a_matrix_.index_.resize(n);
+    for (HighsInt j = 0; j < n; ++j) {
+        lp.a_matrix_.index_[j] = j;
+    }
+    lp.a_matrix_.value_.assign(n, 1.0);
+    return lp;
+}
+
+// Keeps the first solution and stops the run there, as the seat's LocalMIP
+// stops at its first better solution.
+class FirstSolution final : public SolutionSink {
+public:
+    FirstSolution(const ProblemView& view, std::atomic<bool>& stop)
+        : SolutionSink(*view.integrality, 0), stop_(stop) {}
+    std::vector<double> first;
+
+protected:
+    void on_accept(double /*objective*/, const std::vector<double>& solution, int /*source*/,
+                   const WorkerTrace& /*trace*/, size_t /*effort_at*/) override {
+        if (first.empty()) {
+            first = solution;
+            stop_.store(true);
+        }
+    }
+
+private:
+    std::atomic<bool>& stop_;
+};
+
+}  // namespace
+
+TEST_CASE("SeatLocalSearch's LocalMIP with no incumbent runs on while violations fall",
+          "[highs][local-search]") {
+    // A root where FJ found nothing (#89): no incumbent, so the bound to
+    // beat is infinite, and the zero start violates every row.  The run is
+    // the seat's budget over a size whose patience is a quarter of the
+    // effort to the first solution or less.
+    constexpr HighsInt kRows = 4096;
+    const HighsLp model = falling_violations_model(kRows);
+    ProblemStorage storage;
+    const auto view = make_problem(model, storage, kFeasTol, kSmallMatrixValue);
+    REQUIRE(view.has_value());
+    HighsOptions quiet;
+    quiet.output_flag = false;
+    std::atomic<bool> stop{false};
+    const ExecutionContext exec{.num_workers = 1,
+                                .base_seed = heuristic_base_seed(0),
+                                .deadline = {},
+                                .log_options = quiet.log_options,
+                                .terminator = [] { return false; },
+                                .stop = &stop};
+    const RestartSource zero = [](Rng& /*rng*/, std::vector<double>& out) {
+        out.assign(kRows, 0.0);
+        return true;
+    };
+    struct Run {
+        std::size_t effort = 0;
+        std::vector<double> first;
+    };
+    const auto run = [&](const HeuristicBudget& budget) {
+        stop.store(false);
+        FirstSolution sink(*view, stop);
+        const std::size_t effort =
+            local_mip::run_until_stopped(*view, budget, exec, /*worker=*/0, zero, sink);
+        return Run{.effort = effort, .first = std::move(sink.first)};
+    };
+
+    // The effort to the first solution with a patience far beyond it.
+    const Run calibrate = run(SeatLocalSearch::local_mip_budget(std::size_t{1} << 40));
+    REQUIRE_FALSE(calibrate.first.empty());
+    const std::size_t size = calibrate.effort / 4 / SeatLocalSearch::kLocalMipPatience;
+    REQUIRE(size > 0);
+    const HeuristicBudget budget = SeatLocalSearch::local_mip_budget(size);
+    const std::size_t patience = budget.worker_stale;
+
+    SECTION("the seat's rule: the run goes on past one patience to a solution") {
+        const Run seat = run(budget);
+        CHECK(seat.effort > 2 * patience);
+        REQUIRE_FALSE(seat.first.empty());
+        CHECK(is_feasible(model, seat.first));
+    }
+    SECTION("the rule before #89, a new best only: the run ends at one patience") {
+        const Run old = run(SeatLocalSearch::local_mip_budget(size, /*violations=*/false));
+        CHECK(old.effort < 2 * patience);
+        CHECK(old.first.empty());
+    }
 }
 
 TEST_CASE("SeatLocalSearch's FJ finds a root solution from scratch", "[highs][local-search]") {
