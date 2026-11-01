@@ -1189,16 +1189,16 @@ endif()
 #     out (a doubleton equation, x = a * y + b) is removed here, and a
 #     pooled bound on it is dropped.  SCIP's prop_sync maps such a bound
 #     onto the partner through SCIPvarGetProbvarBound.  HiGHS's
-#     DoubletonEquation postsolve record would allow the same, but every
-#     exporting seat runs the same presolve rules, so a column one seat
-#     substitutes out is almost always substituted out in every exporter
-#     (the exceptions: a seat's row permutation changing which column a
-#     doubleton eliminates, and a restart's presolve over one seat's
-#     tightened domain), and export covers kept columns only, as SCIP's
-#     globalbnd handler covers active variables only.  In practice no
-#     pooled bound reaches such a column: an implementation measured 0 of
+#     DoubletonEquation postsolve record would allow the same.  Export
+#     covers kept columns only, as SCIP's globalbnd handler covers active
+#     variables only, and the exporters' presolves mostly substitute out
+#     the same columns.  They can differ: the dual worker keeps the strong
+#     dual reductions, each seat permutes its rows, and a restart presolves
+#     over one seat's tightened domain.  So a pooled bound on such a column
+#     is possible, but rare in practice: an implementation measured 0 of
 #     41909 import tightenings through a partner on the smoke list (seed 0,
-#     60 s, issue #91).  Revisit if exporters stop sharing presolve rules.
+#     60 s, default seats, issue #91).  Revisit if the exporters' presolves
+#     diverge further (per-seat presolve diversification).
 #   - #28: exports the global bounds of mapped original columns after
 #     presolve (runSetup), after the root node (on entering the main
 #     loop) and once per main-loop iteration (in resetGlobalDomain, before the
