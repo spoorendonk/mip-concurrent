@@ -43,7 +43,9 @@ namespace mip_concurrent {
 //   at the first, or after `kLocalMipPatience` x (nnz + the objective's
 //   nonzeros) of its effort without progress: neither a better solution nor
 //   its violated rows falling to at most 90% of their count when the counter
-//   last restarted (mip-heuristics' `local_mip_stall_ends_run`).
+//   last restarted (mip-heuristics' `local_mip_stall_ends_run`).  It is one
+//   run, as SCIP's: a worker that retires for any reason (that patience, or
+//   its feasible random walks used up) ends the call, never rebuilt.
 // Our readings where the two differ:
 // - mip-heuristics' effort units (FJ steps, LocalMIP coefficient accesses)
 //   stand in for SCIP's.

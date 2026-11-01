@@ -381,17 +381,16 @@ TEST_CASE("SeatLocalSearch's LocalMIP with no incumbent runs on while violations
     const HeuristicBudget budget = SeatLocalSearch::local_mip_budget(size);
     const std::size_t patience = budget.worker_stale;
 
-    SECTION("the seat's rule: the run goes on past one patience to a solution") {
-        const Run seat = run(budget);
-        CHECK(seat.effort > 2 * patience);
-        REQUIRE_FALSE(seat.first.empty());
-        CHECK(is_feasible(model, seat.first));
-    }
-    SECTION("the rule before #89, a new best only: the run ends at one patience") {
-        const Run old = run(SeatLocalSearch::local_mip_budget(size, /*violations=*/false));
-        CHECK(old.effort < 2 * patience);
-        CHECK(old.first.empty());
-    }
+    // No SECTIONs: Catch2 would rerun the calibration once per section.
+    // The seat's rule: the run goes on past one patience to a solution.
+    const Run seat = run(budget);
+    CHECK(seat.effort > 2 * patience);
+    REQUIRE_FALSE(seat.first.empty());
+    CHECK(is_feasible(model, seat.first));
+    // The rule before #89, a new best only: the run ends at one patience.
+    const Run old = run(SeatLocalSearch::local_mip_budget(size, /*violations=*/false));
+    CHECK(old.effort < 2 * patience);
+    CHECK(old.first.empty());
 }
 
 TEST_CASE("SeatLocalSearch's FJ finds a root solution from scratch", "[highs][local-search]") {

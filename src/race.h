@@ -159,8 +159,10 @@ struct WorkerConfig {
     TreeLocalSearch tree_local_search = TreeLocalSearch::kBoth;
     // Whether a MIP worker's LocalMIP also counts a 10% cut in its violated
     // rows as progress, as SCIP's localsearch does (#89; see
-    // `SeatLocalSearch`).  Off, only a better solution counts: the
-    // `--no-local-mip-violation-patience` ablation.
+    // `SeatLocalSearch`), in one run that a retired worker ends.  Off, only
+    // a better solution counts and a retired worker is rebuilt from the
+    // incumbent: the `--no-local-mip-violation-patience` ablation, the rule
+    // before #89.
     bool local_mip_violation_patience = true;
     // The worker's own log file; empty turns its output off.
     std::string log_file;
