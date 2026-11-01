@@ -1185,6 +1185,18 @@ endif()
 #     MIP solver rebuilds the inverse of `origColIndex` (original to reduced
 #     column; HiGHS's own lookup is a linear search) in every runSetup, so
 #     after presolve and each restart.
+#   - #91, a deliberate deviation from SCIP: a column presolve substitutes
+#     out (a doubleton equation, x = a * y + b) is removed here, and a
+#     pooled bound on it is dropped.  SCIP's prop_sync maps such a bound
+#     onto the partner through SCIPvarGetProbvarBound.  HiGHS's
+#     DoubletonEquation postsolve record would allow the same, but every
+#     exporting seat runs the same confined presolve: a column one seat
+#     substitutes out is substituted out in every exporter, and export
+#     covers kept columns only, as SCIP's globalbnd handler covers active
+#     variables only.  So no pooled bound reaches such a column.  An
+#     implementation measured 0 of 41909 import tightenings through a
+#     partner on the smoke list (seed 0, 60 s, issue #91).  Revisit if
+#     exporters stop sharing one presolve.
 #   - #28: exports the global bounds of mapped original columns after
 #     presolve (runSetup), after the root node (on entering the main
 #     loop) and once per main-loop iteration (in resetGlobalDomain, before the
