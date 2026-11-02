@@ -55,25 +55,37 @@ HighsModelStatus side_solve(const HighsLp& relaxation, RootLpSolver solver,
 }
 
 // `basis`, set on a fresh LP solve of `model`'s relaxation, is optimal at
-// once, at its own objective.
+// once, at its own objective.  The solve runs on a thread of its own; the
+// checks run here, so a failure reports instead of terminating.
 void check_optimal_basis(const HighsLp& model, const RootLpBasis& basis) {
+    HighsStatus set = HighsStatus::kError;
+    HighsStatus ran = HighsStatus::kError;
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    HighsInt iterations = -1;
+    double objective = 0.0;
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("presolve", "off");
-        REQUIRE(highs.passModel(relaxation(model)) != HighsStatus::kError);
+        if (highs.passModel(relaxation(model)) == HighsStatus::kError) {
+            return;
+        }
         HighsBasis warm;
         warm.col_status = basis.col_status;
         warm.row_status = basis.row_status;
         warm.valid = true;
-        REQUIRE(highs.setBasis(warm) == HighsStatus::kOk);
-        REQUIRE(highs.run() == HighsStatus::kOk);
-        REQUIRE(highs.getModelStatus() == HighsModelStatus::kOptimal);
-        CHECK(highs.getInfo().simplex_iteration_count <= 5);
-        const double objective = highs.getInfo().objective_function_value;
-        CHECK(std::abs(objective - basis.objective) <= 1e-6 * (1.0 + std::abs(objective)));
+        set = highs.setBasis(warm);
+        ran = highs.run();
+        status = highs.getModelStatus();
+        iterations = highs.getInfo().simplex_iteration_count;
+        objective = highs.getInfo().objective_function_value;
     }).join();
+    REQUIRE(set == HighsStatus::kOk);
+    REQUIRE(ran == HighsStatus::kOk);
+    REQUIRE(status == HighsModelStatus::kOptimal);
+    CHECK(iterations <= 5);
+    CHECK(std::abs(objective - basis.objective) <= 1e-6 * (1.0 + std::abs(objective)));
 }
 
 }  // namespace
@@ -115,7 +127,9 @@ TEST_CASE("a stop before the side race ends both solves without a result", "[rac
     RootLpSlot slot;
     std::stop_source stop;
     stop.request_stop();
-    const auto end = race_root_lp(read("egout"), stop.get_token(), slot);
+    // gesa2, which LP presolve does not solve outright: each solve's first
+    // poll inside the solver ends it.
+    const auto end = race_root_lp(read("gesa2"), stop.get_token(), slot);
     CHECK(end.ipx == HighsModelStatus::kInterrupt);
     CHECK(end.pdlp == HighsModelStatus::kInterrupt);
     CHECK(slot.state() == RootLpSlot::State::kEmpty);

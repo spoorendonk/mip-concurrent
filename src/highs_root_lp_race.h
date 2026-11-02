@@ -68,7 +68,8 @@ enum class RootLpSolver : std::uint8_t { kIpx, kPdlp };
 HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solver,
                                     const std::function<bool()>& stop, RootLpSlot& slot);
 
-// How each side solve of a race ended.
+// How each side solve of a race ended.  Each field is written by its side's thread alone and read
+// by the race's caller after `race_root_lp` has joined both, which orders the two.
 struct RootLpRaceEnd {
     HighsModelStatus ipx = HighsModelStatus::kNotset;
     HighsModelStatus pdlp = HighsModelStatus::kNotset;
@@ -76,7 +77,9 @@ struct RootLpRaceEnd {
 
 // The side race on `model`'s LP relaxation: both side solves, each on a thread of its own, until
 // both have ended; then `slot` is closed.  `stop` ends both; the caller requests it when the race
-// is over for it (the MIP's own stop, or every seat past its root).
+// is over for it (the MIP's own stop, or every seat past its root).  `model` has no semi-continuous
+// or semi-integer column (`to_original_model` refuses them): dropping its integrality would turn
+// such a column's {0} ∪ [l, u] into [l, u], which is no relaxation.
 RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlot& slot);
 
 }  // namespace mip_concurrent

@@ -61,9 +61,11 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
     // tolerance, do (egout's do).  PDLP's kUnknown, an optimal answer HiGHS
     // demotes on its own tolerance check (gesa2's large costs), is a point
     // as good to start from.
-    if (solver == RootLpSolver::kPdlp && !stopped &&
+    // Polled afresh before each further step: presolve and postsolve are not
+    // polled, and a slot claimed meanwhile makes the step wasted work.
+    if (solver == RootLpSolver::kPdlp &&
         (status == HighsModelStatus::kOptimal || status == HighsModelStatus::kUnknown) &&
-        highs.getSolution().value_valid && !highs.getBasis().valid) {
+        highs.getSolution().value_valid && !highs.getBasis().valid && !poll()) {
         HighsSolution point = highs.getSolution();
         point.dual_valid = false;
         (void)highs.crossover(point);
@@ -71,7 +73,7 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
         // Crossover from a primal point alone ends imprecise (kUnknown) with
         // a valid basis: the simplex cleans it up from there, as HiGHS does
         // after an imprecise IPM.
-        if (status != HighsModelStatus::kOptimal && highs.getBasis().valid && !stopped &&
+        if (status != HighsModelStatus::kOptimal && highs.getBasis().valid && !poll() &&
             set_option(highs, "solver", kSimplexString)) {
             (void)highs.run();
             status = highs.getModelStatus();
@@ -95,6 +97,12 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
     HighsLp relaxation = model;
     relaxation.integrality_.clear();
     const std::function<bool()> stopped = [&stop] { return stop.stop_requested(); };
+    // Closes the slot on every way out, a thread that failed to start included,
+    // after both solves are joined (the block below ends first).
+    struct Closer {
+        RootLpSlot& slot;
+        ~Closer() { slot.close(); }
+    } const closer{slot};
     RootLpRaceEnd end;
     {
         const std::jthread ipx(
@@ -102,7 +110,6 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
         const std::jthread pdlp(
             [&] { end.pdlp = solve_root_lp_side(relaxation, RootLpSolver::kPdlp, stopped, slot); });
     }
-    slot.close();
     return end;
 }
 
