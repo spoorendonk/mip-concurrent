@@ -385,11 +385,13 @@ void drop_heuristic_workers(std::vector<WorkerConfig>& configs) {
     });
 }
 
-void early_fj_worker(std::vector<WorkerConfig>& configs) {
+bool early_fj_worker(std::vector<WorkerConfig>& configs) {
     const auto first = std::ranges::find(configs, WorkerKind::kLocalMip, &WorkerConfig::kind);
-    if (first != configs.end()) {
-        first->kind = WorkerKind::kFj;
+    if (first == configs.end()) {
+        return false;
     }
+    first->kind = WorkerKind::kFj;
+    return true;
 }
 
 double thread_memory_mb(double rows, double cols, double nonzeros) {

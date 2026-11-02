@@ -125,8 +125,9 @@ STAGE_ARMS = {
     # mip-concurrent #89: the seats' LocalMIP patience before SCIP's 10% cut
     # in violated rows counted as progress.
     "stage4-lmbest": ("--no-local-mip-violation-patience",),
-    # mip-concurrent #92: FJ on the original model while the seats presolve
-    # (cuOpt's early FJ), on the first LocalMIP entry's thread.
+    # mip-concurrent #92: FJ while the seats presolve (cuOpt's early FJ), on
+    # the first LocalMIP entry's thread, which then runs LocalMIP from a
+    # perturbed start.
     "stage4-earlyfj": ("--early-fj",),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with

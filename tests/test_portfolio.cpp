@@ -406,7 +406,7 @@ TEST_CASE("early FJ turns the first LocalMIP worker alone into an FJ worker", "[
     REQUIRE(portfolio.has_value());
     std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 6, 7);
     const std::vector<WorkerConfig> seats = configs;
-    mip_concurrent::early_fj_worker(configs);
+    CHECK(mip_concurrent::early_fj_worker(configs));
     REQUIRE(configs.size() == seats.size());
     CHECK(configs[2].kind == WorkerKind::kFj);
     CHECK(configs[2].name == "m");
@@ -418,7 +418,7 @@ TEST_CASE("early FJ turns the first LocalMIP worker alone into an FJ worker", "[
     }
 
     std::vector<WorkerConfig> none = mip_concurrent::assign_seats(*portfolio, 2, 0);
-    mip_concurrent::early_fj_worker(none);
+    CHECK_FALSE(mip_concurrent::early_fj_worker(none));
     CHECK(none[0].kind == WorkerKind::kMip);
     CHECK(none[1].kind == WorkerKind::kLns);
 }
