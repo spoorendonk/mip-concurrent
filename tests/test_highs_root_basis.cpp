@@ -160,68 +160,94 @@ TEST_CASE("the stop poll ends an LP solve with kInterrupt", "[highs][root-basis]
     CHECK(stopped.iterations < free.iterations);
 }
 
-TEST_CASE("cuPDLP-C stops on the instance's simplex terminator", "[highs][root-basis]") {
+TEST_CASE("cuPDLP-C stops on the simplex terminator, set from another thread",
+          "[highs][root-basis]") {
     const HighsLp lp = relaxation(read("egout"));
-    std::atomic<HighsModelStatus> record{HighsModelStatus::kHighsInterrupt};
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
     HighsModelStatus status = HighsModelStatus::kNotset;
-    HighsInt iterations = -1;
+    std::int64_t polls = 0;
+    std::int64_t polls_at_stop = 0;
     std::jthread([&] {
         HighsTerminator terminator;
         terminator.initialise(1, 0, &record);
+        // The 3rd termination check has another thread terminate the
+        // instance, as the race's stop does, and waits for it: the next
+        // check must see it.
+        const std::function<bool()> poll = [&] {
+            if (++polls == 3) {
+                std::jthread([&] { terminator.terminate(); }).join();
+                polls_at_stop = polls;
+            }
+            return false;
+        };
         Highs highs;
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("solver", "pdlp");
         highs.setOptionValue("presolve", "off");
         highs.setSimplexTerminator(&terminator);
+        highs.setStopPoll(&poll);
         REQUIRE(highs.passModel(lp) != HighsStatus::kError);
         (void)highs.run();
         status = highs.getModelStatus();
-        iterations = highs.getInfo().pdlp_iteration_count;
     }).join();
     CHECK(status == HighsModelStatus::kInterrupt);
-    CHECK(iterations <= 1);  // its first termination check
+    CHECK(polls_at_stop == 3);
+    CHECK(polls <= polls_at_stop + 1);
 }
 
-TEST_CASE("a seat's first root LP takes the hook's basis", "[highs][root-basis]") {
-    const char* name = GENERATE("egout", "bell5", "gesa2");
-    const Presolve presolve = GENERATE(Presolve{"default", "on", 0}, Presolve{"off", "off", 0},
-                                       Presolve{"fast", "on", 114688});
-    INFO(name << ", presolve " << presolve.name);
+namespace {
+
+// The hook's three cases against a cold root, for `name` under each presolve
+// option, the original LP's optimal basis solved once.
+void check_root_basis(const char* name) {
     const HighsLp model = read(name);
     const HighsBasis basis = optimal_basis(relaxation(model));
+    for (const Presolve& presolve : {Presolve{"default", "on", 0}, Presolve{"off", "off", 0},
+                                     Presolve{"fast", "on", 114688}}) {
+        INFO(name << ", presolve " << presolve.name);
+        const RootRun cold = solve_root(model, presolve, basis, -1);
+        CHECK(cold.hook.armed == 1);
+        CHECK(cold.hook.taken == 0);
+        CHECK(cold.hook.stops == 0);
+        REQUIRE(std::isfinite(cold.hook.lp_objective));
+        // The basis is optimal for the original model's LP; the seat's root
+        // LP is that LP under the bounds its setup has tightened.  On egout
+        // without presolve those bounds leave the cold solve 6 iterations,
+        // and the original LP's optimal basis, primal infeasible under them,
+        // takes 28 (a plain solve of the original LP takes 83 cold and 0 from
+        // it).  There the hook can only promise the objective.
+        const bool bounded = !(std::string(name) == "egout" && std::string(presolve.name) == "off");
+        const double tolerance = 1e-6 * (1.0 + std::abs(cold.hook.lp_objective));
 
-    const RootRun cold = solve_root(model, presolve, basis, -1);
-    CHECK(cold.hook.armed == 1);
-    CHECK(cold.hook.taken == 0);
-    CHECK(cold.hook.stops == 0);
-    REQUIRE(std::isfinite(cold.hook.lp_objective));
-    // The basis is optimal for the original model's LP; the seat's root LP
-    // is that LP under the bounds its setup has tightened.  On egout without
-    // presolve those bounds leave the cold solve 6 iterations, and the
-    // original LP's optimal basis, primal infeasible under them, takes 28
-    // (a plain solve of the original LP takes 83 cold and 0 from it).  There
-    // the hook can only promise the objective.
-    const bool bounded = !(std::string(name) == "egout" && std::string(presolve.name) == "off");
-    const double tolerance = 1e-6 * (1.0 + std::abs(cold.hook.lp_objective));
+        // Ready before the root LP: set before its solve.
+        const RootRun before = solve_root(model, presolve, basis, 1);
+        CHECK(before.hook.armed == 1);
+        CHECK(before.hook.taken == 1);
+        CHECK(before.hook.stops == 0);
+        CHECK(std::abs(before.hook.lp_objective - cold.hook.lp_objective) <= tolerance);
+        CHECK((!bounded || before.hook.lp_iterations <= cold.hook.lp_iterations));
 
-    // Ready before the root LP: set before its solve.
-    const RootRun before = solve_root(model, presolve, basis, 1);
-    CHECK(before.hook.armed == 1);
-    CHECK(before.hook.taken == 1);
-    CHECK(before.hook.stops == 0);
-    CHECK(std::abs(before.hook.lp_objective - cold.hook.lp_objective) <= tolerance);
-    CHECK((!bounded || before.hook.lp_iterations <= cold.hook.lp_iterations));
+        // Ready during the root LP: its simplex stops and solves again.
+        const RootRun during = solve_root(model, presolve, basis, 3);
+        CHECK(during.hook.armed == 1);
+        CHECK(during.hook.taken == 1);
+        CHECK(during.hook.stops == 1);
+        CHECK(std::abs(during.hook.lp_objective - cold.hook.lp_objective) <= tolerance);
+        CHECK((!bounded || during.hook.lp_iterations <= cold.hook.lp_iterations));
 
-    // Ready during the root LP: its simplex stops and solves again.
-    const RootRun during = solve_root(model, presolve, basis, 3);
-    CHECK(during.hook.armed == 1);
-    CHECK(during.hook.taken == 1);
-    CHECK(during.hook.stops == 1);
-    CHECK(std::abs(during.hook.lp_objective - cold.hook.lp_objective) <= tolerance);
-    CHECK((!bounded || during.hook.lp_iterations <= cold.hook.lp_iterations));
+        // Never ready: the root LP of a run without the hook.
+        const RootRun off = solve_root(model, presolve, basis, 0);
+        CHECK(off.hook.armed == 0);
+        CHECK(off.root_lp == cold.root_lp);
+    }
+}
 
-    // Never ready: the root LP of a run without the hook.
-    const RootRun off = solve_root(model, presolve, basis, 0);
-    CHECK(off.hook.armed == 0);
-    CHECK(off.root_lp == cold.root_lp);
+}  // namespace
+
+TEST_CASE("a seat's first root LP takes the hook's basis", "[highs][root-basis]") {
+    check_root_basis(GENERATE("egout", "bell5"));
+}
+
+TEST_CASE("a seat's first root LP takes the hook's basis on gesa2", "[highs][root-basis]") {
+    check_root_basis("gesa2");
 }

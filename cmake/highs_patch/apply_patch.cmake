@@ -2585,9 +2585,13 @@ if(_found EQUAL -1)
 // make it true, and the solver thread polls it before that LP and, while the
 // LP's simplex runs, at each bailout check, stopping the simplex once it is
 // true.  `take` fills the original model's column and row statuses and
-// returns false for none.  Empty functions turn the hook off.  The rest is
-// the solver thread's, read by the owner once the run has returned:
-// `armed` the root LPs that polled the hook (at most one per run), `taken`
+// returns false for none; it is called on the solver thread after `ready`
+// returned true, so `ready` must load with acquire what the thread that
+// wrote the basis stored with release.  Empty functions turn the hook off.
+// It arms once per setRootBasisHook: a later run of the same instance (or a
+// restart) does not poll it until it is set again.  The rest is the solver
+// thread's, read by the owner once the run has returned: `armed` the root
+// LPs that polled the hook (at most one), `taken`
 // the bases set, `stops` the simplex solves stopped for one, and
 // `lp_iterations` and `lp_objective` the armed root LP's simplex iterations
 // (both solves, if stopped) and objective in the presolved model's space
