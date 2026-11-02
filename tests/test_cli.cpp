@@ -49,6 +49,7 @@ TEST_CASE("parse_args defaults", "[cli]") {
     CHECK(cli->threads == 0);  // resolved by the caller
     CHECK_FALSE(cli->memory_limit_mb.has_value());
     CHECK_FALSE(cli->no_heuristics);
+    CHECK_FALSE(cli->early_fj);
     CHECK(cli->seed == 0);
     CHECK(cli->config_path.empty());
     CHECK(cli->log_dir.empty());
@@ -76,7 +77,8 @@ TEST_CASE("parse_args refuses bad input", "[cli]") {
     CHECK_FALSE(parse({"m.mps", "--mip-abs-gap", "nan"}).has_value());
 }
 
-TEST_CASE("parse_args takes the thread count, the memory limit and --no-heuristics", "[cli]") {
+TEST_CASE("parse_args takes the thread count, the memory limit, --no-heuristics and --early-fj",
+          "[cli]") {
     const auto set = parse({"m.mps", "--threads", "24", "--memory-limit", "4096.5"});
     REQUIRE(set.has_value());
     CHECK(set->threads == 24);
@@ -86,6 +88,10 @@ TEST_CASE("parse_args takes the thread count, the memory limit and --no-heuristi
         REQUIRE(none.has_value());
         CHECK(none->no_heuristics);
     }
+    const auto early = parse({"m.mps", "--early-fj"});
+    REQUIRE(early.has_value());
+    CHECK(early->early_fj);
+    CHECK_FALSE(early->no_heuristics);
 }
 
 TEST_CASE("the per-kind counts are gone, pointing at --threads", "[cli]") {

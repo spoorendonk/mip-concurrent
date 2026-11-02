@@ -255,6 +255,9 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
     if (cli.no_heuristics) {
         mip_concurrent::drop_heuristic_workers(configs);
     }
+    if (cli.early_fj) {
+        mip_concurrent::early_fj_worker(configs);
+    }
     if (!cli.solution_exchange) {
         mip_concurrent::lns_to_default_seats(configs);
     }

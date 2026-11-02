@@ -399,6 +399,30 @@ TEST_CASE("dropping the heuristic workers keeps the others in order", "[portfoli
     CHECK(configs[2].name == "b");
 }
 
+TEST_CASE("early FJ turns the first LocalMIP worker alone into an FJ worker", "[portfolio]") {
+    // mip-concurrent #92: FJ on the original model while the seats presolve.
+    const auto portfolio = parse_portfolio(
+        "[a]\n[l]\nworker = lns\n[m]\nworker = local-mip\n[n]\nworker = local-mip\n");
+    REQUIRE(portfolio.has_value());
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 6, 7);
+    const std::vector<WorkerConfig> seats = configs;
+    mip_concurrent::early_fj_worker(configs);
+    REQUIRE(configs.size() == seats.size());
+    CHECK(configs[2].kind == WorkerKind::kFj);
+    CHECK(configs[2].name == "m");
+    CHECK(configs[2].seed == seats[2].seed);
+    for (const std::size_t i :
+         {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
+        INFO(i);
+        CHECK(configs[i].kind == seats[i].kind);
+    }
+
+    std::vector<WorkerConfig> none = mip_concurrent::assign_seats(*portfolio, 2, 0);
+    mip_concurrent::early_fj_worker(none);
+    CHECK(none[0].kind == WorkerKind::kMip);
+    CHECK(none[1].kind == WorkerKind::kLns);
+}
+
 TEST_CASE("the memory guard keeps the threads that fit, at least one", "[portfolio]") {
     // SCIP's estimate: supportcase12's size gives about 834 MB a thread.
     CHECK(mip_concurrent::thread_memory_mb(166782, 799616, 2417197) ==

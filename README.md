@@ -27,7 +27,7 @@ mip-heuristics is fetched shallowly through a tag (`MIP_HEURISTICS_TAG` in `CMak
 ```
 mip-concurrent <model> [--time-limit s] [--threads t] [--seed s] [--memory-limit mb]
                [--config file] [--log-dir dir] [--mip-rel-gap g] [--mip-abs-gap g]
-               [--no-heuristics] [--no-exchange]
+               [--no-heuristics] [--early-fj] [--no-exchange]
                [--no-bound-sharing] [--integer-bounds-only] [--bound-import-any]
 ```
 
@@ -84,7 +84,7 @@ A `local-mip` entry (and an `fj` entry, which only a `--config` list has) is a h
 - when its search stalls, it restarts from the pool's best solution, as the paper's local search does (§2.3, #52); `--crossover-restarts` restarts it from a crossover of pooled solutions or a pooled copy drawn towards the better ones instead; `--local-mip-restart` (`default`, `best`, `hybrid`; mip-heuristics' restart point, #83) says what LocalMIP makes of that point: it perturbs it by default, `best` takes it as is, and `hybrid` gives each column with both bounds finite, on an even coin, a random value within them (Local-MIP v2's hybrid restart). FJ has no such option: a stalled FJ has no point to restart from until the pool holds one, and then hands over to LocalMIP within two attempts. `--local-mip-restart-weights` starts a restarted LocalMIP search's weights, with probability one half, at draws from {1, 2} (CP-SAT's restart weight draw);
 - an FJ worker runs FJ until the pool holds a solution and then LocalMIP, our reading of "FJ early on".
 
-They search at the tightest HiGHS worker's feasibility tolerance, so every HiGHS worker can import what they publish. They prove nothing: their dual bound is always the worst one. They end only at the race's stop, which comes at the latest when the last HiGHS worker returns. Their publishes that lower the pool's best check the race's gap, as a HiGHS worker's do. `--no-heuristics` drops them, wherever it stands on the command line. If mip-heuristics cannot search the model, the heuristic workers end at once with an error and the HiGHS workers race alone.
+They search at the tightest HiGHS worker's feasibility tolerance, so every HiGHS worker can import what they publish. They prove nothing: their dual bound is always the worst one. They end only at the race's stop, which comes at the latest when the last HiGHS worker returns. Their publishes that lower the pool's best check the race's gap, as a HiGHS worker's do. `--no-heuristics` drops them, wherever it stands on the command line. `--early-fj` makes the first LocalMIP entry an FJ worker, so FJ searches the original model from the race's start, while the HiGHS seats presolve, and turns to LocalMIP once the pool holds a solution from any worker (#92, after cuOpt's FJ during presolve); the thread count stays. If mip-heuristics cannot search the model, the heuristic workers end at once with an error and the HiGHS workers race alone.
 
 ### LNS workers
 

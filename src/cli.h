@@ -16,6 +16,7 @@ inline constexpr std::string_view kUsage =
     "usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]\n"
     "                      [--memory-limit mb] [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g] [--no-heuristics]\n"
+    "                      [--early-fj]\n"
     "                      [--no-exchange] [--no-solution-exchange] [--no-bound-sharing]\n"
     "                      [--integer-bounds-only]\n"
     "                      [--bound-import-any]\n"
@@ -53,6 +54,10 @@ inline constexpr std::string_view kUsage =
     "  --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)\n"
     "  --no-heuristics drop the LocalMIP and FJ workers among the t entries, so fewer\n"
     "                  threads run; LNS workers stay\n"
+    "  --early-fj      the first LocalMIP entry runs as an FJ worker: FJ on the\n"
+    "                  original model from the start, while the HiGHS seats\n"
+    "                  presolve, until the pool holds a solution, then LocalMIP\n"
+    "                  (default: LocalMIP from the start)\n"
     "  --no-solution-exchange\n"
     "                  the paper's ablation without solution exchange: every worker\n"
     "                  still publishes to the pool, the race's record, but none reads\n"
@@ -246,6 +251,8 @@ struct CliArgs {
     // Whether the LocalMIP and FJ entries are dropped
     // (`drop_heuristic_workers`).
     bool no_heuristics = false;
+    // Whether the first LocalMIP entry runs FJ first (`early_fj_worker`).
+    bool early_fj = false;
     // Whether the workers read the pool's solutions
     // (`WorkerConfig::reads_pool`); every worker publishes to it either way.
     // Off, each LNS entry is a default seat (`lns_to_default_seats`).

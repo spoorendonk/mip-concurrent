@@ -98,6 +98,13 @@ void lns_to_default_seats(std::vector<WorkerConfig>& configs);
 // their order.
 void drop_heuristic_workers(std::vector<WorkerConfig>& configs);
 
+// Turns the first LocalMIP worker of `configs` into an FJ worker, which runs
+// FJ on the original model from the race's start until the pool holds a
+// solution, then LocalMIP, so the seats' presolve time is spent on FJ
+// (cuOpt's FJ during presolve, mip-concurrent #92).  It keeps its name, seed
+// and place; nothing without a LocalMIP worker.
+void early_fj_worker(std::vector<WorkerConfig>& configs);
+
 // What one thread is estimated to need, in MB, for a model of `rows` rows,
 // `cols` columns and `nonzeros` nonzeros: SCIP's estimate of the LP solver's
 // memory (scip_solve.c, `externmemestim`), at least 1 MB.  SCIP caps a

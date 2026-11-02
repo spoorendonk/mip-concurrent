@@ -188,6 +188,8 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
 bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
     if (arg == "--no-heuristics") {
         cli.no_heuristics = true;
+    } else if (arg == "--early-fj") {
+        cli.early_fj = true;
     } else if (arg == "--no-exchange") {
         cli.solution_exchange = false;
         cli.bound_sharing = BoundSharing::kOff;
