@@ -66,7 +66,7 @@ endif()
 # Version 18: child and node selection options (#53).
 # Version 19: HiGHS's adoption of an imported limit timed apart (#87).
 # Version 20: the LP solvers' stop poll and the root basis hook (#95).
-set(PATCH_VERSION "20")
+set(PATCH_VERSION "21")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2570,8 +2570,10 @@ endif()
 # the postsolve stack's original column and row indices, a column whose
 # composed transform (#34, #43) has a negative scale taking its other bound,
 # and set as an alien basis, which setBasis completes and repairs.  Once per
-# run, never in a sub-MIP, after a restart, under the parallel lock, or with
-# a basis already set; an IPM root LP is not stopped.
+# setRootBasisHook (a later run of the instance does not arm it again), never
+# in a sub-MIP, after a restart, under the parallel lock, or with a basis
+# already set; an IPM root LP is not stopped, nor one whose `ready` was true
+# before it (its basis, if any, is set then).
 #
 # Where: HighsLpRelaxation::run, around its simplex call.
 set(_key "mip-concurrent #95")
@@ -2845,18 +2847,18 @@ string(FIND "${LP_RELAXATION_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     set(_anchor "  const bool valid_basis = lpsolver.getBasis().valid;\n")
     mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
-        "  // ${_key}: the root basis hook, for the top-level MIP's first root LP:\n  // its basis is set now if ready, else the simplex polls for it below.\n  HighsRootBasisHook* mc_root_basis =\n      mipsolver.mipdata_->armRootBasisHook(*this);\n  if (mc_root_basis != nullptr && mc_root_basis->ready())\n    (void)mipsolver.mipdata_->setRootBasis(lpsolver);\n  HighsInt mc_stopped_iters = 0;\n${_anchor}"
+        "  // ${_key}: the root basis hook, for the top-level MIP's first root LP:\n  // its basis is set now if ready, else the simplex polls for it below.\n  HighsRootBasisHook* mc_root_basis =\n      mipsolver.mipdata_->armRootBasisHook(*this);\n  bool mc_root_basis_polled = mc_root_basis != nullptr;\n  if (mc_root_basis != nullptr && mc_root_basis->ready()) {\n    (void)mipsolver.mipdata_->setRootBasis(lpsolver);\n    mc_root_basis_polled = false;\n  }\n  HighsInt mc_stopped_iters = 0;\n${_anchor}"
         "the root basis hook's arming (#95)")
     set(_anchor "  // Now allowing the use of IPM at the root node\n  lpsolver.setOptionValue(\"solver\", use_solver);\n")
     mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
-        "${_anchor}  // ${_key}: a simplex solve from no basis stops for the hook's.\n  if (mc_root_basis != nullptr && !valid_basis && !useIpm(use_solver))\n    lpsolver.setStopPoll(&mc_root_basis->ready);\n"
+        "${_anchor}  // ${_key}: a simplex solve from no basis stops for the hook's.\n  if (mc_root_basis_polled && !valid_basis && !useIpm(use_solver))\n    lpsolver.setStopPoll(&mc_root_basis->ready);\n"
         "the root basis hook's poll (#95)")
     set(_anchor "    callstatus = lpsolver.optimizeLp();\n  }\n  // Revert the value of lpsolver.options_.solver\n")
     set(_resolve [=[
     callstatus = lpsolver.optimizeLp();
     // mip-concurrent #95: stopped for the hook's basis, not by the MIP's
     // terminator: solve again from it.
-    if (mc_root_basis != nullptr) {
+    if (mc_root_basis_polled) {
       lpsolver.setStopPoll(nullptr);
       if (callstatus != HighsStatus::kError &&
           lpsolver.getModelStatus() == HighsModelStatus::kInterrupt &&
