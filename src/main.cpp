@@ -365,6 +365,11 @@ int run(std::span<const std::string_view> args) {
     if (!model) {
         return fail(model.error());
     }
+    // `auto` settled on the model, so the memory guard and the core warning
+    // count the side race only where it would start.
+    if (!mip_concurrent::runs_root_lp_race(*model, cli->heuristics)) {
+        cli->heuristics.root_lp_race = mip_concurrent::RootLpRace::kOff;
+    }
 
     auto configs = worker_configs(*cli, *portfolio, fit_to_memory(*cli, *model));
     if (!configs) {

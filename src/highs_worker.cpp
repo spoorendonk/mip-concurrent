@@ -685,10 +685,6 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
     return mip.empty() ? Highs{}.getOptions().mip_feasibility_tolerance : std::ranges::min(mip);
 }
 
-namespace {
-
-// Whether `settings` start the side race of the root LP on `model` (#97):
-// always with kOn, with kAuto when its size test passes.
 bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings) {
     switch (settings.root_lp_race) {
         case RootLpRace::kOff:
@@ -701,6 +697,8 @@ bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings) 
     }
     return false;
 }
+
+namespace {
 
 // Starts the side race in `sides` for `seats` HiGHS seats when there are
 // any and `settings` start it on `model`.

@@ -32,6 +32,10 @@ class RootLpSides;
 // or no integer variables, which are not raced.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
 
+// Whether `settings` start the side race of the root LP on `model` (#97):
+// always with kOn, with kAuto when its size test passes.
+bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings);
+
 // Options a config may not set.
 // - The first nine the worker sets itself: its own seven, and the race's two
 //   gaps, which every worker shares.
