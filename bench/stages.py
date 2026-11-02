@@ -196,6 +196,10 @@ HEURISTIC_THREADS = 2
 # it in bursts (`heuristic_threads`), so a HiGHS arm's busy threads are
 # declared as its search worker plus those bursts and measured by `run`.
 HIGHS_BUSY_THREADS = 1
+# The side root LP race's threads (`kRootLpRaceThreads` in src/portfolio.h):
+# a race arm that turns it on keeps them busy beyond its own while its seats
+# are at their roots (`root_lp_threads`).
+ROOT_LP_RACE_THREADS = 2
 # Where Linux describes its CPUs: topology, and the frequency policy.
 CPU_SYSFS = "/sys/devices/system/cpu"
 DEFAULT_WORKERS = 8
@@ -559,6 +563,18 @@ def busy_threads(arm: str, workers: int) -> int:
     return race_threads(arm, workers) if arm in RACE_ARMS else HIGHS_BUSY_THREADS
 
 
+def root_lp_threads(arm: str) -> int:
+    """The threads a race arm's side root LP race (`--root-lp-race on` or
+    `auto`, mip-concurrent #97) adds while its seats are at their roots: IPX
+    and PDLP, `ROOT_LP_RACE_THREADS`; 0 for an arm without it.  `auto` counts
+    them too: whether it starts depends on the instance."""
+    flags = list(RACE_ARMS.get(arm, ()))
+    if "--root-lp-race" not in flags:
+        return 0
+    mode = flags[flags.index("--root-lp-race") + 1]
+    return 0 if mode == "off" else ROOT_LP_RACE_THREADS
+
+
 def heuristic_threads(arm: str, workers: int) -> int:
     """The threads `all`'s heuristics run on in bursts: mip-heuristics sizes
     its pool from HiGHS's thread count (`make_exec`, src/highs_context.h at
@@ -723,6 +739,7 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
             "seed_offset": seed_offset(arm),
             "threads": race_threads(arm, workers),
             "busy_threads": busy_threads(arm, workers),
+            "root_lp_threads": root_lp_threads(arm),
             "mip_heuristics": build["mip_heuristics"],
             "mip_concurrent": build["mip_concurrent"],
         }
@@ -954,7 +971,11 @@ def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     busiest arm's threads, its heuristics' bursts included, on fewer
     physical cores, unpinned, or turbo on."""
     busy = max(
-        max(busy_threads(a, workers), heuristic_threads(a, workers)) for a in arms
+        max(
+            busy_threads(a, workers) + root_lp_threads(a),
+            heuristic_threads(a, workers),
+        )
+        for a in arms
     )
     # The cores this process may use (taskset, cgroups), not the machine's.
     cores = allowed_cores(cpu_topology(), os.sched_getaffinity(0))
@@ -1440,16 +1461,18 @@ def highs_cpu(path: str) -> tuple[float, None] | None:
 
 
 def declared_busy(records: dict, arm: str) -> str:
-    """An arm's declared busy threads: a race's thread count, or a HiGHS
+    """An arm's declared busy threads: a race's thread count, `+N` for a side
+    root LP race on N threads while the seats are at their roots, or a HiGHS
     arm's search worker, `+N` for heuristics on N threads in bursts.  From
     its manifest record, else by the rule at the default --workers (a tree
     whose records lack it, or none `run` made)."""
     rec = records.get(arm, {})
     if arm in RACE_ARMS:
-        return str(
-            rec.get("busy_threads")
-            or race_threads(arm, rec.get("workers", DEFAULT_WORKERS))
+        busy = rec.get("busy_threads") or race_threads(
+            arm, rec.get("workers", DEFAULT_WORKERS)
         )
+        side = rec.get("root_lp_threads", root_lp_threads(arm))
+        return f"{busy}+{side}" if side else str(busy)
     burst = rec.get(
         "heuristic_threads",
         rec.get("threads", highs_threads(DEFAULT_WORKERS)) if arm == "all" else 0,
@@ -1636,7 +1659,9 @@ def print_busy(
     print("\n### Busy threads\n")
     print(
         "Declared: the threads the arm keeps busy (the manifest's `busy_threads`);"
-        " `1+N`: one HiGHS search worker, and heuristics on N threads in bursts."
+        " `1+N`: one HiGHS search worker, and heuristics on N threads in bursts;"
+        " a race's `T+N`: T threads, and a side root LP race on N threads while"
+        " its seats are at their roots."
         "  Measured, median and minimum over the instances: for a race, its"
         " workers' CPU seconds over its run time; for a HiGHS arm, the CPU"
         " seconds of its harness process and the HiGHS run under it over that"

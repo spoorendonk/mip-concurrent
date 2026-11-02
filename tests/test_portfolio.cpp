@@ -435,3 +435,14 @@ TEST_CASE("the memory guard keeps the threads that fit, at least one", "[portfol
     CHECK(threads_within_memory(10, 834.0, 100.0) == 1);
     CHECK(threads_within_memory(10, 834.0, 0.0) == 1);
 }
+
+TEST_CASE("the side root LP race starts only when its threads fit beside the seats",
+          "[portfolio]") {
+    using mip_concurrent::root_lp_race_fits;
+    STATIC_REQUIRE(mip_concurrent::kRootLpRaceThreads == 2);
+    CHECK(root_lp_race_fits(10, 834.0, 12 * 834.0));
+    CHECK_FALSE(root_lp_race_fits(10, 834.0, (12 * 834.0) - 1.0));
+    // Exactly the seats fit: the side race is off, no seat is dropped for it.
+    CHECK_FALSE(root_lp_race_fits(10, 834.0, 10 * 834.0));
+    CHECK_FALSE(root_lp_race_fits(1, 834.0, 0.0));
+}

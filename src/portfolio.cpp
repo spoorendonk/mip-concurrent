@@ -406,4 +406,9 @@ std::size_t threads_within_memory(std::size_t threads, double per_thread_mb, dou
     return fit >= static_cast<double>(threads) ? threads : static_cast<std::size_t>(fit);
 }
 
+bool root_lp_race_fits(std::size_t threads, double per_thread_mb, double budget_mb) {
+    const std::size_t with_sides = threads + kRootLpRaceThreads;
+    return threads_within_memory(with_sides, per_thread_mb, budget_mb) == with_sides;
+}
+
 }  // namespace mip_concurrent

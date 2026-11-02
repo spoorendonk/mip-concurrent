@@ -253,8 +253,9 @@ int fail(std::string_view message) {
 // available now (SCIP's cap, see `thread_memory_mb`); says on stderr what it
 // dropped.  It counts the entries before the ablations drop any, so with
 // `--no-heuristics` under memory pressure it may keep fewer than would fit:
-// the safe side, and rare enough not to fit twice.
-std::size_t fit_to_memory(const CliArgs& cli, const HighsLp& model) {
+// the safe side, and rare enough not to fit twice.  The side root LP race is
+// turned off when its threads do not fit beside those kept.
+std::size_t fit_to_memory(CliArgs& cli, const HighsLp& model) {
     const std::optional<double> budget =
         cli.memory_limit_mb ? cli.memory_limit_mb : mip_concurrent::available_memory_mb();
     if (!budget) {
@@ -269,6 +270,14 @@ std::size_t fit_to_memory(const CliArgs& cli, const HighsLp& model) {
                      "mip-concurrent: {} of {} threads fit {:.0f} MB at an estimated {:.0f} MB "
                      "each; the last {} entries are dropped",
                      threads, cli.threads, *budget, per_thread, cli.threads - threads);
+    }
+    if (cli.heuristics.root_lp_race != mip_concurrent::RootLpRace::kOff &&
+        !mip_concurrent::root_lp_race_fits(threads, per_thread, *budget)) {
+        std::println(stderr,
+                     "mip-concurrent: the side root LP race's {} threads do not fit {:.0f} MB "
+                     "beside {} at an estimated {:.0f} MB each; it is off",
+                     mip_concurrent::kRootLpRaceThreads, *budget, threads, per_thread);
+        cli.heuristics.root_lp_race = mip_concurrent::RootLpRace::kOff;
     }
     return threads;
 }

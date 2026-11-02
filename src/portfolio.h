@@ -123,4 +123,14 @@ double thread_memory_mb(double rows, double cols, double nonzeros);
 // one: the race drops its trailing seats beyond them.
 std::size_t threads_within_memory(std::size_t threads, double per_thread_mb, double budget_mb);
 
+// The side root LP race's threads (IPX and PDLP, mip-concurrent #97), beyond
+// the race's own while the seats are at their roots; each holds a copy of the
+// original LP, counted as one thread's memory.
+inline constexpr std::size_t kRootLpRaceThreads = 2;
+
+// Whether the side root LP race's threads fit `budget_mb` beside `threads` at
+// `per_thread_mb` each.  The race starts it only then: it never drops a seat
+// for the side race, which is optional.
+bool root_lp_race_fits(std::size_t threads, double per_thread_mb, double budget_mb);
+
 }  // namespace mip_concurrent

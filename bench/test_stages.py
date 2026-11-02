@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGES = os.path.join(HERE, "stages.py")
@@ -1008,6 +1009,25 @@ class Hardware(unittest.TestCase):
         self.assertIs(stages_py.frequency_policy(root)["turbo"], True)
         os.remove(os.path.join(root, "intel_pstate", "no_turbo"))
         self.assertIsNone(stages_py.frequency_policy(root)["turbo"])
+
+    def test_root_lp_race_threads_are_declared(self) -> None:
+        # An arm with the side root LP race declares its two threads beside
+        # the race's own, from its flags or its manifest record; `off` adds none.
+        arms = {
+            "x-on": ("--root-lp-race", "on"),
+            "x-auto": ("--seed-offset", "1", "--root-lp-race", "auto"),
+            "x-off": ("--root-lp-race", "off"),
+        }
+        with unittest.mock.patch.dict(stages_py.RACE_ARMS, arms):
+            self.assertEqual(stages_py.root_lp_threads("x-on"), 2)
+            self.assertEqual(stages_py.root_lp_threads("x-auto"), 2)
+            self.assertEqual(stages_py.root_lp_threads("x-off"), 0)
+            self.assertEqual(stages_py.root_lp_threads("stage1"), 0)
+            self.assertEqual(stages_py.root_lp_threads("vanilla"), 0)
+            self.assertEqual(stages_py.declared_busy({}, "x-on"), "10+2")
+            self.assertEqual(stages_py.declared_busy({}, "x-off"), "10")
+            record = {"busy_threads": 6, "root_lp_threads": 2}
+            self.assertEqual(stages_py.declared_busy({"x-on": record}, "x-on"), "6+2")
 
 
 class Lock(StagesCase):
