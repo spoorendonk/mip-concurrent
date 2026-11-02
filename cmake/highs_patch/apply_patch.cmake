@@ -65,7 +65,8 @@ endif()
 # Version 17: the root LP solution handed out once (#75).
 # Version 18: child and node selection options (#53).
 # Version 19: HiGHS's adoption of an imported limit timed apart (#87).
-set(PATCH_VERSION "19")
+# Version 20: the LP solvers' stop poll and the root basis hook (#95).
+set(PATCH_VERSION "20")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2546,4 +2547,335 @@ if(_found EQUAL -1)
     message(STATUS "Applied the adoption timers (#87) to HighsMipSolverData.cpp")
 else()
     message(STATUS "Adoption timers (#87) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── An outside stop for the LP solvers, and an outside root basis (#95) ──
+# Two mechanisms for racing the root LP methods (mip-concurrent #93), after
+# cuOpt's concurrent root solve: each seat's own dual simplex races IPM and
+# PDLP solves of the original model's LP relaxation, run once beside the
+# seats, and the first optimal basis goes to every seat still solving.
+#
+# The stop poll: a function a Highs instance's simplex (HEkk::bailout), IPX
+# (Control::InterruptCheck, its crossover included) and cuPDLP-C (at its
+# termination checks) call, ending with HighsModelStatus::kInterrupt once
+# it returns true (Highs::setStopPoll).  cuPDLP-C also polls the instance's
+# simplex terminator (#17).  HiPDLP (solver = hipdlp) polls neither.
+#
+# The root basis hook (HighsRootBasisHook, set with Highs::setRootBasisHook):
+# an outside basis in the original model's space for the top-level MIP
+# solver's first root LP.  If it is ready before that LP, it is set before
+# the solve; otherwise the LP's simplex polls `ready` and stops once it is
+# true, and the LP is solved again from the basis.  The basis is mapped into
+# the presolved model as basisTransfer maps a sub-MIP's root basis, through
+# the postsolve stack's original column and row indices, a column whose
+# composed transform (#34, #43) has a negative scale taking its other bound,
+# and set as an alien basis, which setBasis completes and repairs.  Once per
+# run, never in a sub-MIP, after a restart, under the parallel lock, or with
+# a basis already set; an IPM root LP is not stopped.
+#
+# Where: HighsLpRelaxation::run, around its simplex call.
+set(_key "mip-concurrent #95")
+file(READ "${CALLBACK_H}" CALLBACK_H_CONTENT)
+string(FIND "${CALLBACK_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_struct [=[
+// mip-concurrent #95: an outside basis for the top-level MIP solver's first
+// root LP, in the original model's columns and rows.  `ready` says whether
+// `take` has one: false until it has, then true for good; any thread may
+// make it true, and the solver thread polls it before that LP and, while the
+// LP's simplex runs, at each bailout check, stopping the simplex once it is
+// true.  `take` fills the original model's column and row statuses and
+// returns false for none.  Empty functions turn the hook off.  The rest is
+// the solver thread's, read by the owner once the run has returned:
+// `armed` the root LPs that polled the hook (at most one per run), `taken`
+// the bases set, `stops` the simplex solves stopped for one, and
+// `lp_iterations` and `lp_objective` the armed root LP's simplex iterations
+// (both solves, if stopped) and objective in the presolved model's space
+// (NaN unless it ended optimal).
+struct HighsRootBasisHook {
+  std::function<bool()> ready;
+  std::function<bool(std::vector<HighsBasisStatus>& col_status,
+                     std::vector<HighsBasisStatus>& row_status)>
+      take;
+  int64_t armed = 0;
+  int64_t taken = 0;
+  int64_t stops = 0;
+  int64_t lp_iterations = 0;
+  double lp_objective = 0.0;
+};
+
+struct HighsCallback {
+]=])
+    mc_replace_once(CALLBACK_H_CONTENT "struct HighsCallback {\n" "${_struct}"
+        "HighsRootBasisHook")
+    mc_replace_once(CALLBACK_H_CONTENT "  HighsRootLpHook root_lp;\n"
+        "  HighsRootLpHook root_lp;\n  // ${_key}: see HighsRootBasisHook, and the stop poll the simplex, IPX\n  // and cuPDLP-C of this instance call (Highs::setStopPoll).\n  HighsRootBasisHook root_basis;\n  const std::function<bool()>* stop_poll = nullptr;\n"
+        "HighsCallback::root_basis")
+    mc_expect("${CALLBACK_H_CONTENT}" "${_key}" 2 "HighsCallback.h"
+        "the root basis hook and the stop poll (#95)")
+    file(WRITE "${CALLBACK_H}" "${CALLBACK_H_CONTENT}")
+    message(STATUS "Applied the root basis hook (#95) to HighsCallback.h")
+else()
+    message(STATUS "Root basis hook (#95) already in HighsCallback.h, skipping")
+endif()
+
+file(READ "${HIGHS_H}" HIGHS_H_CONTENT)
+string(FIND "${HIGHS_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  const HighsRootLpHook& getRootLpHook() const { return callback_.root_lp; }\n")
+    set(_methods [=[
+
+  /**
+   * @brief mip-concurrent #95: set the root basis hook the MIP solver polls
+   * (see HighsRootBasisHook), and read it back once the run has returned
+   */
+  void setRootBasisHook(HighsRootBasisHook hook) {
+    callback_.root_basis = std::move(hook);
+  }
+  const HighsRootBasisHook& getRootBasisHook() const {
+    return callback_.root_basis;
+  }
+
+  /**
+   * @brief mip-concurrent #95: a function this instance's simplex, IPX
+   * (crossover included) and cuPDLP-C call at their interrupt checks, ending
+   * with HighsModelStatus::kInterrupt once it returns true, or nullptr for
+   * none.  The caller keeps `*poll` alive across run(); it is called on the
+   * solving thread.
+   */
+  void setStopPoll(const std::function<bool()>* poll) {
+    callback_.stop_poll = poll;
+  }
+]=])
+    mc_replace_once(HIGHS_H_CONTENT "${_anchor}" "${_anchor}${_methods}" "Highs::setRootBasisHook")
+    mc_expect("${HIGHS_H_CONTENT}" "${_key}" 2 "Highs.h" "the root basis hook's and stop poll's setters (#95)")
+    file(WRITE "${HIGHS_H}" "${HIGHS_H_CONTENT}")
+    message(STATUS "Applied the root basis hook's setters (#95) to Highs.h")
+else()
+    message(STATUS "Root basis hook's setters (#95) already in Highs.h, skipping")
+endif()
+
+file(READ "${SIMPLEX_DIR}/HEkk.cpp" EKK_CONTENT)
+string(FIND "${EKK_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  } else if (callback_->user_callback &&\n             callback_->active[kCallbackSimplexInterrupt]) {\n")
+    mc_replace_once(EKK_CONTENT "${_anchor}"
+        "  } else if (callback_->stop_poll && (*callback_->stop_poll)()) {\n    // ${_key}: the instance's stop poll.\n    solve_bailout_ = true;\n    model_status_ = HighsModelStatus::kInterrupt;\n${_anchor}"
+        "the HEkk::bailout stop poll (#95)")
+    mc_expect("${EKK_CONTENT}" "${_key}" 1 "HEkk.cpp" "the HEkk::bailout stop poll (#95)")
+    file(WRITE "${SIMPLEX_DIR}/HEkk.cpp" "${EKK_CONTENT}")
+    message(STATUS "Applied the stop poll (#95) to HEkk.cpp")
+else()
+    message(STATUS "Stop poll (#95) already in HEkk.cpp, skipping")
+endif()
+
+set(IPX_CONTROL "${SOURCE_DIR}/highs/ipm/ipx/control.cc")
+file(READ "${IPX_CONTROL}" IPX_CONTROL_CONTENT)
+string(FIND "${IPX_CONTROL_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      if (callback_->user_callback && callback_->active[kCallbackIpmInterrupt]) {\n")
+    mc_replace_once(IPX_CONTROL_CONTENT "${_anchor}"
+        "      // ${_key}: the instance's stop poll.\n      if (callback_->stop_poll && (*callback_->stop_poll)())\n        return IPX_ERROR_user_interrupt;\n${_anchor}"
+        "the IPX stop poll (#95)")
+    mc_expect("${IPX_CONTROL_CONTENT}" "${_key}" 1 "control.cc" "the IPX stop poll (#95)")
+    file(WRITE "${IPX_CONTROL}" "${IPX_CONTROL_CONTENT}")
+    message(STATUS "Applied the stop poll (#95) to ipx/control.cc")
+else()
+    message(STATUS "Stop poll (#95) already in ipx/control.cc, skipping")
+endif()
+
+set(CUPDLP_DIR "${SOURCE_DIR}/highs/pdlp/cupdlp")
+file(READ "${CUPDLP_DIR}/cupdlp_defs.h" CUPDLP_DEFS_CONTENT)
+string(FIND "${CUPDLP_DEFS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "struct CUPDLP_WORK {\n  CUPDLPproblem *problem;\n")
+    mc_replace_once(CUPDLP_DEFS_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: an outside stop, polled at the termination checks\n  // when not NULL; mc_stopped records that it ended the solve.\n  int (*mc_stop)(void *data);\n  void *mc_stop_data;\n  int mc_stopped;\n"
+        "CUPDLP_WORK::mc_stop (#95)")
+    mc_expect("${CUPDLP_DEFS_CONTENT}" "${_key}" 1 "cupdlp_defs.h" "the cuPDLP-C stop (#95)")
+    file(WRITE "${CUPDLP_DIR}/cupdlp_defs.h" "${CUPDLP_DEFS_CONTENT}")
+    message(STATUS "Applied the stop (#95) to cupdlp_defs.h")
+else()
+    message(STATUS "Stop (#95) already in cupdlp_defs.h, skipping")
+endif()
+
+file(READ "${CUPDLP_DIR}/cupdlp_solver.c" CUPDLP_SOLVER_CONTENT)
+string(FIND "${CUPDLP_SOLVER_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      if (timers->dSolvingTime > settings->dTimeLim) {\n        // cupdlp_printf(\"Time limit reached.\\n\");\n        resobj->termCode = TIMELIMIT_OR_ITERLIMIT;\n        break;\n      }\n")
+    mc_replace_once(CUPDLP_SOLVER_CONTENT "${_anchor}"
+        "      // ${_key}: the outside stop, as a limit.\n      if (pdhg->mc_stop && pdhg->mc_stop(pdhg->mc_stop_data)) {\n        pdhg->mc_stopped = 1;\n        resobj->termCode = TIMELIMIT_OR_ITERLIMIT;\n        break;\n      }\n\n${_anchor}"
+        "the cuPDLP-C stop check (#95)")
+    mc_expect("${CUPDLP_SOLVER_CONTENT}" "${_key}" 1 "cupdlp_solver.c" "the cuPDLP-C stop check (#95)")
+    file(WRITE "${CUPDLP_DIR}/cupdlp_solver.c" "${CUPDLP_SOLVER_CONTENT}")
+    message(STATUS "Applied the stop check (#95) to cupdlp_solver.c")
+else()
+    message(STATUS "Stop check (#95) already in cupdlp_solver.c, skipping")
+endif()
+
+set(CUPDLP_WRAPPER "${SOURCE_DIR}/highs/pdlp/CupdlpWrapper.cpp")
+file(READ "${CUPDLP_WRAPPER}" CUPDLP_WRAPPER_CONTENT)
+string(FIND "${CUPDLP_WRAPPER_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsStatus solveLpCupdlp(HighsLpSolverObject& solver_object) {\n")
+    set(_fn [=[
+// mip-concurrent #95: cuPDLP-C's outside stop, the instance's simplex
+// terminator (#17) or its stop poll.
+static int mcCupdlpStop(void* data) {
+  const HighsCallback* callback = static_cast<const HighsCallback*>(data);
+  return (callback->simplex_terminator &&
+          callback->simplex_terminator->terminated()) ||
+         (callback->stop_poll && (*callback->stop_poll)());
+}
+
+]=])
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "${_anchor}" "${_fn}${_anchor}" "mcCupdlpStop (#95)")
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "#include \"pdlp/CupdlpWrapper.h\"\n"
+        "#include \"pdlp/CupdlpWrapper.h\"\n\n#include \"mip/HighsMipSolver.h\"  // ${_key}: HighsTerminator\n"
+        "the CupdlpWrapper.cpp include (#95)")
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "  PDHG_Alloc(w);\n"
+        "  PDHG_Alloc(w);\n  // ${_key}: the outside stop.\n  w->mc_stop = mcCupdlpStop;\n  w->mc_stop_data = &callback;\n  w->mc_stopped = 0;\n"
+        "the cuPDLP-C stop's setup (#95)")
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "  highs_info.pdlp_iteration_count = pdlp_num_iter;\n"
+        "  highs_info.pdlp_iteration_count = pdlp_num_iter;\n  const bool mc_stopped = w->mc_stopped != 0;  // ${_key}\n"
+        "the cuPDLP-C stop's record (#95)")
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "    } else if (pdlp_model_status == TIMELIMIT_OR_ITERLIMIT) {\n"
+        "    } else if (mc_stopped) {  // ${_key}: the outside stop\n      model_status = HighsModelStatus::kInterrupt;\n    } else if (pdlp_model_status == TIMELIMIT_OR_ITERLIMIT) {\n"
+        "the cuPDLP-C stop's status (#95)")
+    mc_expect("${CUPDLP_WRAPPER_CONTENT}" "${_key}" 5 "CupdlpWrapper.cpp" "the cuPDLP-C stop (#95)")
+    file(WRITE "${CUPDLP_WRAPPER}" "${CUPDLP_WRAPPER_CONTENT}")
+    message(STATUS "Applied the stop (#95) to CupdlpWrapper.cpp")
+else()
+    message(STATUS "Stop (#95) already in CupdlpWrapper.cpp, skipping")
+endif()
+
+file(READ "${MIP_DATA_H}" MIP_DATA_H_CONTENT)
+string(FIND "${MIP_DATA_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  void runRootLpHook();\n")
+    mc_replace_once(MIP_DATA_H_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the root basis hook for `lp`'s solve now, or nullptr, and\n  // its basis mapped into the presolved model and set on `lpsolver`.\n  HighsRootBasisHook* armRootBasisHook(const HighsLpRelaxation& lp);\n  bool setRootBasis(Highs& lpsolver);\n"
+        "HighsMipSolverData::armRootBasisHook")
+    mc_expect("${MIP_DATA_H_CONTENT}" "${_key}" 1 "HighsMipSolverData.h"
+        "the root basis hook's declarations (#95)")
+    file(WRITE "${MIP_DATA_H}" "${MIP_DATA_H_CONTENT}")
+    message(STATUS "Applied the root basis hook's declarations (#95) to HighsMipSolverData.h")
+else()
+    message(STATUS "Root basis hook's declarations (#95) already in HighsMipSolverData.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
+string(FIND "${MIP_DATA_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "HighsInt HighsMipSolverData::terminatorConcurrency() const {\n")
+    set(_defs [=[
+// mip-concurrent #95: the top-level MIP's first root LP, model rows only, no
+// basis yet, the hook on and not yet armed this run.
+HighsRootBasisHook* HighsMipSolverData::armRootBasisHook(
+    const HighsLpRelaxation& lp) {
+  HighsRootBasisHook& hook = mipsolver.callback_->root_basis;
+  if (!hook.ready || !hook.take || hook.armed > 0 || mipsolver.submip ||
+      numRestarts > 0 || parallelLockActive() || &lp != &getLp() ||
+      lp.getLpSolver().getBasis().valid ||
+      lp.getLpSolver().getNumRow() != mipsolver.numRow() ||
+      lp.getLpSolver().getNumCol() != mipsolver.numCol())
+    return nullptr;
+  ++hook.armed;
+  hook.lp_iterations = 0;
+  hook.lp_objective = std::numeric_limits<double>::quiet_NaN();
+  return &hook;
+}
+
+// mip-concurrent #95: the hook's basis, mapped as basisTransfer maps a
+// sub-MIP's root basis, a column of negative composed scale taking its other
+// bound, and set as an alien basis.  False, and no basis, if the hook has
+// none, its sizes are not the original model's, or setBasis rejects it.
+bool HighsMipSolverData::setRootBasis(Highs& lpsolver) {
+  HighsRootBasisHook& hook = mipsolver.callback_->root_basis;
+  std::vector<HighsBasisStatus> col_status;
+  std::vector<HighsBasisStatus> row_status;
+  if (!hook.take(col_status, row_status) ||
+      static_cast<HighsInt>(col_status.size()) != mipsolver.orig_model_->num_col_ ||
+      static_cast<HighsInt>(row_status.size()) != mipsolver.orig_model_->num_row_)
+    return false;
+  const HighsInt numRow = mipsolver.numRow();
+  const HighsInt numCol = mipsolver.numCol();
+  HighsBasis basis;
+  basis.col_status.resize(numCol);
+  basis.row_status.resize(numRow);
+  for (HighsInt i = 0; i < numRow; ++i)
+    basis.row_status[i] = row_status[postSolveStack.getOrigRowIndex(i)];
+  for (HighsInt i = 0; i < numCol; ++i) {
+    const HighsInt orig = postSolveStack.getOrigColIndex(i);
+    HighsBasisStatus status = col_status[orig];
+    if (postSolveStack.getOrigColScale(orig) < 0) {
+      if (status == HighsBasisStatus::kLower)
+        status = HighsBasisStatus::kUpper;
+      else if (status == HighsBasisStatus::kUpper)
+        status = HighsBasisStatus::kLower;
+    }
+    basis.col_status[i] = status;
+  }
+  basis.valid = true;
+  basis.alien = true;
+  basis.useful = true;
+  if (lpsolver.setBasis(basis, "mip-concurrent #95") != HighsStatus::kOk)
+    return false;
+  ++hook.taken;
+  return true;
+}
+
+]=])
+    mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
+        "HighsMipSolverData::armRootBasisHook's definition")
+    mc_expect("${MIP_DATA_CONTENT}" "${_key}" 3 "HighsMipSolverData.cpp"
+        "the root basis hook's definitions (#95)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
+    message(STATUS "Applied the root basis hook (#95) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Root basis hook (#95) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsLpRelaxation.cpp" LP_RELAXATION_CONTENT)
+string(FIND "${LP_RELAXATION_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  const bool valid_basis = lpsolver.getBasis().valid;\n")
+    mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
+        "  // ${_key}: the root basis hook, for the top-level MIP's first root LP:\n  // its basis is set now if ready, else the simplex polls for it below.\n  HighsRootBasisHook* mc_root_basis =\n      mipsolver.mipdata_->armRootBasisHook(*this);\n  if (mc_root_basis != nullptr && mc_root_basis->ready())\n    (void)mipsolver.mipdata_->setRootBasis(lpsolver);\n  HighsInt mc_stopped_iters = 0;\n${_anchor}"
+        "the root basis hook's arming (#95)")
+    set(_anchor "  // Now allowing the use of IPM at the root node\n  lpsolver.setOptionValue(\"solver\", use_solver);\n")
+    mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: a simplex solve from no basis stops for the hook's.\n  if (mc_root_basis != nullptr && !valid_basis && !useIpm(use_solver))\n    lpsolver.setStopPoll(&mc_root_basis->ready);\n"
+        "the root basis hook's poll (#95)")
+    set(_anchor "    callstatus = lpsolver.optimizeLp();\n  }\n  // Revert the value of lpsolver.options_.solver\n")
+    set(_resolve [=[
+    callstatus = lpsolver.optimizeLp();
+    // mip-concurrent #95: stopped for the hook's basis, not by the MIP's
+    // terminator: solve again from it.
+    if (mc_root_basis != nullptr) {
+      lpsolver.setStopPoll(nullptr);
+      if (callstatus != HighsStatus::kError &&
+          lpsolver.getModelStatus() == HighsModelStatus::kInterrupt &&
+          !mipsolver.terminator_.terminated()) {
+        ++mc_root_basis->stops;
+        mc_stopped_iters = std::max(HighsInt{0}, info.simplex_iteration_count);
+        (void)mipsolver.mipdata_->setRootBasis(lpsolver);
+        callstatus = lpsolver.optimizeLp();
+      }
+    }
+  }
+  // Revert the value of lpsolver.options_.solver
+]=])
+    mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}" "${_resolve}"
+        "the root basis hook's re-solve (#95)")
+    set(_anchor "  if (use_simplex) {\n    itercount = std::max(HighsInt{0}, info.simplex_iteration_count);\n    numlpiters += itercount;\n  }\n")
+    mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
+        "${_anchor}  if (mc_root_basis != nullptr) {  // ${_key}: the stopped solve's share\n    numlpiters += mc_stopped_iters;\n    mc_root_basis->lp_iterations = mc_stopped_iters + std::max(HighsInt{0}, itercount);\n    if (lpsolver.getModelStatus() == HighsModelStatus::kOptimal)\n      mc_root_basis->lp_objective = info.objective_function_value;\n  }\n"
+        "the root basis hook's record (#95)")
+    mc_expect("${LP_RELAXATION_CONTENT}" "${_key}" 4 "HighsLpRelaxation.cpp"
+        "the root basis hook in HighsLpRelaxation::run (#95)")
+    file(WRITE "${MIP_DIR}/HighsLpRelaxation.cpp" "${LP_RELAXATION_CONTENT}")
+    message(STATUS "Applied the root basis hook (#95) to HighsLpRelaxation.cpp")
+else()
+    message(STATUS "Root basis hook (#95) already in HighsLpRelaxation.cpp, skipping")
 endif()
