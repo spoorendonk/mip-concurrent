@@ -256,10 +256,10 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
         mip_concurrent::drop_heuristic_workers(configs);
     }
     if (cli.early_fj && !mip_concurrent::early_fj_worker(configs)) {
-        std::println(stderr,
-                     "mip-concurrent: --early-fj changes nothing: no LocalMIP entry among the "
-                     "{} threads",
-                     configs.size());
+        std::println(stderr, "mip-concurrent: --early-fj changes nothing: {}",
+                     cli.no_heuristics
+                         ? std::string("--no-heuristics dropped the LocalMIP entries")
+                         : std::format("no LocalMIP entry among the {} threads", configs.size()));
     }
     if (!cli.solution_exchange) {
         mip_concurrent::lns_to_default_seats(configs);

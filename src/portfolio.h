@@ -100,10 +100,12 @@ void drop_heuristic_workers(std::vector<WorkerConfig>& configs);
 
 // Turns the first LocalMIP worker of `configs` into an FJ worker, which runs
 // FJ from the race's start on the heuristic workers' model (the original,
-// not presolved by HiGHS) until the pool holds a solution, then LocalMIP, so
+// minimally presolved by the race, not by HiGHS) until the pool holds a solution, then LocalMIP, so
 // the seats' presolve time is spent on FJ (cuOpt's FJ during presolve,
 // mip-concurrent #92).  It keeps its name, seed and place.  Another FJ entry
-// a portfolio already holds does not count: that one stays as it is.
+// a portfolio already holds does not count: that one stays as it is.  FJ
+// tracks no least-violated point, so while the pool is empty no LNS worker
+// has one to start from unless another LocalMIP worker runs.
 // Whether a LocalMIP worker was there to turn.
 bool early_fj_worker(std::vector<WorkerConfig>& configs);
 
