@@ -370,10 +370,16 @@ int run(std::span<const std::string_view> args) {
     if (!configs) {
         return fail(configs.error());
     }
-    // The threads that run: after the ablations and the memory guard.
-    if (configs->size() > cores) {
-        std::println(stderr, "mip-concurrent: warning: {} threads on {} physical cores",
-                     configs->size(), cores);
+    // The threads that run: after the ablations and the memory guard, the
+    // side root LP race's while the seats are at their roots included.
+    const std::size_t sides = cli->heuristics.root_lp_race == mip_concurrent::RootLpRace::kOff
+                                  ? 0
+                                  : mip_concurrent::kRootLpRaceThreads;
+    if (configs->size() + sides > cores) {
+        std::println(
+            stderr, "mip-concurrent: warning: {} threads on {} physical cores{}",
+            configs->size() + sides, cores,
+            sides > 0 ? std::format(", {} of them the side root LP race's", sides) : std::string());
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
         *model, *configs, cli->time_limit_s, std::stop_source{}, /*exchange=*/true, cli->gaps,
