@@ -237,6 +237,8 @@ add_library(mip_concurrent_highs STATIC
     src/highs_local_search.h
     src/highs_original_model.h
     src/highs_portfolio.h
+    src/highs_root_lp_race.cpp
+    src/highs_root_lp_race.h
     src/highs_run.h
     src/highs_worker.cpp
     src/highs_worker.h
@@ -293,6 +295,7 @@ add_executable(mip_concurrent_tests
     tests/test_highs_portfolio.cpp
     tests/test_highs_race.cpp
     tests/test_highs_root_basis.cpp
+    tests/test_highs_root_lp_race.cpp
     tests/test_highs_root_lp.cpp
     tests/test_highs_selection.cpp
     tests/test_highs_termination.cpp
