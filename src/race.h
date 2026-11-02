@@ -63,6 +63,9 @@ enum class DualConfinement : std::uint8_t { kAll, kStrong };
 // that window.
 enum class HeuristicRestart : std::uint8_t { kDefault, kBest, kHybrid };
 
+// Whether the race runs the side race of the root LP (`HeuristicSettings`).
+enum class RootLpRace : std::uint8_t { kOff, kOn, kAuto };
+
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
 // sets them.  The defaults were not tuned on held-out instances: the LNS
 // limit was chosen on the smoke list, and the four budgets are
@@ -70,6 +73,13 @@ enum class HeuristicRestart : std::uint8_t { kDefault, kBest, kHybrid };
 // `mip_heuristic_<name>_effort` and `_patience` options), which the adapter's
 // tests pin.  bench/README.md says how they are to be tuned.
 struct HeuristicSettings {
+    // mip-concurrent #97: the side race of the root LP (IPX and PDLP on the
+    // original LP relaxation, the first optimal basis handed to every HiGHS
+    // seat's first root LP).  `kAuto` starts it when the original model has
+    // at least `root_lp_race_min_nonzeros` nonzeros.  Off until measured;
+    // the threshold is provisional until the tuning list sets it (#98).
+    RootLpRace root_lp_race = RootLpRace::kOff;
+    double root_lp_race_min_nonzeros = 1e5;
     // One LNS neighbourhood's sub-solve time limit, in seconds; infinity is
     // none, leaving its node limit alone.  Not SCIP's: a sub-SCIP gets
     // whatever is left of the main solve's time, so SCIP has no
@@ -385,6 +395,16 @@ struct WorkerResult {
     // chain decided the model, a stop or a limit came first, an error) and
     // for a heuristic or LNS worker.
     std::optional<std::chrono::steady_clock::time_point> search_started;
+    // A HiGHS seat under the side race of the root LP (#97), read off its
+    // root basis hook once its run has returned: whether its first root LP
+    // took the side race's basis, and that LP's simplex iterations (both
+    // solves, if it was stopped for the basis); nullopt without the side
+    // race or when no root LP polled the hook.  `root_passed` is when the
+    // seat was past its root (its root LP solution, after separation, or its
+    // run's end), the moment it stopped waiting on the side race.
+    std::optional<bool> root_basis_taken;
+    std::optional<std::int64_t> root_lp_iterations;
+    std::optional<std::chrono::steady_clock::time_point> root_passed;
 };
 
 // A `kError` result of `kind` with `detail`, no solution and no bound: the

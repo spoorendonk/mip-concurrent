@@ -4,8 +4,13 @@
 // call or a stop requested before the race, never a clock.
 
 #include "Highs.h"
+#include "highs_portfolio.h"
 #include "highs_root_lp_race.h"
+#include "highs_worker.h"
 #include "instances.h"
+#include "portfolio.h"
+#include "race.h"
+#include "race_board.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -15,6 +20,8 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 using mip_concurrent::race_root_lp;
 using mip_concurrent::RootLpBasis;
@@ -169,4 +176,52 @@ TEST_CASE("a claimed slot stops the other side solve and keeps the first result"
     REQUIRE(slot.state() == RootLpSlot::State::kReady);
     CHECK(slot.basis().solver == "first");
     CHECK(slot.basis().objective == 1.0);
+}
+
+TEST_CASE("a race with the root LP race reports its winner and each seat's take-up",
+          "[race][root-lp-race]") {
+    using mip_concurrent::RootLpRace;
+    const char* name = GENERATE("egout", "bell5");
+    // auto with a zero threshold passes its size test; with one above any
+    // bundled model's nonzeros it fails, and the race runs as with off.
+    const auto [mode, threshold, runs] = GENERATE(
+        std::tuple{RootLpRace::kOff, 0.0, false}, std::tuple{RootLpRace::kOn, 1e12, true},
+        std::tuple{RootLpRace::kAuto, 0.0, true}, std::tuple{RootLpRace::kAuto, 1e12, false});
+    INFO(name << " mode " << static_cast<int>(mode) << " threshold " << threshold);
+    const HighsLp model = read(name);
+    const auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    REQUIRE(portfolio.has_value());
+    const std::vector<mip_concurrent::WorkerConfig> configs =
+        mip_concurrent::assign_seats(*portfolio, 4, 0);
+    mip_concurrent::HeuristicSettings settings;
+    settings.root_lp_race = mode;
+    settings.root_lp_race_min_nonzeros = threshold;
+    const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
+        model, configs, mip_concurrent::kNoTimeLimit, {},
+        /*exchange=*/true, {}, mip_concurrent::BoundSharing::kAll, settings);
+    CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
+    CHECK(race.root_lp_race == runs);
+    // A winner has a time, and none has neither.
+    CHECK(race.root_lp_race_winner.empty() == !race.root_lp_race_s.has_value());
+    if (!race.root_lp_race_winner.empty()) {
+        CHECK((race.root_lp_race_winner == "ipx" || race.root_lp_race_winner == "pdlp"));
+    }
+    REQUIRE(race.workers.size() == configs.size());
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        INFO("worker " << i);
+        const mip_concurrent::WorkerResult& worker = race.workers[i];
+        const bool seat = configs[i].kind == mip_concurrent::WorkerKind::kMip;
+        // Every seat, and only a seat, of a race with the side race passes
+        // its root once.
+        CHECK(worker.root_passed.has_value() == (runs && seat));
+        CHECK(worker.root_lp_iterations.has_value() == worker.root_basis_taken.has_value());
+        if (!runs || !seat) {
+            CHECK_FALSE(worker.root_basis_taken.has_value());
+            continue;
+        }
+        // A seat takes a basis only one the side race published.
+        if (worker.root_basis_taken.value_or(false)) {
+            CHECK_FALSE(race.root_lp_race_winner.empty());
+        }
+    }
 }

@@ -130,6 +130,28 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
     if (arg == "--local-mip-restart") {
         return set_restart(heuristics.local_mip_restart, arg, value);
     }
+    if (arg == "--root-lp-race") {
+        if (value == "off") {
+            heuristics.root_lp_race = RootLpRace::kOff;
+        } else if (value == "on") {
+            heuristics.root_lp_race = RootLpRace::kOn;
+        } else if (value == "auto") {
+            heuristics.root_lp_race = RootLpRace::kAuto;
+        } else {
+            return std::unexpected(
+                std::format("{} must be one of off, on and auto, got '{}'", arg, value));
+        }
+        return std::expected<void, std::string>{};
+    }
+    if (arg == "--root-lp-race-min-nonzeros") {
+        const auto nonzeros = parse_number<double>(value);
+        if (!nonzeros || !std::isfinite(*nonzeros) || *nonzeros < 0.0) {
+            return std::unexpected(
+                std::format("{} must be a number of at least 0, got '{}'", arg, value));
+        }
+        heuristics.root_lp_race_min_nonzeros = *nonzeros;
+        return std::expected<void, std::string>{};
+    }
     return std::nullopt;
 }
 

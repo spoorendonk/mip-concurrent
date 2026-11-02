@@ -9,6 +9,7 @@
 #include "highs_local_search.h"
 #include "highs_original_model.h"
 #include "highs_portfolio.h"
+#include "highs_root_lp_race.h"
 #include "highs_run.h"
 #include "incumbent_trace.h"
 #include "least_violated.h"
@@ -28,6 +29,7 @@
 #include <functional>
 #include <ios>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -265,6 +267,22 @@ void confine_dual_reductions(std::span<WorkerConfig> configs, DualConfinement co
     }
 }
 
+namespace {
+
+// Fisher-Yates: `order[r]` is the model's row that becomes row r under
+// `seed`.  The modulo's bias is below 2^-40 for any model HiGHS reads.
+std::vector<HighsInt> row_order(std::size_t rows, std::uint32_t seed) {
+    std::vector<HighsInt> order(rows);
+    std::ranges::iota(order, HighsInt{0});
+    Xoshiro256PlusPlus rng(seed);
+    for (std::size_t i = rows; i > 1; --i) {
+        std::swap(order[i - 1], order[rng() % i]);
+    }
+    return order;
+}
+
+}  // namespace
+
 HighsLp permute_rows(const HighsLp& model, std::uint32_t seed) {
     HighsLp lp = model;
     if (seed == 0) {
@@ -272,14 +290,7 @@ HighsLp permute_rows(const HighsLp& model, std::uint32_t seed) {
     }
     lp.ensureColwise();
     const auto rows = static_cast<std::size_t>(lp.num_row_);
-    // Fisher-Yates: `order[r]` is the model's row that becomes row r.  The
-    // modulo's bias is below 2^-40 for any model HiGHS reads.
-    std::vector<HighsInt> order(rows);
-    std::ranges::iota(order, HighsInt{0});
-    Xoshiro256PlusPlus rng(seed);
-    for (std::size_t i = rows; i > 1; --i) {
-        std::swap(order[i - 1], order[rng() % i]);
-    }
+    const std::vector<HighsInt> order = row_order(rows, seed);
     std::vector<HighsInt> position(rows);
     for (std::size_t r = 0; r < rows; ++r) {
         position[static_cast<std::size_t>(order[r])] = static_cast<HighsInt>(r);
@@ -336,11 +347,52 @@ void use_dfs_seats(std::span<WorkerConfig> configs) {
     }
 }
 
+namespace {
+
+// A seat's side of the side race (#97), with its row order; null without one.
+std::unique_ptr<SeatRootLp> seat_root_lp(const HighsLp& model, const WorkerConfig& config,
+                                         RootLpSides* sides) {
+    if (sides == nullptr) {
+        return nullptr;
+    }
+    std::vector<HighsInt> order;
+    if (config.row_permutation != 0) {
+        order = row_order(static_cast<std::size_t>(model.num_row_), config.row_permutation);
+    }
+    return std::make_unique<SeatRootLp>(*sides, std::move(order));
+}
+
+// The seat's root hooks: its root LP solution (#75) goes to `publish_to`'s
+// root LP slot and tells `side` the seat is past its root; `side` arms the
+// root basis hook.  Neither does anything when null.  The rows are permuted
+// at most, never the columns, so HiGHS's original columns are the model's.
+void set_root_hooks(Highs& highs, ExchangePool* publish_to, SeatRootLp* side) {
+    if (publish_to == nullptr && side == nullptr) {
+        return;
+    }
+    highs.setRootLpHook({.run = [publish_to, side](const std::vector<double>& x) {
+        if (publish_to != nullptr) {
+            (void)publish_to->publish_root_lp(x);
+        }
+        if (side != nullptr) {
+            side->pass();
+        }
+    }});
+    if (side != nullptr) {
+        side->arm(highs);
+    }
+}
+
+}  // namespace
+
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool, int worker, RaceBoard* board,
                               bool at_race_tolerance, IncumbentTrace* trace, BoundPool* bounds,
-                              bool continuous_bounds, bool publishes_root_lp) {
+                              bool continuous_bounds, bool publishes_root_lp, RootLpSides* sides) {
+    // The seat's side of the side race (#97), told it is past its root at
+    // its root LP solution or, failing that, on any way out.
+    const std::unique_ptr<SeatRootLp> side = seat_root_lp(model, config, sides);
     // HiGHS reports both bounds in the model's own sense; the infinities
     // standing in for missing ones, on an early return too, match it.
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
@@ -386,12 +438,7 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
     start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
                     result.search_started);
-    if (pool != nullptr && publishes_root_lp) {
-        // The rows are permuted at most, never the columns, so HiGHS's
-        // original columns are the model's.
-        highs.setRootLpHook(
-            {.run = [pool](const std::vector<double>& x) { (void)pool->publish_root_lp(x); }});
-    }
+    set_root_hooks(highs, publishes_root_lp ? pool : nullptr, side.get());
     // FJ and LocalMIP at the roots and in the tree, as the config's
     // `mip_local_search_freq` asks (none by HiGHS's default).
     SeatLocalSearch local_search(config.seed, highs.getOptions().mip_feasibility_tolerance,
@@ -426,6 +473,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                                       highs.modelStatusToString(model_status))
                         : highs.modelStatusToString(model_status);
     result.run_time_s = highs.getRunTime();
+    if (side) {
+        side->report(highs, result.root_basis_taken, result.root_lp_iterations, result.root_passed);
+    }
 
     const HighsInfo& info = highs.getInfo();
     const HighsSolution& solution = highs.getSolution();
@@ -635,6 +685,49 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs) {
     return mip.empty() ? Highs{}.getOptions().mip_feasibility_tolerance : std::ranges::min(mip);
 }
 
+namespace {
+
+// Whether `settings` start the side race of the root LP on `model` (#97):
+// always with kOn, with kAuto when its size test passes.
+bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings) {
+    switch (settings.root_lp_race) {
+        case RootLpRace::kOff:
+            return false;
+        case RootLpRace::kOn:
+            return true;
+        case RootLpRace::kAuto:
+            return static_cast<double>(model.a_matrix_.numNz()) >=
+                   settings.root_lp_race_min_nonzeros;
+    }
+    return false;
+}
+
+// Starts the side race in `sides` for `seats` HiGHS seats when there are
+// any and `settings` start it on `model`.
+void start_root_lp_race(std::optional<RootLpSides>& sides, const HighsLp& model,
+                        const HeuristicSettings& settings, std::size_t seats) {
+    if (seats > 0 && runs_root_lp_race(model, settings)) {
+        sides.emplace(model, seats);
+    }
+}
+
+// The side race's report, from its finished `sides` (null: it did not
+// run), timed from `start`.
+void report_root_lp_race(const RootLpSides* sides, std::chrono::steady_clock::time_point start,
+                         RaceResult& result) {
+    if (sides == nullptr) {
+        return;
+    }
+    const RootLpSlot& slot = sides->slot();
+    result.root_lp_race = true;
+    if (slot.state() == RootLpSlot::State::kReady) {
+        result.root_lp_race_winner = slot.basis().solver;
+        result.root_lp_race_s = std::chrono::duration<double>(slot.basis().at - start).count();
+    }
+}
+
+}  // namespace
+
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
                       BoundSharing bound_sharing, const HeuristicSettings& settings,
@@ -700,6 +793,12 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The LNS worker reads the bound pool unless told not to (#50).
     BoundPool* lns_bounds = settings.lns_pool_bounds ? bounds : nullptr;
 
+    // The side race of the root LP (#97), for the HiGHS seats, started here
+    // so it runs beside their presolve; stopped once each is past its root.
+    std::optional<RootLpSides> sides;
+    start_root_lp_race(sides, model, settings, mip_workers);
+    RootLpSides* const side_race = sides ? &*sides : nullptr;
+
     // The first HiGHS seat publishes the root LP solution (#75).
     const auto root_lp_seat =
         static_cast<std::size_t>(std::ranges::find_if(configs, is_mip) - configs.begin());
@@ -733,10 +832,16 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                 return run_highs_worker(
                     model, config, std::move(token), deadline, shared, static_cast<int>(worker),
                     &board, tolerances[worker] == loosest, &trace, bounds,
-                    bound_sharing == BoundSharing::kAll, worker == root_lp_seat);
+                    bound_sharing == BoundSharing::kAll, worker == root_lp_seat, side_race);
             });
         });
+    // Every seat is past its root by now; the side race ends before the
+    // result is read.
+    if (side_race != nullptr) {
+        side_race->finish();
+    }
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
+    report_root_lp_race(side_race, start, result);
     close_trace(result, trace);
     if (bound_pool) {
         result.bound_pool = bound_pool->stats();

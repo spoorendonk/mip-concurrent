@@ -88,7 +88,8 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
         (void)slot.publish({.col_status = basis.col_status,
                             .row_status = basis.row_status,
                             .objective = highs.getInfo().objective_function_value,
-                            .solver = solver == RootLpSolver::kIpx ? "ipx" : "pdlp"});
+                            .solver = solver == RootLpSolver::kIpx ? "ipx" : "pdlp",
+                            .at = std::chrono::steady_clock::now()});
     }
     return status;
 }
@@ -111,6 +112,64 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
             [&] { end.pdlp = solve_root_lp_side(relaxation, RootLpSolver::kPdlp, stopped, slot); });
     }
     return end;
+}
+
+RootLpSides::RootLpSides(const HighsLp& model, std::size_t seats)
+    : waiting_(seats), thread_([this, &model](std::stop_token stop) {
+          race_root_lp(model, std::move(stop), slot_);
+      }) {}
+
+void RootLpSides::seat_past_root() noexcept {
+    if (waiting_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        thread_.request_stop();
+    }
+}
+
+void RootLpSides::finish() noexcept {
+    if (thread_.joinable()) {
+        thread_.request_stop();
+        thread_.join();
+    }
+}
+
+void SeatRootLp::arm(Highs& highs) const {
+    const RootLpSlot& slot = sides_.slot();
+    highs.setRootBasisHook({.ready = [&slot] { return slot.state() == RootLpSlot::State::kReady; },
+                            .take =
+                                [&slot, this](std::vector<HighsBasisStatus>& col_status,
+                                              std::vector<HighsBasisStatus>& row_status) {
+                                    const RootLpBasis& basis = slot.basis();
+                                    col_status = basis.col_status;
+                                    if (order_.empty()) {
+                                        row_status = basis.row_status;
+                                        return true;
+                                    }
+                                    row_status.clear();
+                                    row_status.reserve(order_.size());
+                                    for (const HighsInt r : order_) {
+                                        row_status.push_back(
+                                            basis.row_status[static_cast<std::size_t>(r)]);
+                                    }
+                                    return true;
+                                }});
+}
+
+void SeatRootLp::pass() noexcept {
+    if (!passed_) {
+        passed_ = std::chrono::steady_clock::now();
+        sides_.seat_past_root();
+    }
+}
+
+void SeatRootLp::report(const Highs& highs, std::optional<bool>& taken,
+                        std::optional<std::int64_t>& iterations,
+                        std::optional<std::chrono::steady_clock::time_point>& passed) {
+    pass();
+    passed = passed_;
+    if (const HighsRootBasisHook& hook = highs.getRootBasisHook(); hook.armed > 0) {
+        taken = hook.taken > 0;
+        iterations = hook.lp_iterations;
+    }
 }
 
 }  // namespace mip_concurrent

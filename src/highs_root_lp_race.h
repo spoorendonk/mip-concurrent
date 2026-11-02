@@ -10,10 +10,15 @@
 #include "Highs.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <stop_token>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace mip_concurrent {
@@ -25,6 +30,8 @@ struct RootLpBasis {
     std::vector<HighsBasisStatus> row_status;
     double objective = 0.0;
     std::string solver;  // "ipx" or "pdlp"
+    // When the solve that found it ended.
+    std::chrono::steady_clock::time_point at;
 };
 
 // The side race's result, published at most once.  Owner: whoever runs the race; it outlives the
@@ -81,5 +88,63 @@ struct RootLpRaceEnd {
 // or semi-integer column (`to_original_model` refuses them): dropping its integrality would turn
 // such a column's {0} ∪ [l, u] into [l, u], which is no relaxation.
 RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlot& slot);
+
+// The side race as a race runs it (#97): started on construction, on a thread
+// of its own, over `model` (which must outlive it), for `seats` HiGHS seats;
+// stopped once every seat is past its root, or by `finish`.  Owner: the race
+// driver, whose thread alone constructs it and calls `finish`.  `slot` and
+// `seat_past_root` are for any seat's thread: `waiting_` counts down with
+// acq_rel, and the seat that takes it to zero requests the stop (jthread's
+// stop request is thread-safe).
+class RootLpSides {
+public:
+    RootLpSides(const HighsLp& model, std::size_t seats);
+    RootLpSides(const RootLpSides&) = delete;
+    RootLpSides& operator=(const RootLpSides&) = delete;
+    RootLpSides(RootLpSides&&) = delete;
+    RootLpSides& operator=(RootLpSides&&) = delete;
+    ~RootLpSides() { finish(); }
+
+    [[nodiscard]] const RootLpSlot& slot() const noexcept { return slot_; }
+    // A seat is past its root; call once per seat.
+    void seat_past_root() noexcept;
+    // Stops the side race and joins it; the slot is then kReady or kEmpty.
+    void finish() noexcept;
+
+private:
+    RootLpSlot slot_;
+    std::atomic<std::size_t> waiting_;
+    std::jthread thread_;
+};
+
+// One HiGHS seat's side of the side race (#97), on the seat's thread alone:
+// `arm` sets its root basis hook (ready on the slot's publish, the slot's
+// basis in the seat's rows, `order[r]` the model's row that is the seat's row
+// r, empty for the model's order); `pass` tells `sides` once that the seat is
+// past its root, and the destructor does if nothing did; `report` reads the
+// hook back into the seat's result once its run has returned.
+class SeatRootLp {
+public:
+    SeatRootLp(RootLpSides& sides, std::vector<HighsInt> order)
+        : sides_(sides), order_(std::move(order)) {}
+    SeatRootLp(const SeatRootLp&) = delete;
+    SeatRootLp& operator=(const SeatRootLp&) = delete;
+    SeatRootLp(SeatRootLp&&) = delete;
+    SeatRootLp& operator=(SeatRootLp&&) = delete;
+    ~SeatRootLp() { pass(); }
+
+    void arm(Highs& highs) const;
+    void pass() noexcept;
+    // Whether the seat took the basis and its root LP's iterations (when a
+    // root LP polled the hook), and when it passed its root.
+    void report(const Highs& highs, std::optional<bool>& taken,
+                std::optional<std::int64_t>& iterations,
+                std::optional<std::chrono::steady_clock::time_point>& passed);
+
+private:
+    RootLpSides& sides_;
+    std::vector<HighsInt> order_;
+    std::optional<std::chrono::steady_clock::time_point> passed_;
+};
 
 }  // namespace mip_concurrent

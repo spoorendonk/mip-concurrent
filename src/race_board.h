@@ -249,6 +249,12 @@ struct RaceResult {
     // (`ExchangePool::publish_root_lp`); nullopt when none was published.
     // Filled by the race driver.
     std::optional<double> root_lp_s;
+    // The side race of the root LP (#97): whether it ran; the side solve
+    // whose basis won ("ipx" or "pdlp"), empty for none; and the seconds from
+    // the race's start to its publish.  Filled by the race driver.
+    bool root_lp_race = false;
+    std::string root_lp_race_winner;
+    std::optional<double> root_lp_race_s;
 };
 
 // The race's result once every worker has returned and reported to

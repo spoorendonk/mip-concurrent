@@ -358,6 +358,35 @@ TEST_CASE("parse_args takes the LNS cutoff and pool-bound options at SCIP's defa
     CHECK(parse({"m.mps", "--no-bound-sharing"}).has_value());
 }
 
+TEST_CASE("parse_args takes the root LP race's mode and size threshold", "[cli]") {
+    using mip_concurrent::RootLpRace;
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->heuristics.root_lp_race == RootLpRace::kOff);
+    CHECK(defaults->heuristics.root_lp_race_min_nonzeros == 1e5);
+    for (const auto& [mode, race] :
+         {std::pair{"off", RootLpRace::kOff}, std::pair{"on", RootLpRace::kOn},
+          std::pair{"auto", RootLpRace::kAuto}}) {
+        const auto set = parse({"m.mps", "--root-lp-race", mode});
+        REQUIRE(set.has_value());
+        CHECK(set->heuristics.root_lp_race == race);
+    }
+    const auto threshold = parse({"m.mps", "--root-lp-race-min-nonzeros", "0"});
+    REQUIRE(threshold.has_value());
+    CHECK(threshold->heuristics.root_lp_race_min_nonzeros == 0.0);
+
+    for (const auto* bad : {"yes", "", "ON"}) {
+        const auto refused = parse({"m.mps", "--root-lp-race", bad});
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().contains("--root-lp-race"));
+    }
+    for (const auto* bad : {"-1", "nan", "inf", "x"}) {
+        CHECK_FALSE(parse({"m.mps", "--root-lp-race-min-nonzeros", bad}).has_value());
+    }
+    CHECK_FALSE(parse({"m.mps", "--root-lp-race"}).has_value());
+    CHECK(std::string_view(mip_concurrent::kUsage).contains("--root-lp-race-min-nonzeros"));
+}
+
 TEST_CASE("parse_args answers --help without a model", "[cli]") {
     const auto cli = parse({"--help"});
     REQUIRE(cli.has_value());

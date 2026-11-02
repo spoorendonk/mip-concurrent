@@ -159,6 +159,24 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
     }
 }
 
+// Under the side race (#97), each HiGHS seat's take-up: whether its first
+// root LP took the basis (`-` when no root LP polled for it), that LP's
+// simplex iterations, and when the seat was past its root (s from the start).
+void print_root_basis(const mip_concurrent::RaceResult& race) {
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const mip_concurrent::WorkerResult& r = race.workers[i];
+        if (!r.root_passed) {
+            continue;
+        }
+        std::string_view take_up = "-";
+        if (r.root_basis_taken) {
+            take_up = *r.root_basis_taken ? "taken" : "own";
+        }
+        std::println("root basis  {} {} {} {:.3f}", i, take_up, r.root_lp_iterations.value_or(0),
+                     std::chrono::duration<double>(*r.root_passed - race.start).count());
+    }
+}
+
 // The `bound sharing` line's word for `sharing`.
 std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
     switch (sharing) {
@@ -197,6 +215,14 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     } else {
         std::println("root LP     none");
     }
+    // The side race of the root LP (#97): off, or its winner and when.
+    if (!race.root_lp_race) {
+        std::println("root LP race off");
+    } else if (race.root_lp_race_s) {
+        std::println("root LP race {} {:.3f}", race.root_lp_race_winner, *race.root_lp_race_s);
+    } else {
+        std::println("root LP race none");
+    }
     // Off, the workers only published to the pool: their import counts
     // above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
@@ -211,6 +237,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
         std::println("winner      none");
     }
     print_worker_stats(race);
+    print_root_basis(race);
     for (const mip_concurrent::Incumbent& incumbent : race.trace) {
         std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
                      incumbent.worker);

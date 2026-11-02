@@ -26,6 +26,7 @@ class BoundPool;
 class ExchangePool;
 class IncumbentTrace;
 class RaceBoard;
+class RootLpSides;
 
 // Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
 // or no integer variables, which are not raced.
@@ -165,13 +166,17 @@ void use_dfs_seats(std::span<WorkerConfig> configs);
 // With a `pool` and `publishes_root_lp`, it publishes its first root LP
 // solution after root separation to the pool's root LP slot
 // (`ExchangePool::publish_root_lp`, #75), mapped to the original columns.
+// With `sides` (#97), its first root LP takes the side race's basis once
+// one is published (HiGHS's root basis hook), and it tells `sides` once
+// when it is past its root (that root LP solution, or its run's end).
 // All must outlive the call; without any it races alone.
 WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                               std::stop_token stop, std::chrono::steady_clock::time_point deadline,
                               ExchangePool* pool = nullptr, int worker = 0,
                               RaceBoard* board = nullptr, bool at_race_tolerance = true,
                               IncumbentTrace* trace = nullptr, BoundPool* bounds = nullptr,
-                              bool continuous_bounds = false, bool publishes_root_lp = false);
+                              bool continuous_bounds = false, bool publishes_root_lp = false,
+                              RootLpSides* sides = nullptr);
 
 // The feasibility tolerance the race's exchange pool checks solutions with:
 // the loosest `mip_feasibility_tolerance` any HiGHS worker of `configs` runs
