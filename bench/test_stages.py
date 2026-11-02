@@ -1056,30 +1056,43 @@ class RootLp(unittest.TestCase):
         for seed, (slow, fast) in enumerate(((8.0, 0.5), (9.0, 0.4), (2.0, 0.6))):
             self.log("stage4", seed, "slow", f"root LP     {slow}\nroot LP race off\n")
             self.log("stage4", seed, "fast", f"root LP     {fast}\nroot LP race off\n")
+        # stage4 cut at the limit before its root LP on every seed of cut:
+        # root-LP-bound at its run time, a lower bound.  stage3 is no side
+        # race arm's base, so its slow root LP on fast decides nothing.
+        for seed in range(3):
+            self.log("stage4", seed, "cut", "time        60.0\nroot LP     none\n")
+            self.log("stage3", seed, "fast", "root LP     30.0\nroot LP race off\n")
         self.log("stage4-rootlp", 0, "slow", "root LP     3.0\nroot LP race ipx 2.5\n")
-        self.log("stage4-rootlp", 0, "fast", "root LP     none\nroot LP race none\n")
+        self.log(
+            "stage4-rootlp", 0, "fast", "time 0.2\nroot LP     none\nroot LP race\n"
+        )
+        self.log("stage4-rootlp", 2, "fast", "root LP     none\nroot LP race none\n")
         self.log("stage4-rootlp", 1, "fast", "root LP     7.0\nroot LP race pdlp 0.1\n")
         self.assertEqual(
             stages_py.root_lp(
                 os.path.join(self.tmp.name, "stage4", "seed0", "slow.log")
             ),
-            (8.0, None),
+            (8.0, True, None),
         )
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             stages_py.print_root_lp(
                 self.tmp.name,
-                ["vanilla", "stage4", "stage4-rootlp"],
-                ["slow", "fast"],
+                ["vanilla", "stage3", "stage4", "stage4-rootlp"],
+                ["slow", "fast", "cut"],
                 60.0,
             )
         text = out.getvalue()
-        self.assertIn("| slow * | 8.00 | 3.00 |", text)
-        self.assertIn("| fast | 0.50 | 7.00 |", text)
+        self.assertIn("| slow * | - | 8.00 | 3.00 |", text)
+        self.assertIn("| fast | 30.00 | 0.50 | >=3.60 |", text)
+        self.assertIn("| cut * | - | >=60.00 | - |", text)
+        self.assertIn("Root-LP-bound (`*`): stage4 takes over", text)
         self.assertIn(
             "stage4-rootlp's side root LP race won by: ipx 1, none 1, pdlp 1.", text
         )
-        self.assertIn("Root-LP-bound: slow (report them with `--instances`).", text)
+        self.assertIn(
+            "Root-LP-bound: slow, cut (report them with `--instances`).", text
+        )
 
     def test_silent_without_a_side_race_arm(self) -> None:
         self.log("stage4", 0, "slow", "root LP     8.0\n")
