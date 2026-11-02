@@ -17,6 +17,7 @@ import contextlib
 import csv
 import fcntl
 import gzip
+import io
 import json
 import math
 import os
@@ -80,6 +81,7 @@ RACE_ARMS = (
     "stage4-dfs",
     "stage4-lmbest",
     "stage4-earlyfj",
+    "stage4-rootlp",
 )
 
 
@@ -311,7 +313,7 @@ class DryRun(StagesCase):
             " stage4-importany stage4-nosolx stage4-noexchange"
             " stage4-noseatls stage4-nohpresolve stage4-xrestart stage4-lnswait"
             " stage4-split7 stage4-repair stage4-lnsext stage4-dfs stage4-lmbest"
-            " stage4-earlyfj",
+            " stage4-earlyfj stage4-rootlp",
             proc.stdout.splitlines(),
         )
 
@@ -362,6 +364,7 @@ class DryRun(StagesCase):
                 ("3", ["--dfs-seats"]),
                 ("3", ["--no-local-mip-violation-patience"]),
                 ("3", ["--early-fj"]),
+                ("3", ["--root-lp-race", "on"]),
                 ("3", []),  # stage1
                 ("3", ["--no-exchange", "--no-heuristics"]),
                 ("3", ["--no-heuristics"]),
@@ -701,6 +704,7 @@ class Resume(StagesCase):
                 10,
                 10,
                 10,
+                10,
             ),
             strict=True,
         ):
@@ -710,6 +714,10 @@ class Resume(StagesCase):
             # Every race thread is busy: the ablations without the
             # heuristic workers keep two fewer.
             self.assertEqual(record["busy_threads"], threads)
+            # The side root LP race's two threads, beside them at the root.
+            self.assertEqual(
+                record["root_lp_threads"], 2 if arm == "stage4-rootlp" else 0
+            )
             self.assertTrue(os.path.exists(record["binary"]))
             self.assertEqual(record["sha256"], arms["stage1"]["sha256"])
         self.assertEqual(
@@ -1028,6 +1036,57 @@ class Hardware(unittest.TestCase):
             self.assertEqual(stages_py.declared_busy({}, "x-off"), "10")
             record = {"busy_threads": 6, "root_lp_threads": 2}
             self.assertEqual(stages_py.declared_busy({"x-on": record}, "x-on"), "6+2")
+
+
+class RootLp(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def log(self, arm: str, seed: int, inst: str, text: str) -> None:
+        path = os.path.join(self.tmp.name, arm, f"seed{seed}")
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, f"{inst}.log"), "w") as f:
+            f.write(text)
+
+    def test_root_lp_bound_instances_and_winners(self) -> None:
+        # stage4 takes 8 s (seed median) to its root LP on slow: over 10% of
+        # 60 s, so slow is root-LP-bound; fast is not.  The side race arm's
+        # own times do not decide it.
+        for seed, (slow, fast) in enumerate(((8.0, 0.5), (9.0, 0.4), (2.0, 0.6))):
+            self.log("stage4", seed, "slow", f"root LP     {slow}\nroot LP race off\n")
+            self.log("stage4", seed, "fast", f"root LP     {fast}\nroot LP race off\n")
+        self.log("stage4-rootlp", 0, "slow", "root LP     3.0\nroot LP race ipx 2.5\n")
+        self.log("stage4-rootlp", 0, "fast", "root LP     none\nroot LP race none\n")
+        self.log("stage4-rootlp", 1, "fast", "root LP     7.0\nroot LP race pdlp 0.1\n")
+        self.assertEqual(
+            stages_py.root_lp(
+                os.path.join(self.tmp.name, "stage4", "seed0", "slow.log")
+            ),
+            (8.0, None),
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            stages_py.print_root_lp(
+                self.tmp.name,
+                ["vanilla", "stage4", "stage4-rootlp"],
+                ["slow", "fast"],
+                60.0,
+            )
+        text = out.getvalue()
+        self.assertIn("| slow * | 8.00 | 3.00 |", text)
+        self.assertIn("| fast | 0.50 | 7.00 |", text)
+        self.assertIn(
+            "stage4-rootlp's side root LP race won by: ipx 1, none 1, pdlp 1.", text
+        )
+        self.assertIn("Root-LP-bound: slow (report them with `--instances`).", text)
+
+    def test_silent_without_a_side_race_arm(self) -> None:
+        self.log("stage4", 0, "slow", "root LP     8.0\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            stages_py.print_root_lp(self.tmp.name, ["stage4"], ["slow"], 60.0)
+        self.assertEqual(out.getvalue(), "")
 
 
 class Lock(StagesCase):

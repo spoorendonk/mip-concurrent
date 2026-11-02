@@ -129,6 +129,9 @@ STAGE_ARMS = {
     # the first LocalMIP entry's thread, which then runs LocalMIP from a
     # perturbed start.
     "stage4-earlyfj": ("--early-fj",),
+    # mip-concurrent #93: IPX and PDLP race the root LP on two more threads,
+    # and the first optimal basis goes to every seat's first root LP.
+    "stage4-rootlp": ("--root-lp-race", "on"),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -173,6 +176,7 @@ COMPARISONS = (
     ("stage4-dfs", "stage4"),
     ("stage4", "stage4-lmbest"),
     ("stage4-earlyfj", "stage4"),
+    ("stage4-rootlp", "stage4"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -200,6 +204,9 @@ HIGHS_BUSY_THREADS = 1
 # a race arm that turns it on keeps them busy beyond its own while its seats
 # are at their roots (`root_lp_threads`).
 ROOT_LP_RACE_THREADS = 2
+# The share of the time limit past which an instance's root LP bounds it
+# (`print_root_lp`, #98): 10%, 6 s of the smoke run's 60.
+ROOT_LP_BOUND_SHARE = 0.1
 # Where Linux describes its CPUs: topology, and the frequency policy.
 CPU_SYSFS = "/sys/devices/system/cpu"
 DEFAULT_WORKERS = 8
@@ -1571,6 +1578,77 @@ def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
         )
 
 
+def root_lp(path: str) -> tuple[float | None, str | None]:
+    """A race log's `root LP` time (the first root LP solution any seat
+    published, #75; None for none) and its side root LP race's winner
+    (`ipx`, `pdlp`, `none`; None when the side race was off or the log
+    predates it)."""
+    seconds, winner = None, None
+    with open(path) as f:
+        for ln in f:
+            parts = ln.split()
+            if parts[:2] == ["root", "LP"] and len(parts) == 3 and parts[2] != "none":
+                seconds = float(parts[2])
+            elif parts[:3] == ["root", "LP", "race"] and parts[3] != "off":
+                winner = parts[3]
+    return seconds, winner
+
+
+def print_root_lp(
+    output: str, arms: list[str], instances: list[str], tl: float
+) -> None:
+    """Per instance, each race arm's median `root LP` time over its seats and,
+    for an arm with the side root LP race, who won it how often.  An instance
+    is root-LP-bound when an arm without the side race takes more than
+    ROOT_LP_BOUND_SHARE of the time limit to its root LP (median over seeds);
+    `--instances` with that list reports them on their own (#98)."""
+    race = [a for a in arms if a in RACE_ARMS]
+    if not any(root_lp_threads(a) for a in race):
+        return
+    times: dict[str, dict[str, list[float]]] = {a: {} for a in race}
+    wins: dict[str, dict[str, int]] = {a: {} for a in race}
+    for a in race:
+        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+            if not seed_dir.startswith("seed"):
+                continue
+            for i in instances:
+                log = os.path.join(output, a, seed_dir, f"{i}.log")
+                if not os.path.isfile(log):
+                    continue
+                seconds, winner = root_lp(log)
+                if seconds is not None:
+                    times[a].setdefault(i, []).append(seconds)
+                if winner is not None:
+                    wins[a][winner] = wins[a].get(winner, 0) + 1
+    bound = [
+        i
+        for i in instances
+        if any(
+            median(times[a][i]) > ROOT_LP_BOUND_SHARE * tl
+            for a in race
+            if not root_lp_threads(a) and i in times[a]
+        )
+    ]
+    print("\n### Root LP\n")
+    print(
+        "Median seconds to the first root LP solution a seat published, over the"
+        " seeds (`-`: none).  Root-LP-bound (`*`): an arm without the side root LP"
+        f" race takes over {ROOT_LP_BOUND_SHARE:.0%} of {tl:g} s to it.\n"
+    )
+    print(f"| instance | {' | '.join(race)} |\n|---|{'---|' * len(race)}")
+    for i in instances:
+        cells = (f"{median(times[a][i]):.2f}" if i in times[a] else "-" for a in race)
+        print(f"| {i}{' *' if i in bound else ''} | {' | '.join(cells)} |")
+    for a in (a for a in race if wins[a]):
+        won = ", ".join(f"{w} {n}" for w, n in sorted(wins[a].items()))
+        print(f"\n{a}'s side root LP race won by: {won}.")
+    print(
+        "\nRoot-LP-bound: "
+        + (", ".join(bound) + " (report them with `--instances`)" if bound else "none")
+        + "."
+    )
+
+
 def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
     """Bound sharing per race arm that reports it, seed by seed: the median
     and the largest blocking-time share over the instances, and the bounds
@@ -2033,6 +2111,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     print_busy(output, arms, instances, busy, bool(manifest))
     print_overhead(output, arms, instances)
     print_bounds(output, arms, instances)
+    print_root_lp(output, arms, instances, tl)
     print_lns(output, arms, instances)
     print_per_instance(output, arms, instances, per_arm, results)
 
