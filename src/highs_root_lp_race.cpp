@@ -122,21 +122,32 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
         ~Closer() { slot.close(); }
     } const closer{slot};
     RootLpRaceEnd end;
+    // A side solve that throws (bad_alloc on a model near the memory limit)
+    // ends as a solve error: the seats solve their own root LP instead.
+    const auto side = [&](RootLpSolver solver) noexcept {
+        try {
+            return solve_root_lp_side(relaxation, solver, stopped, slot, deadline);
+        } catch (...) {
+            return HighsModelStatus::kSolveError;
+        }
+    };
     {
-        const std::jthread ipx([&] {
-            end.ipx = solve_root_lp_side(relaxation, RootLpSolver::kIpx, stopped, slot, deadline);
-        });
-        const std::jthread pdlp([&] {
-            end.pdlp = solve_root_lp_side(relaxation, RootLpSolver::kPdlp, stopped, slot, deadline);
-        });
+        const std::jthread ipx([&] { end.ipx = side(RootLpSolver::kIpx); });
+        const std::jthread pdlp([&] { end.pdlp = side(RootLpSolver::kPdlp); });
     }
     return end;
 }
 
 RootLpSides::RootLpSides(const HighsLp& model, std::size_t seats,
                          std::chrono::steady_clock::time_point deadline)
-    : waiting_(seats), thread_([this, &model, deadline](std::stop_token stop) {
-          race_root_lp(model, std::move(stop), slot_, deadline);
+    : waiting_(seats), thread_([this, &model, deadline](std::stop_token stop) noexcept {
+          // The side race is optional: a copy of the model or a thread that
+          // fails to start closes the slot instead of ending the process.
+          try {
+              race_root_lp(model, std::move(stop), slot_, deadline);
+          } catch (...) {
+              slot_.close();
+          }
       }) {}
 
 void RootLpSides::seat_past_root() noexcept {
