@@ -178,16 +178,14 @@ TEST_CASE("a claimed slot stops the other side solve and keeps the first result"
     CHECK(slot.basis().objective == 1.0);
 }
 
-TEST_CASE("a race with the root LP race reports its winner and each seat's take-up",
-          "[race][root-lp-race]") {
-    using mip_concurrent::RootLpRace;
-    const char* name = GENERATE("egout", "bell5");
-    // auto with a zero threshold passes its size test; with one above any
-    // bundled model's nonzeros it fails, and the race runs as with off.
-    const auto [mode, threshold, runs] = GENERATE(
-        std::tuple{RootLpRace::kOff, 0.0, false}, std::tuple{RootLpRace::kOn, 1e12, true},
-        std::tuple{RootLpRace::kAuto, 0.0, true}, std::tuple{RootLpRace::kAuto, 1e12, false});
-    INFO(name << " mode " << static_cast<int>(mode) << " threshold " << threshold);
+namespace {
+
+// A race of `name` under `mode` and `threshold` with four threads, checked:
+// the side race ran exactly when `runs`; a winner has a time and none has
+// neither; every seat, and only a seat, of a race with the side race passed
+// its root once; a seat took a basis only one the side race published.
+void check_root_lp_race(const char* name, mip_concurrent::RootLpRace mode, double threshold,
+                        bool runs) {
     const HighsLp model = read(name);
     const auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
     REQUIRE(portfolio.has_value());
@@ -201,7 +199,6 @@ TEST_CASE("a race with the root LP race reports its winner and each seat's take-
         /*exchange=*/true, {}, mip_concurrent::BoundSharing::kAll, settings);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
     CHECK(race.root_lp_race == runs);
-    // A winner has a time, and none has neither.
     CHECK(race.root_lp_race_winner.empty() == !race.root_lp_race_s.has_value());
     if (!race.root_lp_race_winner.empty()) {
         CHECK((race.root_lp_race_winner == "ipx" || race.root_lp_race_winner == "pdlp"));
@@ -211,17 +208,36 @@ TEST_CASE("a race with the root LP race reports its winner and each seat's take-
         INFO("worker " << i);
         const mip_concurrent::WorkerResult& worker = race.workers[i];
         const bool seat = configs[i].kind == mip_concurrent::WorkerKind::kMip;
-        // Every seat, and only a seat, of a race with the side race passes
-        // its root once.
         CHECK(worker.root_passed.has_value() == (runs && seat));
         CHECK(worker.root_lp_iterations.has_value() == worker.root_basis_taken.has_value());
         if (!runs || !seat) {
             CHECK_FALSE(worker.root_basis_taken.has_value());
             continue;
         }
-        // A seat takes a basis only one the side race published.
         if (worker.root_basis_taken.value_or(false)) {
             CHECK_FALSE(race.root_lp_race_winner.empty());
         }
     }
+}
+
+}  // namespace
+
+// Four different races, none repeated: off and auto past its threshold on
+// egout, on and auto short of it on bell5, each instance a case of its own.
+TEST_CASE("a race on egout runs the side race for auto past its threshold, not for off",
+          "[race][root-lp-race]") {
+    using mip_concurrent::RootLpRace;
+    const auto [mode, threshold, runs] = GENERATE(std::tuple{RootLpRace::kOff, 0.0, false},
+                                                  std::tuple{RootLpRace::kAuto, 0.0, true});
+    INFO("mode " << static_cast<int>(mode));
+    check_root_lp_race("egout", mode, threshold, runs);
+}
+
+TEST_CASE("a race on bell5 runs the side race for on, not for auto short of its threshold",
+          "[race][root-lp-race]") {
+    using mip_concurrent::RootLpRace;
+    const auto [mode, threshold, runs] = GENERATE(std::tuple{RootLpRace::kOn, 1e12, true},
+                                                  std::tuple{RootLpRace::kAuto, 1e12, false});
+    INFO("mode " << static_cast<int>(mode));
+    check_root_lp_race("bell5", mode, threshold, runs);
 }

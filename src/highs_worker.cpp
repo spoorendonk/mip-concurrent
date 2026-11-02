@@ -705,9 +705,10 @@ bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings) 
 // Starts the side race in `sides` for `seats` HiGHS seats when there are
 // any and `settings` start it on `model`.
 void start_root_lp_race(std::optional<RootLpSides>& sides, const HighsLp& model,
-                        const HeuristicSettings& settings, std::size_t seats) {
+                        const HeuristicSettings& settings, std::size_t seats,
+                        std::chrono::steady_clock::time_point deadline) {
     if (seats > 0 && runs_root_lp_race(model, settings)) {
-        sides.emplace(model, seats);
+        sides.emplace(model, seats, deadline);
     }
 }
 
@@ -796,7 +797,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The side race of the root LP (#97), for the HiGHS seats, started here
     // so it runs beside their presolve; stopped once each is past its root.
     std::optional<RootLpSides> sides;
-    start_root_lp_race(sides, model, settings, mip_workers);
+    start_root_lp_race(sides, model, settings, mip_workers, deadline);
     RootLpSides* const side_race = sides ? &*sides : nullptr;
 
     // The first HiGHS seat publishes the root LP solution (#75).

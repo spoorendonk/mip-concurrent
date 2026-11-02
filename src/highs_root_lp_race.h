@@ -72,8 +72,12 @@ enum class RootLpSolver : std::uint8_t { kIpx, kPdlp };
 // at the solver's bailout checks (not in presolve or postsolve); the solve publishes its basis to
 // `slot` if it reaches an optimal model status with a valid basis and `stop` is false at its end.
 // Returns its model status, kInterrupt when either poll ended it or `stop` held at its end.
-HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solver,
-                                    const std::function<bool()>& stop, RootLpSlot& slot);
+// `deadline` is each HiGHS run's time limit (presolve honours it, where the
+// polls do not reach); max is none.
+HighsModelStatus solve_root_lp_side(
+    const HighsLp& relaxation, RootLpSolver solver, const std::function<bool()>& stop,
+    RootLpSlot& slot,
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
 
 // How each side solve of a race ended.  Each field is written by its side's thread alone and read
 // by the race's caller after `race_root_lp` has joined both, which orders the two.
@@ -87,7 +91,9 @@ struct RootLpRaceEnd {
 // is over for it (the MIP's own stop, or every seat past its root).  `model` has no semi-continuous
 // or semi-integer column (`to_original_model` refuses them): dropping its integrality would turn
 // such a column's {0} ∪ [l, u] into [l, u], which is no relaxation.
-RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlot& slot);
+RootLpRaceEnd race_root_lp(
+    const HighsLp& model, std::stop_token stop, RootLpSlot& slot,
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
 
 // The side race as a race runs it (#97): started on construction, on a thread
 // of its own, over `model` (which must outlive it), for `seats` HiGHS seats;
@@ -98,7 +104,10 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
 // stop request is thread-safe).
 class RootLpSides {
 public:
-    RootLpSides(const HighsLp& model, std::size_t seats);
+    // `deadline`: the race's, which the side solves' own time limits count
+    // down to, so joining them never runs past it by more than a check.
+    RootLpSides(const HighsLp& model, std::size_t seats,
+                std::chrono::steady_clock::time_point deadline);
     RootLpSides(const RootLpSides&) = delete;
     RootLpSides& operator=(const RootLpSides&) = delete;
     RootLpSides(RootLpSides&&) = delete;

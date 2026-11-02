@@ -237,7 +237,7 @@ inline constexpr std::string_view kUsage =
     "seconds it ran, setup included, from two clocks (CPU well below wall: the thread\n"
     "waited, or shared a CPU with another runnable thread):\n"
     "  cpu         <worker> <cpu seconds> <wall seconds>\n"
-    "then, with --root-lp-race running, a line per HiGHS worker with whether its\n"
+    "then, with --root-lp-race running, a line per HiGHS worker that ran with whether its\n"
     "first root LP took the side race's basis ('taken', 'own', or '-' when no root\n"
     "LP asked), that LP's simplex iterations, and the seconds from the race's start\n"
     "until the worker was past its root (its root LP solution, or its end); the\n"

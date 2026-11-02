@@ -2,6 +2,7 @@
 
 #include "highs_run.h"
 
+#include <algorithm>
 #include <thread>
 #include <utility>
 
@@ -24,6 +25,16 @@ void RootLpSlot::close() noexcept {
 
 namespace {
 
+// What is left of `deadline` as `highs`' time limit; nothing for none.
+bool limit_to(Highs& highs, std::chrono::steady_clock::time_point deadline) {
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+        return true;
+    }
+    const double left =
+        std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+    return set_option(highs, "time_limit", std::max(left, 0.0)).has_value();
+}
+
 std::expected<void, std::string> configure(Highs& highs, RootLpSolver solver) {
     return set_option(highs, "output_flag", false)
         .and_then([&] { return set_option(highs, "threads", HighsInt{1}); })
@@ -39,7 +50,8 @@ std::expected<void, std::string> configure(Highs& highs, RootLpSolver solver) {
 }  // namespace
 
 HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solver,
-                                    const std::function<bool()>& stop, RootLpSlot& slot) {
+                                    const std::function<bool()>& stop, RootLpSlot& slot,
+                                    std::chrono::steady_clock::time_point deadline) {
     // Latched: HiGHS polls once more after a true answer on some paths, and
     // the status below must know whether a poll ended the solve.
     bool stopped = false;
@@ -49,6 +61,9 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
     };
     Highs highs;
     if (!configure(highs, solver) || highs.passModel(relaxation) == HighsStatus::kError) {
+        return HighsModelStatus::kSolveError;
+    }
+    if (!limit_to(highs, deadline)) {
         return HighsModelStatus::kSolveError;
     }
     highs.setStopPoll(&poll);
@@ -67,6 +82,7 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
         (status == HighsModelStatus::kOptimal || status == HighsModelStatus::kUnknown) &&
         highs.getSolution().value_valid && !highs.getBasis().valid && !poll()) {
         HighsSolution point = highs.getSolution();
+        (void)limit_to(highs, deadline);
         point.dual_valid = false;
         (void)highs.crossover(point);
         status = highs.getModelStatus();
@@ -74,7 +90,7 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
         // a valid basis: the simplex cleans it up from there, as HiGHS does
         // after an imprecise IPM.
         if (status != HighsModelStatus::kOptimal && highs.getBasis().valid && !poll() &&
-            set_option(highs, "solver", kSimplexString)) {
+            set_option(highs, "solver", kSimplexString) && limit_to(highs, deadline)) {
             (void)highs.run();
             status = highs.getModelStatus();
         }
@@ -94,7 +110,8 @@ HighsModelStatus solve_root_lp_side(const HighsLp& relaxation, RootLpSolver solv
     return status;
 }
 
-RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlot& slot) {
+RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlot& slot,
+                           std::chrono::steady_clock::time_point deadline) {
     HighsLp relaxation = model;
     relaxation.integrality_.clear();
     const std::function<bool()> stopped = [&stop] { return stop.stop_requested(); };
@@ -106,17 +123,20 @@ RootLpRaceEnd race_root_lp(const HighsLp& model, std::stop_token stop, RootLpSlo
     } const closer{slot};
     RootLpRaceEnd end;
     {
-        const std::jthread ipx(
-            [&] { end.ipx = solve_root_lp_side(relaxation, RootLpSolver::kIpx, stopped, slot); });
-        const std::jthread pdlp(
-            [&] { end.pdlp = solve_root_lp_side(relaxation, RootLpSolver::kPdlp, stopped, slot); });
+        const std::jthread ipx([&] {
+            end.ipx = solve_root_lp_side(relaxation, RootLpSolver::kIpx, stopped, slot, deadline);
+        });
+        const std::jthread pdlp([&] {
+            end.pdlp = solve_root_lp_side(relaxation, RootLpSolver::kPdlp, stopped, slot, deadline);
+        });
     }
     return end;
 }
 
-RootLpSides::RootLpSides(const HighsLp& model, std::size_t seats)
-    : waiting_(seats), thread_([this, &model](std::stop_token stop) {
-          race_root_lp(model, std::move(stop), slot_);
+RootLpSides::RootLpSides(const HighsLp& model, std::size_t seats,
+                         std::chrono::steady_clock::time_point deadline)
+    : waiting_(seats), thread_([this, &model, deadline](std::stop_token stop) {
+          race_root_lp(model, std::move(stop), slot_, deadline);
       }) {}
 
 void RootLpSides::seat_past_root() noexcept {
@@ -138,6 +158,12 @@ void SeatRootLp::arm(Highs& highs) const {
                             .take =
                                 [&slot, this](std::vector<HighsBasisStatus>& col_status,
                                               std::vector<HighsBasisStatus>& row_status) {
+                                    // The patch calls `take` only after `ready`; checked
+                                    // again so a later caller cannot read a basis still
+                                    // being written.
+                                    if (slot.state() != RootLpSlot::State::kReady) {
+                                        return false;
+                                    }
                                     const RootLpBasis& basis = slot.basis();
                                     col_status = basis.col_status;
                                     if (order_.empty()) {
