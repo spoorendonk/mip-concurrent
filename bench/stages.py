@@ -1583,10 +1583,11 @@ def root_lp(path: str) -> tuple[float | None, bool, str | None]:
     LP solution any seat published (#75), and whether it is one: for `root LP
     none` the race's run time (its `time` line), a lower bound, so a race cut
     at the limit before its root LP counts as root-LP-bound and one solved in
-    presolve does not (None if the log has neither); and its side root LP
+    presolve does not (None for a log without the line, from before #75,
+    or without its run time); and its side root LP
     race's winner (`ipx`, `pdlp`, `none`; None when the side race was off or
     the log predates it)."""
-    seconds, reached, run, winner = None, False, None, None
+    seconds, reached, none, run, winner = None, False, False, None, None
     with open(path) as f:
         for ln in f:
             parts = ln.split()
@@ -1595,9 +1596,12 @@ def root_lp(path: str) -> tuple[float | None, bool, str | None]:
             elif parts[:3] == ["root", "LP", "race"]:
                 if len(parts) >= 4 and parts[3] != "off":
                     winner = parts[3]
-            elif parts[:2] == ["root", "LP"] and len(parts) == 3 and parts[2] != "none":
-                seconds, reached = float(parts[2]), True
-    return (seconds if reached else run), reached, winner
+            elif parts[:2] == ["root", "LP"] and len(parts) == 3:
+                if parts[2] == "none":
+                    none = True
+                else:
+                    seconds, reached = float(parts[2]), True
+    return (seconds if reached else run if none else None), reached, winner
 
 
 def print_root_lp(

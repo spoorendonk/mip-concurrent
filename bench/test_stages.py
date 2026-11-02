@@ -1062,6 +1062,8 @@ class RootLp(unittest.TestCase):
         for seed in range(3):
             self.log("stage4", seed, "cut", "time        60.0\nroot LP     none\n")
             self.log("stage3", seed, "fast", "root LP     30.0\nroot LP race off\n")
+            # A log from before #75: no `root LP` line, left out.
+            self.log("stage3", seed, "cut", "time        60.0\n")
         self.log("stage4-rootlp", 0, "slow", "root LP     3.0\nroot LP race ipx 2.5\n")
         self.log(
             "stage4-rootlp", 0, "fast", "time 0.2\nroot LP     none\nroot LP race\n"
