@@ -123,11 +123,19 @@ TEST_CASE("a stop before the side race ends both solves without a result", "[rac
 
 TEST_CASE("a stop during a side solve ends it without a result", "[race][root-lp-race]") {
     const RootLpSolver solver = GENERATE(RootLpSolver::kIpx, RootLpSolver::kPdlp);
+    const HighsLp lp = relaxation(read("gesa2"));
+    // The solve's own polls, unstopped: all but the last call, which
+    // `solve_root_lp_side` makes after the solve.  The 3rd call lands inside
+    // the solve only if there are more than 3.
+    RootLpSlot unstopped_slot;
+    NthCall count{.n = INT64_MAX};
+    REQUIRE(side_solve(lp, solver, std::ref(count), unstopped_slot) == HighsModelStatus::kOptimal);
+    REQUIRE(count.calls > 3);
+
     RootLpSlot slot;
     NthCall nth{.n = 3};
     const std::function<bool()> stop = std::ref(nth);
-    CHECK(side_solve(relaxation(read("gesa2")), solver, stop, slot) ==
-          HighsModelStatus::kInterrupt);
+    CHECK(side_solve(lp, solver, stop, slot) == HighsModelStatus::kInterrupt);
     CHECK(nth.calls >= 3);
     CHECK(slot.state() == RootLpSlot::State::kOpen);
     slot.close();

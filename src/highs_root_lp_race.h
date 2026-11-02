@@ -28,11 +28,11 @@ struct RootLpBasis {
 };
 
 // The side race's result, published at most once.  Owner: whoever runs the race; it outlives the
-// race and every reader.  Writer: the side solve whose `claim` moves `state_` from kOpen (an
-// acq_rel compare-exchange, so exactly one wins), which then fills `basis_` and stores kReady
-// (release); or the race's runner, which stores kEmpty (release) once both solves have ended
-// without one.  Readers, on any thread: `state` loads acquire, so after kReady `basis_` is
-// complete and never written again.
+// race and every reader.  Writer: the side solve whose `publish` moves `state_` from kOpen to
+// kClaimed (an acq_rel compare-exchange, so exactly one wins), which then fills `basis_` and
+// stores kReady (release); or the race's runner, whose `close` moves kOpen to kEmpty (acq_rel
+// compare-exchange) once both solves have ended without one.  Readers, on any thread: `state` loads
+// acquire, so after kReady `basis_` is complete and never written again.
 class RootLpSlot {
 public:
     enum class State : std::uint8_t {
