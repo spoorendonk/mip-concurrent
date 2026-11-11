@@ -134,8 +134,11 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     // last best it counted (`improved_best`, decided under its lock): an
     // objective an ulp below the best is the best found again in another
     // worker's arithmetic, and must not credit a publisher, enter the trace
-    // or wake the race's gap check.  Against the last counted, not the
-    // lowest admitted, a run of ulp steps adds up until one is reported.
+    // or wake the race's gap check.  With an integer mask the pool refuses
+    // such a copy outright (same integer part, not better by the margin);
+    // one with another integer part is admitted uncredited.  Against the
+    // last counted, not the lowest admitted, a run of ulp steps adds up
+    // until one is reported.
     // Not gated on lowering the fast lane: a
     // publish ulps below this one that took the lock after it but lowered the
     // lane first is no new best, so this one is.

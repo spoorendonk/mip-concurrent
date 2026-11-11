@@ -159,17 +159,28 @@ TEST_CASE("a publish that is admitted but not best leaves the fast lane", "[pool
 TEST_CASE("a publish an ulp below the best is no new best", "[pool]") {
     const OriginalModel::Sense sense =
         GENERATE(OriginalModel::Sense::kMinimize, OriginalModel::Sense::kMaximize);
+    const bool mask = GENERATE(false, true);
     const bool minimise = sense == OriginalModel::Sense::kMinimize;
-    const OriginalModel model = line_model(sense);
+    const OriginalModel model = line_model(sense, mask);
     IncumbentTrace trace(sense, IncumbentTrace::Clock::now());
     ExchangePool pool(model, 4, &trace);
     REQUIRE(pool.publish(0, at(1e5)) == PublishResult::kNewBest);
-    // The same vector, its objective an ulp better in another arithmetic.
+    // The same vector, its objective an ulp better in another arithmetic:
+    // a seat re-finding the pool's best.
     const double ulp_better = std::nextafter(1e5, minimise ? 0.0 : kInf);
-    REQUIRE(pool.publish(1, at(1e5), ulp_better) == PublishResult::kAccepted);
-    // Admitted and in the fast lane, exactly, but not credited.
-    REQUIRE(pool.version() == 2);
-    REQUIRE(pool.best_objective() == ulp_better);
+    if (mask) {
+        // Its integer part matches the best's and it is not better by the
+        // pool's margin, so the pool refuses the copy: no slot, no version.
+        REQUIRE(pool.publish(1, at(1e5), ulp_better) == PublishResult::kNotAdmitted);
+        REQUIRE(pool.version() == 1);
+        REQUIRE(pool.best_objective() == 1e5);
+    } else {
+        // Without a mask (a pure LP) the pool cannot tell a copy: admitted
+        // and in the fast lane, exactly, but not credited.
+        REQUIRE(pool.publish(1, at(1e5), ulp_better) == PublishResult::kAccepted);
+        REQUIRE(pool.version() == 2);
+        REQUIRE(pool.best_objective() == ulp_better);
+    }
     REQUIRE(trace.finish(pool.best_objective(), std::nullopt).size() == 1);
     // A real gain past the ulp step is one, against the first best.
     const double better = minimise ? 1e5 - 1 : 1e5 + 1;
