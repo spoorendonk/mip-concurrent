@@ -327,9 +327,14 @@ TEST_CASE("an import that maps only after a repair is imported only with the rep
         REQUIRE(strict.exchange.import_repairs == repaired);
         REQUIRE(strict.exchange.import_repaired == repaired);
         if (repair) {
-            // The repaired point, which the pool did not hold, is published:
-            // the worker's one publish, since nothing it finds beats it.
-            REQUIRE(strict.exchange.published == 1);
+            // The repaired point, (0, 1), is offered but not admitted: it
+            // shares the pooled point's integer part (x = 0) and is worse, so
+            // the pool refuses it as a twin (mip-heuristics #204), and nothing
+            // else the worker finds beats it, so the version stays at the
+            // first publish.
+            REQUIRE(strict.exchange.published == 0);
+            REQUIRE(strict.exchange.publish_refused == 0);
+            REQUIRE(pool.version() == 1);
         }
     }
 }
