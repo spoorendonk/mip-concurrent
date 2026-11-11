@@ -321,8 +321,8 @@ TEST_CASE("an import that maps only after a repair is imported only with the rep
         REQUIRE(strict.primal_bound == Catch::Approx(1.0));
         const std::size_t repaired = repair ? 1 : 0;
         REQUIRE(strict.exchange.imported == repaired);
-        // Repaired, the pooled point still beats the incumbent, and is
-        // not offered again when the worker's publish changes the pool.
+        // Unrepaired, the pooled point is refused once and not offered
+        // again; repaired, it still beats the incumbent.
         REQUIRE(strict.exchange.import_rejected == 1 - repaired);
         REQUIRE(strict.exchange.import_repairs == repaired);
         REQUIRE(strict.exchange.import_repaired == repaired);
