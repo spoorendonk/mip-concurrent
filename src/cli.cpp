@@ -398,7 +398,8 @@ std::optional<double> available_memory_mb() {
 
 std::size_t physical_cores() {
     // macOS has no affinity masks to honour; hw.physicalcpu counts every
-    // physical core (performance and efficiency cores alike).
+    // physical core, efficiency cores included: the Mac runs no timed
+    // benchmark, so a default that uses them all is the useful one.
     int cores = 0;
     std::size_t size = sizeof(cores);
     if (sysctlbyname("hw.physicalcpu", &cores, &size, nullptr, 0) == 0 && cores > 0) {
@@ -409,7 +410,9 @@ std::size_t physical_cores() {
 
 std::optional<double> available_memory_mb() {
     // Free plus inactive pages: what the kernel hands out without swapping,
-    // the closest match to Linux's MemAvailable.
+    // the closest match to Linux's MemAvailable.  It leaves out purgeable
+    // and file-backed active pages, which may overlap those counts: an
+    // undercount, the safe side for a memory cap.
     vm_statistics64_data_t stats{};
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     vm_size_t page_size = 0;
@@ -428,15 +431,7 @@ std::optional<double> available_memory_mb() {
 }
 
 #else
-
-std::size_t physical_cores() {
-    return std::max(1U, std::thread::hardware_concurrency());
-}
-
-std::optional<double> available_memory_mb() {
-    return std::nullopt;
-}
-
+#error "physical_cores() and available_memory_mb() support Linux and macOS only"
 #endif
 
 }  // namespace mip_concurrent

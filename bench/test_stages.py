@@ -301,6 +301,8 @@ class DryRun(StagesCase):
         proc = self.dry_run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("pin    none", proc.stdout.splitlines())
+        if not stages_py.cpu_topology():
+            self.skipTest("no CPU topology in sysfs")
         # --workers 2: four CPUs, one per physical core of this machine.
         cpus = stages_py.pin_cpus(stages_py.cpu_topology(), stages_py.allowed_cpus(), 4)
         if cpus is None:

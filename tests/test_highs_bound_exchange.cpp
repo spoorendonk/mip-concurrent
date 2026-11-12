@@ -43,11 +43,12 @@ const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kTol = 1e-6;
 #ifdef __APPLE__
-// Linux is the reference platform.  Under libc++ on arm64 HiGHS's dives on
-// flugpl reach the optimum between the first plunge and the pull, so the
-// premise of the cases that need a worse incumbent at the pull does not hold.
+// Linux is the reference platform, where the premise of the cases that need
+// an incumbent worse than flugpl's optimum at the pull always holds.  Under
+// libc++ on arm64 HiGHS's dives may reach the optimum between the first
+// plunge and the pull; those cases then skip rather than fail.
 constexpr const char* kFlugplPathDiffers =
-    "HiGHS's search on flugpl finds the optimum before the pull on macOS";
+    "HiGHS's search on flugpl found the optimum before the pull (macOS)";
 #endif
 
 HighsLp read(const std::string& name) {
@@ -835,9 +836,6 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     // On flugpl HiGHS holds an incumbent worse than the optimum at its first
     // plunge.  There the test fixes every integer column to the optimum's
     // value; without presolve every integer column is its own reduced one.
-#ifdef __APPLE__
-    SKIP(kFlugplPathDiffers);
-#endif
     const HighsLp model = read("flugpl.mps");
     const Run idle = idle_run(model, false);
     REQUIRE(idle.status == HighsModelStatus::kOptimal);
@@ -883,9 +881,13 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     // ends at the optimum it was steered to.
     std::size_t found = 0;
     std::size_t found_after = 0;
+    double key_before_pull = kInf;
     for (auto event = run.log.begin(); event != run.log.end(); ++event) {
         if (*event != Event::kFound) {
             continue;
+        }
+        if (event < pull) {
+            key_before_pull = std::min(key_before_pull, run.found[found].key);
         }
         if (event > pull) {
             ++found_after;
@@ -895,6 +897,11 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
         }
         ++found;
     }
+#ifdef __APPLE__
+    if (key_before_pull <= key_of(model, idle.objective) + kTol) {
+        SKIP(kFlugplPathDiffers);
+    }
+#endif
     REQUIRE(found_after > 0);
     REQUIRE(run.status == HighsModelStatus::kOptimal);
     REQUIRE(run.objective == Catch::Approx(idle.objective));
@@ -1117,9 +1124,6 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         // A tree emptied under bounds from outside proves only that nothing
         // beats what the owner holds: the Stage 1 rule, which the adapter
         // applies when `bounds_imported` is positive, as for an import.
-#ifdef __APPLE__
-        SKIP(kFlugplPathDiffers);
-#endif
         const Run idle = idle_run(model, false);
         double primal_at_plunge = kInf;
         setup.at_first_plunge = [&](const HighsCallbackOutput& out) {
@@ -1140,6 +1144,11 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         REQUIRE_FALSE(run.found.empty());
         REQUIRE(run.objective == Catch::Approx(run.found.back().key));
         REQUIRE(run.objective <= primal_at_plunge);
+#ifdef __APPLE__
+        if (run.objective <= idle.objective + kTol) {
+            SKIP(kFlugplPathDiffers);
+        }
+#endif
         REQUIRE(run.objective > idle.objective + kTol);
         REQUIRE(run.nodes < idle.nodes);
     }

@@ -115,6 +115,8 @@ TEST_CASE("a HighsLp converts to a row-wise original model", "[model]") {
     const auto made = to_original_model(lp, 1e-7);
     REQUIRE(made.has_value());
     const OriginalModel& model = *made;
+    // The analyzer loses the value of libc++'s `std::expected` (macOS).
+    // NOLINTNEXTLINE(clang-analyzer-core.UndefinedBinaryOperatorResult)
     REQUIRE(model.sense == OriginalModel::Sense::kMaximize);
     REQUIRE(model.offset == 5.0);
     REQUIRE(model.feasibility_tolerance == 1e-7);

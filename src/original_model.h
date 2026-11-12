@@ -15,6 +15,10 @@ namespace mip_concurrent {
 //
 // The matrix is row-wise, so a feasibility check walks one row at a time and
 // needs no scratch activity vector.
+//
+// The analyzer takes a copy out of libc++'s `std::expected` (macOS) as
+// reading uninitialized fields; every field has an initializer.
+// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
 struct OriginalModel {
     // Values are HiGHS's `ObjSense`, so the adapter can convert by cast.
     enum class Sense : int { kMinimize = 1, kMaximize = -1 };

@@ -349,6 +349,9 @@ struct WorkerMip {
         highs.setOptionValue("mip_max_nodes", max_nodes);
         REQUIRE(highs.passModel(model) == HighsStatus::kOk);
         REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        // The analyzer takes libc++'s `std::function` buffer, moved into the
+        // callback, as leaked (macOS).
+        // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
         highs.setCallback([on_log = std::move(on_log)](int /*type*/, const std::string& message,
                                                        const HighsCallbackOutput* /*out*/,
                                                        HighsCallbackInput* /*in*/,
