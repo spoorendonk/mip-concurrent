@@ -319,8 +319,8 @@ class DryRun(StagesCase):
         self.assertFails(proc, "--pin runs one solve at a time")
 
     def test_pinning_needs_a_core_per_thread(self) -> None:
-        if not stages_py.cpu_topology():
-            self.skipTest("no CPU topology in sysfs: --pin refuses before counting")
+        if sys.platform == "darwin":
+            self.skipTest("no CPU topology on macOS: --pin refuses before counting")
         proc = self.dry_run("--pin", "--workers", "4000")
         self.assertFails(proc, "--pin needs 4002 physical cores (--workers 4000 + 2)")
 

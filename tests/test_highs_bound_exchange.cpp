@@ -897,14 +897,14 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
         }
         ++found;
     }
+    REQUIRE(run.status == HighsModelStatus::kOptimal);
+    REQUIRE(run.objective == Catch::Approx(idle.objective));
 #ifdef __APPLE__
     if (key_before_pull <= key_of(model, idle.objective) + kTol) {
         SKIP(kFlugplPathDiffers);
     }
 #endif
     REQUIRE(found_after > 0);
-    REQUIRE(run.status == HighsModelStatus::kOptimal);
-    REQUIRE(run.objective == Catch::Approx(idle.objective));
 }
 
 TEST_CASE("a bound published during the root node is imported before the root ends",
@@ -1144,13 +1144,13 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         REQUIRE_FALSE(run.found.empty());
         REQUIRE(run.objective == Catch::Approx(run.found.back().key));
         REQUIRE(run.objective <= primal_at_plunge);
+        REQUIRE(run.nodes < idle.nodes);
 #ifdef __APPLE__
         if (run.objective <= idle.objective + kTol) {
             SKIP(kFlugplPathDiffers);
         }
 #endif
         REQUIRE(run.objective > idle.objective + kTol);
-        REQUIRE(run.nodes < idle.nodes);
     }
     SECTION("at the root's last query point: no node is searched") {
         // Published at the third root point; flugpl without presolve runs no

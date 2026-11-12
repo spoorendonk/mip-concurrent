@@ -116,7 +116,7 @@ def main() -> int:
     # On macOS the C++ library's headers live in the SDK, which Apple's clang
     # finds by itself and the pinned (upstream) clang-tidy finds only through
     # SDKROOT; without it every translation unit fails to parse.
-    if sys.platform == "darwin" and "SDKROOT" not in os.environ:
+    if sys.platform == "darwin" and not os.environ.get("SDKROOT"):
         xcrun = subprocess.run(
             ["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=False
         )

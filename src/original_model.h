@@ -17,7 +17,9 @@ namespace mip_concurrent {
 // needs no scratch activity vector.
 //
 // The analyzer takes a copy out of libc++'s `std::expected` (macOS) as
-// reading uninitialized fields; every field has an initializer.
+// reading uninitialized fields.  It reports that on this line, on every
+// platform's behalf, so the NOLINT also hides a real case: every field must
+// keep its default member initializer.
 // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
 struct OriginalModel {
     // Values are HiGHS's `ObjSense`, so the adapter can convert by cast.
