@@ -10,7 +10,6 @@
 #include <fstream>
 #include <memory>
 #include <optional>
-#include <sched.h>
 #include <set>
 #include <span>
 #include <sstream>
@@ -19,6 +18,13 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+
+#ifdef __linux__
+#include <sched.h>
+#elifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace mip_concurrent {
 
@@ -338,6 +344,8 @@ void resolve_threads(CliArgs& cli, std::size_t physical_cores) {
     }
 }
 
+#ifdef __linux__
+
 std::size_t physical_cores() {
     // The physical cores this process may run on: the distinct sibling lists
     // of the CPUs in its affinity mask.  A sibling list names one core on any
@@ -385,5 +393,50 @@ std::optional<double> available_memory_mb() {
     }
     return std::nullopt;
 }
+
+#elifdef __APPLE__
+
+std::size_t physical_cores() {
+    // macOS has no affinity masks to honour; hw.physicalcpu counts every
+    // physical core (performance and efficiency cores alike).
+    int cores = 0;
+    std::size_t size = sizeof(cores);
+    if (sysctlbyname("hw.physicalcpu", &cores, &size, nullptr, 0) == 0 && cores > 0) {
+        return static_cast<std::size_t>(cores);
+    }
+    return std::max(1U, std::thread::hardware_concurrency());
+}
+
+std::optional<double> available_memory_mb() {
+    // Free plus inactive pages: what the kernel hands out without swapping,
+    // the closest match to Linux's MemAvailable.
+    vm_statistics64_data_t stats{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    vm_size_t page_size = 0;
+    const mach_port_t host = mach_host_self();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Mach API's integer_t view.
+    auto* info = reinterpret_cast<host_info64_t>(&stats);
+    const bool ok = host_statistics64(host, HOST_VM_INFO64, info, &count) == KERN_SUCCESS &&
+                    host_page_size(host, &page_size) == KERN_SUCCESS;
+    mach_port_deallocate(mach_task_self(), host);
+    if (!ok) {
+        return std::nullopt;
+    }
+    const auto pages =
+        static_cast<double>(stats.free_count) + static_cast<double>(stats.inactive_count);
+    return pages * static_cast<double>(page_size) / (1024.0 * 1024.0);
+}
+
+#else
+
+std::size_t physical_cores() {
+    return std::max(1U, std::thread::hardware_concurrency());
+}
+
+std::optional<double> available_memory_mb() {
+    return std::nullopt;
+}
+
+#endif
 
 }  // namespace mip_concurrent

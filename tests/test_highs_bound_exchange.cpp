@@ -42,6 +42,13 @@ namespace {
 const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kTol = 1e-6;
+#ifdef __APPLE__
+// Linux is the reference platform.  Under libc++ on arm64 HiGHS's dives on
+// flugpl reach the optimum between the first plunge and the pull, so the
+// premise of the cases that need a worse incumbent at the pull does not hold.
+constexpr const char* kFlugplPathDiffers =
+    "HiGHS's search on flugpl finds the optimum before the pull on macOS";
+#endif
 
 HighsLp read(const std::string& name) {
     auto model = mip_concurrent::read_model(kInstancesDir + "/" + name);
@@ -828,6 +835,9 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     // On flugpl HiGHS holds an incumbent worse than the optimum at its first
     // plunge.  There the test fixes every integer column to the optimum's
     // value; without presolve every integer column is its own reduced one.
+#ifdef __APPLE__
+    SKIP(kFlugplPathDiffers);
+#endif
     const HighsLp model = read("flugpl.mps");
     const Run idle = idle_run(model, false);
     REQUIRE(idle.status == HighsModelStatus::kOptimal);
@@ -1107,6 +1117,9 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         // A tree emptied under bounds from outside proves only that nothing
         // beats what the owner holds: the Stage 1 rule, which the adapter
         // applies when `bounds_imported` is positive, as for an import.
+#ifdef __APPLE__
+        SKIP(kFlugplPathDiffers);
+#endif
         const Run idle = idle_run(model, false);
         double primal_at_plunge = kInf;
         setup.at_first_plunge = [&](const HighsCallbackOutput& out) {

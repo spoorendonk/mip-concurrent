@@ -289,6 +289,8 @@ The first configure clones mip-heuristics, HiGHS and Catch2 (all depth 1), and t
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
 
+**macOS** (arm64, Apple clang, libc++) builds and gates too; Linux stays the reference, and nothing macOS needs may change Linux behaviour. `physical_cores()` and `available_memory_mb()` read `sysctl`/Mach there; the clang-tidy gate sets `SDKROOT` from `xcrun` (the pinned clang-tidy finds libc++'s headers only through it) and turns off three analyzer checks that misread libc++ (`LIBCXX_FALSE_POSITIVES`); tests whose premise is HiGHS's Linux search path skip under `__APPLE__` with the reason. Benchmarks, pinning and TSan are Linux-only.
+
 ThreadSanitizer: `MIP_CONCURRENT_TSAN=ON` instruments every target, HiGHS included, so it needs a build directory of its own. Run the `[race]` tests there after any change to shared state; the push gate does not.
 
 ```bash

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import os
 import pathlib
 import re
 import subprocess
@@ -54,9 +55,26 @@ DIAG = re.compile(
 )
 
 
+# Analyzer checks that misread libc++ (macOS) where libstdc++ (Linux, the
+# reference) reads clean: a value copied out of libc++'s `std::expected` is
+# taken as uninitialized (`core.uninitialized.Assign`,
+# `core.UndefinedBinaryOperatorResult`), and libc++'s `std::function` small
+# buffer as a leak (`cplusplus.NewDeleteLeaks`).  Off on macOS only.
+LIBCXX_FALSE_POSITIVES = (
+    "clang-analyzer-core.uninitialized.Assign",
+    "clang-analyzer-core.UndefinedBinaryOperatorResult",
+    "clang-analyzer-cplusplus.NewDeleteLeaks",
+)
+
+
 def run_one(
     clang_tidy: str, build_dir: str, header_filter: str, source: pathlib.Path
 ) -> tuple[str, int]:
+    platform_args = (
+        ["--checks=" + ",".join(f"-{c}" for c in LIBCXX_FALSE_POSITIVES)]
+        if sys.platform == "darwin"
+        else []
+    )
     proc = subprocess.run(
         [
             clang_tidy,
@@ -64,6 +82,7 @@ def run_one(
             build_dir,
             "--quiet",
             f"--header-filter={header_filter}",
+            *platform_args,
             str(source),
         ],
         capture_output=True,
@@ -111,6 +130,16 @@ def main() -> int:
         .stdout.strip()
         .replace("\n", " ")
     )
+
+    # On macOS the C++ library's headers live in the SDK, which Apple's clang
+    # finds by itself and the pinned (upstream) clang-tidy finds only through
+    # SDKROOT; without it every translation unit fails to parse.
+    if sys.platform == "darwin" and "SDKROOT" not in os.environ:
+        sdk = subprocess.run(
+            ["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        if sdk:
+            os.environ["SDKROOT"] = sdk
 
     jobs = args.jobs or None
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:

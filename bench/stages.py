@@ -457,6 +457,14 @@ def cpu_topology(root: str = CPU_SYSFS) -> dict[int, tuple[int, int]]:
     return topology
 
 
+def allowed_cpus() -> set[int]:
+    """The CPUs this process may run on (taskset, cgroups); every CPU where
+    the platform has no affinity mask (macOS)."""
+    if hasattr(os, "sched_getaffinity"):
+        return os.sched_getaffinity(0)
+    return set(range(os.cpu_count() or 1))
+
+
 def allowed_cores(topology: dict[int, tuple[int, int]], allowed: set[int]) -> int:
     """The physical cores with a CPU in `allowed`."""
     return len({core for cpu, core in topology.items() if cpu in allowed})
@@ -963,9 +971,9 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
     topology = cpu_topology()
     if not topology:
         die(f"--pin needs the CPU topology in {CPU_SYSFS}")
-    cpus = pin_cpus(topology, os.sched_getaffinity(0), n)
+    cpus = pin_cpus(topology, allowed_cpus(), n)
     if cpus is None:
-        cores = allowed_cores(topology, os.sched_getaffinity(0))
+        cores = allowed_cores(topology, allowed_cpus())
         die(
             f"--pin needs {n} physical cores (--workers {args.workers} + "
             f"{HEURISTIC_THREADS}), this process may use {cores}"
@@ -985,7 +993,7 @@ def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
         for a in arms
     )
     # The cores this process may use (taskset, cgroups), not the machine's.
-    cores = allowed_cores(cpu_topology(), os.sched_getaffinity(0))
+    cores = allowed_cores(cpu_topology(), allowed_cpus())
     if manifest.get("pinning") is None and 0 < cores < busy:
         print(
             f"stages: warning: {busy} busy threads on {cores} physical cores: "

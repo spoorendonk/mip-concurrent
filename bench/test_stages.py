@@ -124,17 +124,36 @@ def kill_strays(marker: str) -> None:
     path inside the test's tmp dir, and nothing else does; an orphan the test
     lost track of is found that way rather than by its lost parent.
     """
+    for pid, cmdline in command_lines():
+        if pid != os.getpid() and marker in cmdline:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def command_lines() -> list[tuple[int, str]]:
+    """(pid, command line) of every process: from /proc, else `ps` (macOS)."""
+    if not os.path.isdir("/proc"):
+        out = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,command="],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        return [
+            (int(pid), cmdline)
+            for pid, _, cmdline in (
+                ln.strip().partition(" ") for ln in out.splitlines()
+            )
+            if pid.isdigit()
+        ]
+    found = []
     for pid in filter(str.isdigit, os.listdir("/proc")):
-        if int(pid) == os.getpid():
-            continue
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                cmdline = f.read().decode(errors="replace")
+                found.append((int(pid), f.read().decode(errors="replace")))
         except OSError:
             continue
-        if marker in cmdline:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(pid), signal.SIGKILL)
+    return found
 
 
 def lock_is_free(path: str) -> bool:
@@ -283,7 +302,7 @@ class DryRun(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("pin    none", proc.stdout.splitlines())
         # --workers 2: four CPUs, one per physical core of this machine.
-        cpus = stages_py.pin_cpus(stages_py.cpu_topology(), os.sched_getaffinity(0), 4)
+        cpus = stages_py.pin_cpus(stages_py.cpu_topology(), stages_py.allowed_cpus(), 4)
         if cpus is None:
             self.skipTest("fewer than 4 physical cores")
         proc = self.dry_run("--pin", "--workers", "2")
@@ -298,6 +317,8 @@ class DryRun(StagesCase):
         self.assertFails(proc, "--pin runs one solve at a time")
 
     def test_pinning_needs_a_core_per_thread(self) -> None:
+        if not stages_py.cpu_topology():
+            self.skipTest("no CPU topology in sysfs: --pin refuses before counting")
         proc = self.dry_run("--pin", "--workers", "4000")
         self.assertFails(proc, "--pin needs 4002 physical cores (--workers 4000 + 2)")
 
@@ -867,7 +888,7 @@ class Resume(StagesCase):
         # `all`'s heuristics run on its 10 threads: the warning counts them.
         # The cores this process may use, as the warning counts them.
         cores = stages_py.allowed_cores(
-            stages_py.cpu_topology(), os.sched_getaffinity(0)
+            stages_py.cpu_topology(), stages_py.allowed_cpus()
         )
         if not 0 < cores < 10:
             self.skipTest("10 or more usable physical cores, or no topology")
