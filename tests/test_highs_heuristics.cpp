@@ -643,8 +643,15 @@ TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuris
         const mip_concurrent::RaceResult race = mip_concurrent::race_highs(
             read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {},
             /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
+        INFO(to_string(race.reason) << ", worker 0 " << to_string(race.workers[0].status));
         CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
-        CHECK(race.workers[0].status == WorkerStatus::kOptimal);
+        // HiGHS's own proof, or the board's gap check when the pool's best and
+        // the worker's dual bound close the gap before HiGHS returns, which
+        // stops the worker: which comes first is scheduling.
+        CHECK((race.reason == mip_concurrent::StopReason::kOptimal ||
+               race.reason == mip_concurrent::StopReason::kGapLimit));
+        CHECK((race.workers[0].status == WorkerStatus::kOptimal ||
+               race.workers[0].status == WorkerStatus::kStopped));
         CHECK(race.workers[1].status == WorkerStatus::kStopped);
         CHECK(race.workers[2].status == WorkerStatus::kStopped);
     }
@@ -693,10 +700,13 @@ TEST_CASE("a race at a tighter tolerance than the default proves beside heuristi
         read(kInstancesDir + "/flugpl.mps"), configs, mip_concurrent::kNoTimeLimit, {},
         /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
     INFO(race.workers[0].detail);
+    INFO(to_string(race.reason) << ", worker 0 " << to_string(race.workers[0].status));
+    CHECK(race.workers[0].at_race_tolerance);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
-    // The worker's own proof or, when the LocalMIP worker pooled the optimum
-    // first, the gap check on its dual bound: the board counts either only
-    // at the race's tolerance, and which comes first is scheduling.
+    // HiGHS's own proof, or the board's gap check when the pool's best and
+    // the worker's dual bound close the gap before HiGHS returns: the board
+    // counts either only at the race's tolerance, and which comes first is
+    // scheduling.
     CHECK((race.reason == mip_concurrent::StopReason::kOptimal ||
            race.reason == mip_concurrent::StopReason::kGapLimit));
 }
