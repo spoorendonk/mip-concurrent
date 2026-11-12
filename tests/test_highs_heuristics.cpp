@@ -694,7 +694,11 @@ TEST_CASE("a race at a tighter tolerance than the default proves beside heuristi
         /*exchange=*/true, {}, mip_concurrent::BoundSharing::kOff);
     INFO(race.workers[0].detail);
     CHECK(race.status == mip_concurrent::RaceStatus::kOptimal);
-    CHECK(race.reason == mip_concurrent::StopReason::kOptimal);
+    // The worker's own proof or, when the LocalMIP worker pooled the optimum
+    // first, the gap check on its dual bound: the board counts either only
+    // at the race's tolerance, and which comes first is scheduling.
+    CHECK((race.reason == mip_concurrent::StopReason::kOptimal ||
+           race.reason == mip_concurrent::StopReason::kGapLimit));
 }
 
 TEST_CASE("a race of heuristic workers alone needs a time limit", "[heuristics][race]") {
