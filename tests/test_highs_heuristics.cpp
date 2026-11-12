@@ -634,7 +634,7 @@ TEST_CASE("a race with heuristic workers ends when its MIP workers do", "[heuris
     // No time limit: the heuristic workers return only on the race's stop,
     // which the race board requests once the MIP workers are done.
     // Without bound sharing: its confinement of dual presolve reductions
-    // changes how HiGHS ends flugpl (the board's gap check comes first).
+    // changes how HiGHS ends flugpl, which this test does not cover.
     std::vector<WorkerConfig> configs(3);
     configs[1].kind = WorkerKind::kLocalMip;
     configs[2].kind = WorkerKind::kFj;
