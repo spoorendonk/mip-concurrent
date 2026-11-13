@@ -436,14 +436,14 @@ TEST_CASE("the pool checks at the loosest tolerance any worker runs with", "[hig
 }
 
 // Imports into a worker that already has an incumbent: the MIP start at
-// flugpl's first incumbent, with the optimum in the pool.  Unpatched HiGHS
-// v1.15.1 screens a supplied solution by comparing its original-space
-// objective with its reduced upper bound, and drops the import in the two
+// flugpl's first incumbent, with the optimum in the pool.  HiGHS v1.15.1
+// screened a supplied solution by comparing its original-space objective
+// with its reduced upper bound, and dropped the import in the two
 // offset-1e7 cases below (in general: when minimising, whenever its
-// improvement is at most the reduced model's offset; when maximising,
-// whenever the two objectives sum to at least minus that offset); this
-// repository's HiGHS patch screens it in the reduced space (mip-concurrent
-// #32), so it lands at every offset and sense.
+// improvement was at most the reduced model's offset; when maximising,
+// whenever the two objectives summed to at least minus that offset), which
+// this repository's patch fixed (mip-concurrent #32).  v1.16 screens it in
+// the reduced space itself, so it lands at every offset and sense.
 TEST_CASE("an import into a worker with an incumbent, by offset and sense", "[highs][exchange]") {
     const HighsLp flugpl = read(kInstancesDir + "/flugpl.mps");
     const FlugplPoints points = flugpl_points(flugpl);

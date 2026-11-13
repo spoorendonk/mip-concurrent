@@ -714,10 +714,15 @@ TEST_CASE("clique separation ends its search on a stopped terminator", "[highs][
     HighsModelStatus termination = HighsModelStatus::kNotset;
     std::jthread([&] {
         WorkerMip mip(model, record, kHighsIInf, [](const std::string& /*message*/) {});
+        // Without presolve, which since HiGHS v1.16 reduces p0548 to two
+        // continuous columns, leaving the search no vertex; the solver reads
+        // the options it was built with through a pointer.
+        mip.highs.setOptionValue("presolve", "off");
         HighsMipSolver& solver = *mip.solver;
         solver.run();
         REQUIRE(solver.modelstatus_ == HighsModelStatus::kOptimal);
         REQUIRE(solver.mipdata_->cliquetable.numCliques() > 0);
+        REQUIRE_FALSE(solver.mipdata_->integral_cols.empty());
         record.store(HighsModelStatus::kNotset, std::memory_order_release);  // the solve's end
         solver.termination_status_ = HighsModelStatus::kNotset;
         // The search's budget counts queries since the table was built; the

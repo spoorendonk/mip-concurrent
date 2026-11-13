@@ -234,10 +234,8 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio) {
 static_assert(kDualPresolveRules ==
               ((1 << kPresolveRuleDominatedCol) | (1 << kPresolveRuleForcingCol) |
                (1 << kPresolveRuleDependentFreeCols) | (1 << kPresolveRuleParallelRowsAndCols) |
-               (1 << kPresolveRuleDualFixing) | (1 << kPresolveRuleColStuffing)));
-static_assert(kPresolveRuleDominatedCol >= kPresolveRuleFirstAllowOff,
-              "dominated-column fixing must be switchable: is this repository's HiGHS patch (#26) "
-              "applied?");
+               (1 << kPresolveRuleDualFixing) | (1 << kPresolveRuleColStuffing) |
+               (1 << kPresolveRuleDualFixProbing) | (1 << kPresolveRuleWeaklyDominatedCol)));
 
 void confine_dual_reductions(std::span<WorkerConfig> configs, DualConfinement confinement) {
     static const std::string kRuleOff = "presolve_rule_off";

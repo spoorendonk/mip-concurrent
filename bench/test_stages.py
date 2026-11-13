@@ -91,7 +91,7 @@ def stages(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def fake_highs(path: str, version: str = "1.15.1", on_solve: str = ":") -> str:
+def fake_highs(path: str, version: str = "1.16.0", on_solve: str = ":") -> str:
     """A script that prints an unpatched HiGHS banner, as the harness probes it.
 
     Given a model it runs `on_solve` and then exits 1, HiGHS's "warning" status,
@@ -2188,7 +2188,7 @@ def usable_vanilla() -> bool:
         return False
     banner = subprocess.run([VANILLA], capture_output=True, text=True, check=False)
     return (
-        "Running HiGHS 1.15.1" in banner.stdout and "patch active" not in banner.stdout
+        "Running HiGHS 1.16.0" in banner.stdout and "patch active" not in banner.stdout
     )
 
 
@@ -2266,7 +2266,7 @@ class RaceEndToEnd(StagesCase):
         self.assertNotIn("Traceback", proc.stderr)
 
 
-@unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.15.1 at {VANILLA}")
+@unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.16.0 at {VANILLA}")
 class EndToEnd(StagesCase):
     """Every arm on two bundled models at a 5 s limit, as a smoke run does."""
 

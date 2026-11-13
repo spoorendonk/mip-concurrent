@@ -3,7 +3,7 @@
 // The built-in portfolio, HiGHS seats and heuristic workers in one priority
 // list, in the portfolio file format (portfolio.h), so it reads like a
 // config file and is parsed like one.
-// Every option name is HiGHS v1.15.1's with the mip-heuristics patch; a test
+// Every option name is HiGHS v1.16.0's with the mip-heuristics patch; a test
 // checks each seat against the linked HiGHS.
 
 #include <array>

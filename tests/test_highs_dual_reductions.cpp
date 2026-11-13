@@ -128,9 +128,9 @@ TEST_CASE("the dual rule mask is HiGHS's dual presolve rules, all switchable",
     CHECK(kDualPresolveRules ==
           (rule_bit(kPresolveRuleDominatedCol) | rule_bit(kPresolveRuleForcingCol) |
            rule_bit(kPresolveRuleDependentFreeCols) | rule_bit(kPresolveRuleParallelRowsAndCols) |
-           rule_bit(kPresolveRuleDualFixing) | rule_bit(kPresolveRuleColStuffing)));
-    CHECK(kPresolveRuleDominatedCol >= kPresolveRuleFirstAllowOff);
-    // The patch moves no rule: the light-separation seat's 114688 is still
+           rule_bit(kPresolveRuleDualFixing) | rule_bit(kPresolveRuleColStuffing) |
+           rule_bit(kPresolveRuleDualFixProbing) | rule_bit(kPresolveRuleWeaklyDominatedCol)));
+    // The light-separation seat's 114688 is still
     // sparsify, probing and enumeration.
     CHECK(rule_bit(kPresolveRuleSparsify) + rule_bit(kPresolveRuleProbing) +
               rule_bit(kPresolveRuleEnumeration) ==
@@ -145,7 +145,7 @@ TEST_CASE("switched off, the dual presolve rules reduce nothing", "[highs][preso
         CHECK(off.status == HighsPresolveStatus::kNotReduced);
         CHECK(off.cols == model.num_col_);
         CHECK(off.rows == model.num_row_);
-        // Each of the two upstream-ungated rules fixes it on its own.
+        // Each of the two rules fixes it on its own.
         CHECK(run_presolve(model, kDualPresolveRules & ~rule_bit(kPresolveRuleDominatedCol)).cols <
               model.num_col_);
         CHECK(run_presolve(model, kDualPresolveRules & ~rule_bit(kPresolveRuleDualFixing)).cols <

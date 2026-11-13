@@ -7,8 +7,10 @@
 #include "Highs.h"
 #include "instances.h"
 
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstdio>
 #include <string>
 
 namespace {
@@ -38,17 +40,28 @@ TEST_CASE("patched HiGHS solves flugpl to optimality", "[highs]") {
 }
 
 TEST_CASE("patched HiGHS names both patches in its log", "[highs]") {
+    // HiGHS logs its header once per process (`Highs::logHeader` is a
+    // `std::call_once`, first reached by calls such as `setCallback`, before
+    // any callback is installed), so the test writes the header itself
+    // rather than catching it from a solve.
+    std::FILE* stream = std::tmpfile();
+    REQUIRE(stream != nullptr);
+    bool output_flag = true;
+    bool log_to_console = false;
+    HighsInt log_dev_level = 0;
+    HighsLogOptions log_options;
+    log_options.log_stream = stream;
+    log_options.output_flag = &output_flag;
+    log_options.log_to_console = &log_to_console;
+    log_options.log_dev_level = &log_dev_level;
+    highsLogHeader(log_options, false);
+    REQUIRE(std::fseek(stream, 0, SEEK_SET) == 0);
     std::string log;
-    Highs highs;
-    highs.setOptionValue("log_to_console", false);
-    REQUIRE(highs.setCallback([&log](int /*callback_type*/, const std::string& message,
-                                     const HighsCallbackOutput* /*data_out*/,
-                                     HighsCallbackInput* /*data_in*/,
-                                     void* /*user_data*/) { log += message; }) == HighsStatus::kOk);
-    REQUIRE(highs.startCallback(kCallbackLogging) == HighsStatus::kOk);
-    // The header is logged once, by the first call that logs anything.
-    REQUIRE(highs.readModel(kInstancesDir + "/flugpl.mps") == HighsStatus::kOk);
-    REQUIRE(highs.run() == HighsStatus::kOk);
+    std::array<char, 512> buffer{};
+    for (std::size_t n = 0; (n = std::fread(buffer.data(), 1, buffer.size(), stream)) > 0;) {
+        log.append(buffer.data(), n);
+    }
+    std::fclose(stream);
     INFO(log);
     REQUIRE(log.contains("Running HiGHS"));
     REQUIRE(log.contains(kPatchMarker));

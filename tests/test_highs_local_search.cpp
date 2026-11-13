@@ -58,7 +58,7 @@ struct Call {
 // `max_nodes` nodes; returns the hook as the run left it.
 HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearchHook hook,
                            HighsInt max_nodes, bool allow_restart = true,
-                           double* objective_out = nullptr) {
+                           double* objective_out = nullptr, bool sub_mips = true) {
     HighsLocalSearchHook after;
     std::jthread([&] {
         Highs highs;
@@ -71,6 +71,10 @@ HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearch
         highs.setOptionValue("mip_heuristic_local_mip_effort", 0.0);
         highs.setOptionValue("mip_max_nodes", max_nodes);
         highs.setOptionValue("mip_allow_restart", allow_restart);
+        for (const char* option : {"mip_heuristic_run_rens", "mip_heuristic_run_root_reduced_cost",
+                                   "mip_heuristic_run_rins"}) {
+            highs.setOptionValue(option, sub_mips);
+        }
         REQUIRE(highs.setOptionValue("mip_local_search_freq", freq) == HighsStatus::kOk);
         REQUIRE(highs.passModel(model) != HighsStatus::kError);
         highs.setLocalSearchHook(std::move(hook));
@@ -165,7 +169,9 @@ TEST_CASE("an incumbent the hook finds in the tree is the solver's and ends the 
     // The optimum handed over at the first tree call: it becomes the
     // incumbent there (a root call would let the root's own cutoff settle it),
     // the node it was found at is checked against the new cutoff, and the
-    // search finishes at the optimum with no further improvement.
+    // search finishes at the optimum with no further improvement.  Without
+    // the root sub-MIPs (RENS, reduced cost, RINS), which since HiGHS v1.16
+    // find flugpl's optimum before the tree.
     const HighsLp model = read("flugpl.mps");
     double optimum = 0.0;
     std::vector<double> best;
@@ -196,7 +202,8 @@ TEST_CASE("an incumbent the hook finds in the tree is the solver's and ends the 
         }
     };
     double objective = 0.0;
-    const HighsLocalSearchHook after = solve(model, 1, std::move(hook), 100000, true, &objective);
+    const HighsLocalSearchHook after =
+        solve(model, 1, std::move(hook), 100000, true, &objective, false);
     REQUIRE(handed);
     CHECK(taken == std::vector<bool>{true, false});
     CHECK(after.solutions == 1);

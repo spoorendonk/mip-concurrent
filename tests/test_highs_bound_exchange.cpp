@@ -171,11 +171,14 @@ std::vector<Transform> transforms() {
         {"integer substitution",
          padded({integer, integer, integer}, {{12.0, 12.0, {2.0, 4.0, 3.0}}}, {1.0, 2.0, 1.0}), 2,
          true, 2.0},
-        // x in [2, 10]: x = x' + 2.
+        // x in [2, 10], x + y <= 3 with y >= 0: presolve tightens x to
+        // [2, 3] and then shifts it, x = x' + 2.  HiGHS shifts only an
+        // integer column of unit range (HPresolve's column pass).
         {"integer shift",
-         padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 9.0, {1.0, 1.0}}}, {2.0, 1.0}), 0,
+         padded({{2.0, 10.0, -1.0, true}, integer}, {{-kInf, 3.0, {1.0, 1.0}}}, {2.0, 1.0}), 0,
          true, 1.0, 2.0},
-        // x in [-10, -2]: x = -x' - 2.
+        // x in [-10, -2], -x + y <= 3 with y >= 0: tightened to [-3, -2],
+        // then x = -x' - 2.
         {"integer negation",
          padded({{-10.0, -2.0, 1.0, true}, integer}, {{-kInf, 3.0, {-1.0, 1.0}}}, {2.0, 1.0}), 0,
          true, -1.0, -2.0},
@@ -294,6 +297,10 @@ struct Setup {
     bool confined = true;
     // Off where a restart's setup export would blur which point exported.
     bool restart = true;
+    // Off where a case needs an incumbent worse than the optimum at the
+    // first plunge: HiGHS v1.16's root sub-MIPs (RENS, reduced cost, RINS)
+    // find flugpl's optimum before it.
+    bool sub_mips = true;
     const std::atomic<std::uint64_t>* version = nullptr;
     PullBounds pull;
     // Called at the first plunge's user-solution query, with its output.
@@ -352,6 +359,10 @@ Run solve(const HighsLp& model, const Setup& setup) {
         Highs highs;
         set_options(highs, setup.presolve, setup.confined);
         highs.setOptionValue("mip_allow_restart", setup.restart);
+        for (const char* option : {"mip_heuristic_run_rens", "mip_heuristic_run_root_reduced_cost",
+                                   "mip_heuristic_run_rins"}) {
+            highs.setOptionValue(option, setup.sub_mips);
+        }
         if (highs.passModel(model) == HighsStatus::kError) {
             return;
         }
@@ -418,9 +429,10 @@ Run solve(const HighsLp& model, const Setup& setup) {
     return run;
 }
 
-Run idle_run(const HighsLp& model, bool presolve) {
+Run idle_run(const HighsLp& model, bool presolve, bool sub_mips = true) {
     Setup setup;
     setup.presolve = presolve;
+    setup.sub_mips = sub_mips;
     setup.export_bounds = false;
     return solve(model, setup);
 }
@@ -748,21 +760,27 @@ TEST_CASE("bounds travel through a shift and a negation", "[highs][bounds]") {
 
 TEST_CASE("a column presolve shifted or negated and then fixed exports its original value",
           "[highs][bounds][export]") {
-    // -2 x + 3 y = 9 with x in [-2, 2] and y in [-1, 6] holds only at x = 0,
-    // y = 3.  Presolve negates x (x = -x' + 2) and shifts y (y = y' - 1)
-    // before the equation fixes them, and removes both as fixed at x' = 2,
-    // y' = 4: each value travels through its column's map onto the original
-    // one.  Found by a seeded random search over small padded models.
+    // x in [-3, -2] and y in [1, 2] with x + y >= -1, y - x <= 4 and
+    // x + y <= -1 hold only at x = -2, y = 1, yet no row alone tightens a
+    // bound.  Presolve negates x (x = -x' - 2) and shifts y (y = y' + 1), as
+    // it does every integer column of unit range, then probing on the binary
+    // x' fixes it and propagation fixes y': both are removed as fixed at
+    // x' = 0, y' = 0, and each value travels through its column's map onto
+    // the original one.  (An all-integer equation such as 2 x + 3 y = -1
+    // fixes x in the row pass, before the column pass maps it.)
     const HighsLp model =
-        padded({{-2.0, 2.0, -1.0, true}, {-1.0, 6.0, -3.0, true}, {-4.0, 1.0, 0.0, true}},
-               {{9.0, 9.0, {-2.0, 3.0, 0.0}}}, {-1.0, -1.0, 2.0});
+        padded({{-3.0, -2.0, -1.0, true}, {1.0, 2.0, -3.0, true}, {-4.0, 1.0, 0.0, true}},
+               {{-1.0, kInf, {1.0, 1.0, 0.0}},
+                {-kInf, 4.0, {-1.0, 1.0, 0.0}},
+                {-kInf, -1.0, {1.0, 1.0, 0.0}}},
+               {-1.0, -1.0, 2.0});
     struct Fixed {
         HighsInt col;
         double scale;
         double constant;
         double value;
     };
-    const std::vector<Fixed> expected = {{0, -1.0, 2.0, 0.0}, {1, 1.0, -1.0, 3.0}};
+    const std::vector<Fixed> expected = {{0, -1.0, -2.0, -2.0}, {1, 1.0, 1.0, 1.0}};
     const Presolved presolved = presolve_model(model, true);
     REQUIRE(presolved.reduced.num_col_ > 0);
     const auto& removed = presolved.stack.getRemovedFixedOrigCols();
@@ -837,7 +855,7 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     // plunge.  There the test fixes every integer column to the optimum's
     // value; without presolve every integer column is its own reduced one.
     const HighsLp model = read("flugpl.mps");
-    const Run idle = idle_run(model, false);
+    const Run idle = idle_run(model, false, false);
     REQUIRE(idle.status == HighsModelStatus::kOptimal);
     std::vector<HighsInt> cols;
     std::vector<double> values;
@@ -854,6 +872,7 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     double primal_at_plunge = kInf;
     Setup setup;
     setup.presolve = false;
+    setup.sub_mips = false;
     setup.version = &version;
     setup.pull = [&](std::vector<HighsInt>& pulled, std::vector<double>& lower,
                      std::vector<double>& upper) {
@@ -1094,8 +1113,10 @@ TEST_CASE("an import whose bounds cross on a column ends the solve, filtered or 
 }
 
 TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][import]") {
-    // A lower bound above the column's upper one.
-    const HighsLp model = read("flugpl.mps");
+    // A lower bound above the column's upper one.  On bell5, whose search
+    // outlasts the root and first plunge (one main-loop round since HiGHS
+    // v1.16), so a pull after that round still cuts the tree short.
+    const HighsLp model = read("bell5.mps");
     HighsInt col = 0;
     while (!is_integer(model, col)) {
         ++col;
@@ -1103,6 +1124,7 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
     std::atomic<std::uint64_t> version{0};
     Setup setup;
     setup.presolve = false;
+    setup.sub_mips = false;
     setup.version = &version;
     setup.pull = [&](std::vector<HighsInt>& cols, std::vector<double>& lower,
                      std::vector<double>& upper) {
@@ -1124,7 +1146,7 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         // A tree emptied under bounds from outside proves only that nothing
         // beats what the owner holds: the Stage 1 rule, which the adapter
         // applies when `bounds_imported` is positive, as for an import.
-        const Run idle = idle_run(model, false);
+        const Run idle = idle_run(model, false, false);
         double primal_at_plunge = kInf;
         setup.at_first_plunge = [&](const HighsCallbackOutput& out) {
             primal_at_plunge = out.mip_primal_bound;
@@ -1145,15 +1167,10 @@ TEST_CASE("an import that empties the domain ends the solve", "[highs][bounds][i
         REQUIRE(run.objective == Catch::Approx(run.found.back().key));
         REQUIRE(run.objective <= primal_at_plunge);
         REQUIRE(run.nodes < idle.nodes);
-#ifdef __APPLE__
-        if (run.objective <= idle.objective + kTol) {
-            SKIP(kFlugplPathDiffers);
-        }
-#endif
         REQUIRE(run.objective > idle.objective + kTol);
     }
     SECTION("at the root's last query point: no node is searched") {
-        // Published at the third root point; flugpl without presolve runs no
+        // Published at the third root point; bell5 without presolve runs no
         // further separation round, so the last point (#45) pulls it, after
         // which no root LP runs: the root node must not be queued.
         std::vector<int> origins;

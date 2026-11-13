@@ -548,8 +548,16 @@ TEST_CASE("a seat with weak dual reductions only solves bundled MIPs to their op
                                                   std::chrono::steady_clock::time_point::max());
     }).join();
     INFO(result.detail);
+    INFO("primal " << result.primal_bound << ", dual " << result.dual_bound);
     CHECK(result.status == mip_concurrent::WorkerStatus::kOptimal);
-    CHECK(result.primal_bound == Catch::Approx(optimum).epsilon(1e-6));
+    // Optimal at the race's gap, not at zero (v1.16 stops bell5 above its
+    // optimum, inside mip_rel_gap): a reduction that cut the optimum off
+    // would lift the dual bound above it.  These are minimisations.
+    const double slack = kTol * std::abs(optimum);
+    CHECK(result.dual_bound <= optimum + slack);
+    CHECK(result.primal_bound >= optimum - slack);
+    CHECK(result.primal_bound - optimum <=
+          (mip_concurrent::GapLimits{}.relative * std::abs(result.primal_bound)) + slack);
 }
 
 TEST_CASE("a race confining strong or all dual reductions solves bundled MIPs to their optimum",

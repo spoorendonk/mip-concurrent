@@ -260,14 +260,17 @@ TEST_CASE("each HiGHS worker logs to its own file", "[highs][race]") {
                results[i].status == WorkerStatus::kStopped));
         const std::string log = read_file(configs[i].log_file);
         INFO(log);
-        // Exactly one run's banner: no worker writes to another's file, and
-        // the earlier run's log is gone.
-        const std::string banner = "Running HiGHS";
-        const std::size_t first = log.find(banner);
+        // The earlier run's log is gone, and no worker writes to another's
+        // file.  HiGHS's banner tells nothing here: it logs it once per
+        // process, so only the first worker's file has it.
+        CHECK_FALSE(log.contains("from an earlier run"));
+        // The worker's exchange counts close its log, once.
+        const std::string own = std::format("mip-concurrent worker {} exchange: published", i);
+        const std::size_t first = log.find(own);
         CHECK(first != std::string::npos);
-        CHECK(log.find(banner, first + 1) == std::string::npos);
-        // The worker's exchange counts close its log.
-        CHECK(log.contains(std::format("mip-concurrent worker {} exchange: published", i)));
+        CHECK(log.find(own, first + 1) == std::string::npos);
+        CHECK_FALSE(
+            log.contains(std::format("mip-concurrent worker {} exchange: published", 1 - i)));
     }
     std::filesystem::remove_all(dir);
 }
@@ -364,6 +367,8 @@ TEST_CASE("check_options accepts HiGHS options and refuses the rest", "[highs]")
     CHECK(check("mip_detect_symmetry", "false"));
     CHECK_FALSE(check("no_such_option", "1"));
     CHECK_FALSE(check("mip_heuristic_effort", "high"));
+    // A valid value, refused: the reduced column it adds maps to no original.
+    CHECK_FALSE(check("presolve_fm_obj_reformulation", "true"));
     // Set by the worker itself, or would make every worker write one file.
     for (const std::string_view name : mip_concurrent::kRefusedOptions) {
         INFO(name);

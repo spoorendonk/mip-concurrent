@@ -46,11 +46,14 @@ bool runs_root_lp_race(const HighsLp& model, const HeuristicSettings& settings);
 //   dual bounds.
 // - Those that change the model HiGHS solves: `infinite_cost` and
 //   `infinite_bound` redefine infinity, `small_matrix_value` and
-//   `large_matrix_value` drop or refuse coefficients.
+//   `large_matrix_value` drop or refuse coefficients; and
+//   `presolve_fm_obj_reformulation` (HiGHS v1.16) adds a column to the
+//   reduced model that no original column maps to, which the exchange,
+//   kept in the original space, cannot carry.
 // - The rest make HiGHS write a file, the same one from every worker: the
 //   file names, and the switches that write the model, solution, basis or
 //   matrix image.
-inline constexpr std::array<std::string_view, 28> kRefusedOptions = {
+inline constexpr std::array<std::string_view, 29> kRefusedOptions = {
     "threads",
     "parallel",
     "random_seed",
@@ -68,6 +71,7 @@ inline constexpr std::array<std::string_view, 28> kRefusedOptions = {
     "infinite_bound",
     "small_matrix_value",
     "large_matrix_value",
+    "presolve_fm_obj_reformulation",
     "solution_file",
     "write_solution_to_file",
     "write_model_file",
@@ -97,9 +101,12 @@ std::expected<void, std::string> check_portfolio(const Portfolio& portfolio);
 // forcing columns (7, bit 128), dependent free columns (11, bit 2048),
 // parallel rows and columns (13, bit 8192; parallel rows go with it), dual
 // fixing (17, bit 131072, which also switches off the implied row-dual
-// arguments) and column stuffing (18, bit 262144).  This repository's HiGHS
-// patch makes each of them switchable (#26).
-inline constexpr int kDualPresolveRules = 32 + 128 + 2048 + 8192 + 131072 + 262144;
+// arguments), column stuffing (19, bit 524288), probing's dual fixing (20,
+// bit 1048576) and weak domination (23, bit 8388608).  HiGHS honours each
+// bit; this repository's HiGHS patch (#26) gates the pairwise dominated
+// columns and the implied row-dual arguments on theirs.
+inline constexpr int kDualPresolveRules =
+    32 + 128 + 2048 + 8192 + 131072 + 524288 + 1048576 + 8388608;
 
 // Confines dual reductions and symmetry handling to the dual worker
 // (`WorkerConfig::dual_worker`), for a race that shares bounds: every other

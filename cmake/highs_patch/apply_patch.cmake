@@ -12,7 +12,7 @@
 # replacements, anchored on upstream HiGHS text rather than on text either
 # patch inserted; a fatal sanity check after each block; and a version marker
 # that rejects a tree patched by an older version of this script.  Anchors are
-# checked against the mip-heuristics-patched tree, not against plain v1.15.1.
+# checked against the mip-heuristics-patched tree, not against plain v1.16.0.
 
 # The remedy for nearly every failure below, stated once.  This script tells
 # "already applied?" by the text it inserted, so a tree patched by an older
@@ -66,7 +66,9 @@ endif()
 # Version 18: child and node selection options (#53).
 # Version 19: HiGHS's adoption of an imported limit timed apart (#87).
 # Version 20: the LP solvers' stop poll and the root basis hook (#95).
-set(PATCH_VERSION "21")
+# Version 22: re-anchored on HiGHS v1.16.0, which screens a user solution in
+#            the reduced space itself (the #32 block is dropped) (#104).
+set(PATCH_VERSION "22")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -111,42 +113,6 @@ else()
     message(STATUS "mip-concurrent banner already applied to HighsIO.cpp, skipping")
 endif()
 
-# ── HighsMipSolverData.cpp: user-solution pre-screen in the reduced space (#32) ──
-# queryExternalSolution passes a supplied solution's objective in the original
-# space, sense and offset included, to addIncumbent, which pre-screens it with
-# `solobj < upper_bound`; upper_bound is in reduced minimisation form, without
-# the offset.  Once a worker has an incumbent, an improving import was dropped
-# silently whenever the reduced model's offset made the two disagree.  Convert
-# first, as the comment above the call derives and the MIP-start path in the
-# same file does: s*p - f1, with s the original sense and f1 the reduced
-# model's offset.  addIncumbent recomputes the objective of a solution it
-# keeps (transformNewIntegerFeasibleSolution), so only the screen changes.
-file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_CONTENT)
-set(_prescreen_fix "user_solution_objective_value * (int)mipsolver.orig_model_->sense_ -")
-string(FIND "${MIP_DATA_CONTENT}" "${_prescreen_fix}" _prescreen_found)
-if(_prescreen_found EQUAL -1)
-    string(REPLACE
-      "      addIncumbent(reduced_user_solution, user_solution_objective_value,\n                   kSolutionSourceUserSolution, print_display_line,\n                   is_user_solution);"
-      "      // mip-concurrent #32: screen in the reduced space, as the MIP start does.\n      addIncumbent(reduced_user_solution,\n                   ${_prescreen_fix}\n                       mipsolver.model_->offset_,\n                   kSolutionSourceUserSolution, print_display_line,\n                   is_user_solution);"
-      MIP_DATA_CONTENT "${MIP_DATA_CONTENT}")
-
-    string(REGEX MATCHALL "mip-concurrent #32" _hits "${MIP_DATA_CONTENT}")
-    list(LENGTH _hits _hit_count)
-    if(NOT _hit_count EQUAL 1)
-        message(FATAL_ERROR
-            "HighsMipSolverData.cpp post-patch sanity check failed for the "
-            "user-solution pre-screen fix (hits=${_hit_count}): the "
-            "addIncumbent(reduced_user_solution, ...) call in "
-            "queryExternalSolution no longer matches exactly (upstream "
-            "reformat?). Update the #32 block in "
-            "cmake/highs_patch/apply_patch.cmake. ${CLEAN_REBUILD}")
-    endif()
-    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_CONTENT}")
-    message(STATUS "Applied user-solution pre-screen fix (#32) to HighsMipSolverData.cpp")
-else()
-    message(STATUS "User-solution pre-screen fix (#32) already applied, skipping")
-endif()
-
 # ── Helpers for the Stage 2 blocks below (#15, #16, #17) ──
 # mc_count(<out> <content> <needle>): occurrences of the literal `needle`.
 function(mc_count out content needle)
@@ -188,18 +154,13 @@ endfunction()
 # ── Dual presolve reductions, switchable (#26) ──
 # With bounds shared between workers, dual reductions in two workers could
 # together cut off every optimal solution, so all but one worker run without
-# them, through `presolve_rule_off`.  Upstream, three of the dual rules ignore
-# their bit, and one dual argument has none:
-#   - Dominated columns (rule 5, bit 32) sat before kPresolveRuleFirstAllowOff,
-#     so its bit was refused with a warning.  The enum below moves that marker
-#     onto it instead of moving the rule: every rule keeps its value and bit,
-#     so existing masks (the light-separation seat's 114688) mean what they
-#     did.  Both routines applying it, detectDominatedCol (strong and weak
-#     domination; the forcing-column branch keeps its own bit) and the
-#     pairwise dominatedColumns, are gated on it.
-#   - Dual fixing (rule 17, bit 131072) and column stuffing (rule 18, bit
-#     262144) were settable but never read; dualFixing and
-#     singletonColStuffing are gated on them.
+# them, through `presolve_rule_off`.  HiGHS v1.16 honours every rule bit
+# (chooseRules clears allow_rule_ for each set bit) and gates the calls of
+# detectDominatedCol, dualFixing and singletonColStuffing on their rules
+# itself; weak domination, and the forcing column nested in it, has its own
+# rule (WeaklyDominatedCol), forced off with DominatedCol.  What is left here:
+#   - The pairwise dominatedColumns runs ungated from the presolve loop; it is
+#     gated on the dominated-column rule.
 #   - The implied row-dual arguments, Achterberg et al.'s "dual substitution
 #     and bound strengthening" (INFORMS J. Comput. 32(2), section 4.4, beside
 #     dual fixing): an inequality whose implied row dual forces it tight
@@ -209,27 +170,12 @@ endfunction()
 #     implied-integer continuous column, which keeps only an optimal integral
 #     value.  None has a rule of its own, so the dual-fixing bit switches them
 #     off too, leaving each to treat only true equations as such.
-# Forcing columns (bit 128), dependent free columns (bit 2048) and parallel
-# rows and columns (bit 8192) already honour their bits.  Cutoff-based
-# reductions (reduced-cost fixing, objective propagation) are not presolve
-# rules and stay on.
-set(HCONST_H "${SOURCE_DIR}/highs/lp_data/HConst.h")
-file(READ "${HCONST_H}" HCONST_CONTENT)
-set(_key "  kPresolveRuleDominatedCol = kPresolveRuleFirstAllowOff,  // mip-concurrent #26\n")
-string(FIND "${HCONST_CONTENT}" "${_key}" _found)
-if(_found EQUAL -1)
-    mc_replace_once(HCONST_CONTENT
-      "  kPresolveRuleDominatedCol,\n  // The remaining rules can be switched off\n  kPresolveRuleFirstAllowOff,\n  kPresolveRuleForcingRow = kPresolveRuleFirstAllowOff,\n"
-      "  // The remaining rules can be switched off\n  kPresolveRuleFirstAllowOff,\n${_key}  kPresolveRuleForcingRow,\n"
-      "the switchable dominated-column rule (#26)")
-    mc_expect("${HCONST_CONTENT}" "mip-concurrent #26" 1 "HConst.h"
-        "the switchable dominated-column rule (#26)")
-    file(WRITE "${HCONST_H}" "${HCONST_CONTENT}")
-    message(STATUS "Applied the switchable dominated-column rule (#26) to HConst.h")
-else()
-    message(STATUS "Switchable dominated-column rule (#26) already in HConst.h, skipping")
-endif()
-
+# The worker's mask also sets the forcing-column, dependent-free-column,
+# parallel, column-stuffing, probing dual-fixing and weak-domination bits,
+# which upstream honours.  Cutoff-based reductions (reduced-cost fixing,
+# objective propagation) are not presolve rules and stay on.  Not a
+# reduction, so left alone: checkRowDualInfeasible's dual-infeasibility
+# claim from the implied row duals.
 set(PRESOLVE_DIR "${SOURCE_DIR}/highs/presolve")
 file(READ "${PRESOLVE_DIR}/HPresolve.h" HPRESOLVE_H_CONTENT)
 set(_key "  bool dualImpliedArgumentsAllowed() const;  // mip-concurrent #26\n")
@@ -252,8 +198,8 @@ set(_key "bool HPresolve::dualImpliedArgumentsAllowed() const {")
 string(FIND "${HPRESOLVE_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
     # The implied row-dual arguments.  They read the option itself, not
-    # analysis_.allow_rule_: okSetInput calls isDualImpliedFree before run()
-    # sets that up.
+    # allow_rule_: okSetInput calls isDualImpliedFree before run() sets that
+    # up.
     set(_def [=[
 // mip-concurrent #26: the implied row-dual arguments are dual reductions,
 // switched off with dual fixing (see the patch script).
@@ -269,45 +215,50 @@ bool HPresolve::isDualImpliedFree(HighsInt row) const {
       "${_def}"
       "the dual-argument switch in isDualImpliedFree (#26)")
     mc_replace_once(HPRESOLVE_CONTENT
-      "  bool isLbndPositive =\n      implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
-      "  bool isLbndPositive =\n      dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n      implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
+      "  return model->row_lower_[row] != -kHighsInf &&\n         implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
+      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_lower_[row] != -kHighsInf &&\n         implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
       "the dual-argument switch in isImpliedEquationAtLower (#26)")
     mc_replace_once(HPRESOLVE_CONTENT
-      "  bool isUbndNegative =\n      implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
-      "  bool isUbndNegative =\n      dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n      implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
+      "  return model->row_upper_[row] != kHighsInf &&\n         implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
+      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_upper_[row] != kHighsInf &&\n         implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
       "the dual-argument switch in isImpliedEquationAtUpper (#26)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "  if (!runDualDetection) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
-      "  // mip-concurrent #26: the dual detection keeps only an optimal value.\n  if (!runDualDetection || !dualImpliedArgumentsAllowed())\n    return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
-      "the dual-argument switch in isImpliedInteger (#26)")
-
-    # The rules: each routine returns before doing anything when its bit is set.
-    mc_replace_once(HPRESOLVE_CONTENT
-      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n"
-      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
-      "the dominated-column switch in dominatedColumns (#26)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "    if (direction * bound == -kHighsInf) return Result::kDualInfeasible;\n"
-      "    if (direction * bound == -kHighsInf) return Result::kDualInfeasible;\n    // mip-concurrent #26\n    if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
-      "the dominated-column switch in detectDominatedCol (#26)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "    if (direction * bound != -kHighsInf) {\n"
-      "    if (direction * bound != -kHighsInf) {\n      // mip-concurrent #26\n      if (!analysis_.allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
-      "the weakly-dominated-column switch in detectDominatedCol (#26)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "HPresolve::Result HPresolve::dualFixing(HighsPostsolveStack& postsolve_stack,\n                                        HighsInt col) {\n"
-      "HPresolve::Result HPresolve::dualFixing(HighsPostsolveStack& postsolve_stack,\n                                        HighsInt col) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleDualFixing]) return Result::kOk;\n"
-      "the dual-fixing switch (#26)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "HPresolve::Result HPresolve::singletonColStuffing(\n    HighsPostsolveStack& postsolve_stack, HighsInt col) {\n"
-      "HPresolve::Result HPresolve::singletonColStuffing(\n    HighsPostsolveStack& postsolve_stack, HighsInt col) {\n  // mip-concurrent #26\n  if (!analysis_.allow_rule_[kPresolveRuleColStuffing]) return Result::kOk;\n"
-      "the column-stuffing switch (#26)")
-    mc_expect("${HPRESOLVE_CONTENT}" "mip-concurrent #26" 9 "HPresolve.cpp"
-        "the dual presolve switches (#26)")
+    mc_expect("${HPRESOLVE_CONTENT}" "mip-concurrent #26" 3 "HPresolve.cpp"
+        "the dual-argument switches (#26)")
     file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
-    message(STATUS "Applied the dual presolve switches (#26) to HPresolve.cpp")
+    message(STATUS "Applied the dual-argument switches (#26) to HPresolve.cpp")
 else()
-    message(STATUS "Dual presolve switches (#26) already in HPresolve.cpp, skipping")
+    message(STATUS "Dual-argument switches (#26) already in HPresolve.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveImpliedInts.cpp" HPRESOLVE_II_CONTENT)
+set(_key "mip-concurrent #26")
+string(FIND "${HPRESOLVE_II_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_II_CONTENT
+      "  if (!runDualDetection) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
+      "  // ${_key}: the dual detection keeps only an optimal value.\n  if (!runDualDetection || !dualImpliedArgumentsAllowed())\n    return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n"
+      "the dual-argument switch in isImpliedInteger (#26)")
+    mc_expect("${HPRESOLVE_II_CONTENT}" "${_key}" 1 "HPresolveImpliedInts.cpp"
+        "the dual-argument switch in isImpliedInteger (#26)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveImpliedInts.cpp" "${HPRESOLVE_II_CONTENT}")
+    message(STATUS "Applied the dual-argument switch (#26) to HPresolveImpliedInts.cpp")
+else()
+    message(STATUS "Dual-argument switch (#26) already in HPresolveImpliedInts.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveDominatedCols.cpp" HPRESOLVE_DC_CONTENT)
+string(FIND "${HPRESOLVE_DC_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_DC_CONTENT
+      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n"
+      "HPresolve::Result HPresolve::dominatedColumns(\n    HighsPostsolveStack& postsolve_stack) {\n  // ${_key}\n  if (!allow_rule_[kPresolveRuleDominatedCol]) return Result::kOk;\n"
+      "the dominated-column switch in dominatedColumns (#26)")
+    mc_expect("${HPRESOLVE_DC_CONTENT}" "${_key}" 1 "HPresolveDominatedCols.cpp"
+        "the dominated-column switch in dominatedColumns (#26)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveDominatedCols.cpp" "${HPRESOLVE_DC_CONTENT}")
+    message(STATUS "Applied the dominated-column switch (#26) to HPresolveDominatedCols.cpp")
+else()
+    message(STATUS "Dominated-column switch (#26) already in HPresolveDominatedCols.cpp, skipping")
 endif()
 
 # ── Strong dual reductions, switchable apart from weak ones (#46) ──
@@ -317,7 +268,8 @@ endif()
 # the dual seat.  The option `presolve_strong_dual_reductions` (default true)
 # switched off makes each strong argument return before acting, the weak ones
 # untouched; the #26 rule bits keep their meaning on top.  Classification of
-# HiGHS v1.15.1's dual arguments (proofs in mip-concurrent #46):
+# HiGHS's dual arguments (proofs in mip-concurrent #46, re-checked on v1.16 in
+# #107):
 #   weak, kept:
 #   - strict domination in detectDominatedCol: the implied column-dual bound
 #     is strictly signed, so every solution off the bound improves strictly;
@@ -330,15 +282,18 @@ endif()
 #   - parallel rows, a primal reduction under the parallel rule's bit.
 #   strong, switched off:
 #   - weak domination (a zero reduced cost) and the forcing column in its
-#     branch, both in detectDominatedCol;
+#     branch: the WeaklyDominatedCol rule, cleared in chooseRules;
 #   - pairwise dominated columns (dominatedColumns: equal costs tie, and its
 #     predictive bound analysis argues from c <= 0);
 #   - dual fixing and dual bound strengthening at a zero cost, single-equation
 #     dual fixing (Achterberg et al. section 6.1) and dual substitution;
-#   - singleton column stuffing (cost-ratio ties, zero-cost fixings);
+#   - singleton column stuffing (cost-ratio ties, zero-cost fixings): its
+#     rule, cleared in chooseRules;
+#   - probing's dual fixing (DualFixProbing), which fixes on locks with no
+#     cost tolerance: its rule, cleared in chooseRules;
 #   - parallel columns, dominated or merged;
 #   - a free column substituted from an inequality whose row dual may be
-#     zero (isDualImpliedFree's non-strict cases);
+#     zero (isDualImpliedFree's non-strict cases, isDualImpliedLeq/Geq);
 #   - the dual detection of an implied-integer continuous column;
 #   - a zero row-dual bound from an integer column (colPresolve's
 #     modifyImpliedRowDualBound): it feeds the strict arguments above, whose
@@ -348,7 +303,9 @@ endif()
 #   tolerances, and a reduction on it keeps only some optima within the gap.
 #   Dependent free columns are a no-op upstream.  An empty zero-cost column
 #   fixed at a bound (not switchable) touches no row, so nothing depends on
-#   its value, and it is never exported.
+#   its value, and it is never exported.  Zero-cost singletons are an exact
+#   projection, and Fourier-Motzkin is primal while
+#   presolve_fm_obj_reformulation is off (its default): both stay on.
 set(HOPTIONS_H "${SOURCE_DIR}/highs/lp_data/HighsOptions.h")
 file(READ "${HOPTIONS_H}" HOPTIONS_CONTENT)
 set(_key "mip-concurrent #46")
@@ -362,7 +319,7 @@ if(_found EQUAL -1)
       "        presolve_remove_slacks(false),\n"
       "        presolve_remove_slacks(false),\n        presolve_strong_dual_reductions(true),\n"
       "the strong-dual option's initialiser (#46)")
-    set(_anchor "                                       &presolve_remove_slacks, false);\n    records.push_back(record_bool);\n")
+    set(_anchor "                             advanced, &presolve_remove_slacks, false);\n    records.push_back(record_bool);\n")
     mc_replace_once(HOPTIONS_CONTENT "${_anchor}"
       "${_anchor}\n    // ${_key}\n    record_bool = new OptionRecordBool(\n        \"presolve_strong_dual_reductions\",\n        \"Whether presolve may apply strong dual reductions, those keeping only \"\n        \"some optimal solutions\",\n        advanced, &presolve_strong_dual_reductions, true);\n    records.push_back(record_bool);\n"
       "the strong-dual option's record (#46)")
@@ -396,51 +353,91 @@ if(_found EQUAL -1)
       "// ${_key}: whether strong dual reductions may run (see the patch script).\nbool HPresolve::strongDualAllowed() const {\n  return options->presolve_strong_dual_reductions;\n}\n\nbool HPresolve::isDualImpliedFree(HighsInt row) const {\n"
       "HPresolve::strongDualAllowed's definition (#46)")
     mc_replace_once(HPRESOLVE_CONTENT
-      "  return isEquation(row) ||\n         (model->row_upper_[row] != kHighsInf &&\n"
-      "  // ${_key}: without strong reductions, only a strictly signed row dual\n  if (!strongDualAllowed())\n    return isEquation(row) || isImpliedEquationAtLower(row) ||\n           isImpliedEquationAtUpper(row);\n  return isEquation(row) ||\n         (model->row_upper_[row] != kHighsInf &&\n"
+      "  return isEquation(row) || isDualImpliedLeq(row) || isDualImpliedGeq(row);\n"
+      "  // ${_key}: without strong reductions, only a strictly signed row dual\n  if (!strongDualAllowed())\n    return isEquation(row) || isImpliedEquationAtLower(row) ||\n           isImpliedEquationAtUpper(row);\n  return isEquation(row) || isDualImpliedLeq(row) || isDualImpliedGeq(row);\n"
       "the strict dual-implied-free row (#46)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
-      "  // ${_key}: the dual detection is strong\n  if (!strongDualAllowed()) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
-      "the implied-integer dual detection (#46)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
-      "  // ${_key}: pairwise domination is strong\n  if (!strongDualAllowed()) return Result::kOk;\n  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
-      "the pairwise domination switch (#46)")
-    set(_anchor "    if (direction * dualBound < -options->dual_feasibility_tolerance)\n      return Result::kOk;\n")
+    set(_anchor "  if (!allow_rule_[kPresolveRuleDominatedCol])\n    allow_rule_[kPresolveRuleWeaklyDominatedCol] = false;\n")
     mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: a zero reduced cost, and the forcing column, are strong\n    if (!strongDualAllowed()) return Result::kOk;\n"
-      "the weak-domination switch (#46)")
-    set(_anchor "  if (numDownLocks == 0 || numUpLocks == 0) {\n")
-    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: weak only with a cost strictly toward the bound, beyond\n    // the dual tolerance\n    if (!strongDualAllowed() &&\n        !(numDownLocks == 0\n              ? model->col_cost_[col] > options->dual_feasibility_tolerance\n              : model->col_cost_[col] < -options->dual_feasibility_tolerance))\n      return Result::kOk;\n"
-      "the lock-based dual fixing switch (#46)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "    if (hasSingleDownLock || hasSingleUpLock) {\n"
-      "    // ${_key}: single-equation fixing and dual substitution are strong\n    if (strongDualAllowed() && (hasSingleDownLock || hasSingleUpLock)) {\n"
-      "the single-equation and substitution switch (#46)")
-    set(_anchor "    if (direction * model->col_cost_[col] < 0) return false;\n")
-    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: weak only with a cost signed beyond the dual tolerance\n    if (!strongDualAllowed() &&\n        direction * model->col_cost_[col] <= options->dual_feasibility_tolerance)\n      return false;\n"
-      "the dual bound strengthening switch (#46)")
-    mc_replace_once(HPRESOLVE_CONTENT
-      "  // singleton column stuffing\n  // see Gamrath, G., Koch, T., Martin, A. et al., Progress in presolving\n"
-      "  // ${_key}: column stuffing is strong\n  if (!strongDualAllowed()) return Result::kOk;\n  // singleton column stuffing\n  // see Gamrath, G., Koch, T., Martin, A. et al., Progress in presolving\n"
-      "the column-stuffing switch (#46)")
-    set(_anchor "  const bool debug_report = false;\n  for (HighsInt i = 0; i != model->num_col_; ++i) {\n")
-    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-      "${_anchor}    // ${_key}: parallel columns are strong; parallel rows run below\n    if (!strongDualAllowed()) break;\n"
-      "the parallel-column switch (#46)")
+      "  // ${_key}: weak domination (and the forcing column in its branch),\n  // column stuffing and probing's dual fixing are strong\n  if (!strongDualAllowed()) {\n    allow_rule_[kPresolveRuleWeaklyDominatedCol] = false;\n    allow_rule_[kPresolveRuleColStuffing] = false;\n    allow_rule_[kPresolveRuleDualFixProbing] = false;\n  }\n${_anchor}"
+      "the strong rules in chooseRules (#46)")
     mc_replace_once(HPRESOLVE_CONTENT
       "        if (model->integrality_[col] != HighsVarType::kInteger ||\n            (rowsizeInteger[row] == rowsize[row] &&\n"
       "        // ${_key}: the integer column's argument is not LP duality\n        if (model->integrality_[col] != HighsVarType::kInteger ||\n            (strongDualAllowed() && rowsizeInteger[row] == rowsize[row] &&\n"
       "the integer row-dual argument's switch (#46)")
-    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 11 "HPresolve.cpp"
+    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 4 "HPresolve.cpp"
         "the strong-dual switches (#46)")
     file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
     message(STATUS "Applied the strong-dual switches (#46) to HPresolve.cpp")
 else()
     message(STATUS "Strong-dual switches (#46) already in HPresolve.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveImpliedInts.cpp" HPRESOLVE_II_CONTENT)
+string(FIND "${HPRESOLVE_II_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_II_CONTENT
+      "  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
+      "  // ${_key}: the dual detection is strong\n  if (!strongDualAllowed()) return StatusResult(false);\n\n  if ((model->col_lower_[col] != -kHighsInf &&\n       fractionality(model->col_lower_[col]) > options->small_matrix_value) ||\n"
+      "the implied-integer dual detection (#46)")
+    mc_expect("${HPRESOLVE_II_CONTENT}" "${_key}" 1 "HPresolveImpliedInts.cpp"
+        "the implied-integer dual detection (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveImpliedInts.cpp" "${HPRESOLVE_II_CONTENT}")
+    message(STATUS "Applied the strong-dual switch (#46) to HPresolveImpliedInts.cpp")
+else()
+    message(STATUS "Strong-dual switch (#46) already in HPresolveImpliedInts.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveDominatedCols.cpp" HPRESOLVE_DC_CONTENT)
+string(FIND "${HPRESOLVE_DC_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(HPRESOLVE_DC_CONTENT
+      "  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
+      "  // ${_key}: pairwise domination is strong\n  if (!strongDualAllowed()) return Result::kOk;\n  // See section 6.4 \"Dominated columns\", Achterberg et al., Presolve Reductions\n"
+      "the pairwise domination switch (#46)")
+    mc_expect("${HPRESOLVE_DC_CONTENT}" "${_key}" 1 "HPresolveDominatedCols.cpp"
+        "the pairwise domination switch (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveDominatedCols.cpp" "${HPRESOLVE_DC_CONTENT}")
+    message(STATUS "Applied the strong-dual switch (#46) to HPresolveDominatedCols.cpp")
+else()
+    message(STATUS "Strong-dual switch (#46) already in HPresolveDominatedCols.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveDualFixing.cpp" HPRESOLVE_DF_CONTENT)
+string(FIND "${HPRESOLVE_DF_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  if (numDownLocks == 0 || numUpLocks == 0) {\n")
+    mc_replace_once(HPRESOLVE_DF_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: weak only with a cost strictly toward the bound, beyond\n    // the dual tolerance\n    if (!strongDualAllowed() &&\n        !(numDownLocks == 0\n              ? model->col_cost_[col] > options->dual_feasibility_tolerance\n              : model->col_cost_[col] < -options->dual_feasibility_tolerance))\n      return Result::kOk;\n"
+      "the lock-based dual fixing switch (#46)")
+    mc_replace_once(HPRESOLVE_DF_CONTENT
+      "    if (hasSingleDownLock || hasSingleUpLock) {\n"
+      "    // ${_key}: single-equation fixing and dual substitution are strong\n    if (strongDualAllowed() && (hasSingleDownLock || hasSingleUpLock)) {\n"
+      "the single-equation and substitution switch (#46)")
+    set(_anchor "    if (direction * model->col_cost_[col] < 0) return false;\n")
+    mc_replace_once(HPRESOLVE_DF_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: weak only with a cost signed beyond the dual tolerance\n    if (!strongDualAllowed() &&\n        direction * model->col_cost_[col] <= options->dual_feasibility_tolerance)\n      return false;\n"
+      "the dual bound strengthening switch (#46)")
+    mc_expect("${HPRESOLVE_DF_CONTENT}" "${_key}" 3 "HPresolveDualFixing.cpp"
+        "the dual-fixing strong-dual switches (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveDualFixing.cpp" "${HPRESOLVE_DF_CONTENT}")
+    message(STATUS "Applied the strong-dual switches (#46) to HPresolveDualFixing.cpp")
+else()
+    message(STATUS "Strong-dual switches (#46) already in HPresolveDualFixing.cpp, skipping")
+endif()
+
+file(READ "${PRESOLVE_DIR}/HPresolveParallelRowsAndCols.cpp" HPRESOLVE_PRC_CONTENT)
+string(FIND "${HPRESOLVE_PRC_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  const bool debug_report = false;\n  for (HighsInt i = 0; i != model->num_col_; ++i) {\n")
+    mc_replace_once(HPRESOLVE_PRC_CONTENT "${_anchor}"
+      "${_anchor}    // ${_key}: parallel columns are strong; parallel rows run below\n    if (!strongDualAllowed()) break;\n"
+      "the parallel-column switch (#46)")
+    mc_expect("${HPRESOLVE_PRC_CONTENT}" "${_key}" 1 "HPresolveParallelRowsAndCols.cpp"
+        "the parallel-column switch (#46)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveParallelRowsAndCols.cpp" "${HPRESOLVE_PRC_CONTENT}")
+    message(STATUS "Applied the strong-dual switch (#46) to HPresolveParallelRowsAndCols.cpp")
+else()
+    message(STATUS "Strong-dual switch (#46) already in HPresolveParallelRowsAndCols.cpp, skipping")
 endif()
 
 # ── External stop (#17): what the blocks below do ──
@@ -503,24 +500,24 @@ else()
     message(STATUS "Terminator setters (#17) already applied to Highs.h, skipping")
 endif()
 
-# ── Highs.cpp: the MIP solve attaches the caller's stop (#17) ──
+# ── HighsSolve.cpp: the MIP solve attaches the caller's stop (#17) ──
 # As a single-instance terminator, instance 0 of a one-entry record, and
-# only for the solve itself: the presolve-only HighsMipSolver in
-# runPresolve never checks its limits.
-file(READ "${LP_DATA_DIR}/Highs.cpp" HIGHS_CPP_CONTENT)
-set(_key "solver.initialiseTerminator(1, 0, callback_.mip_terminator);")
-string(FIND "${HIGHS_CPP_CONTENT}" "${_key}" _found)
+# only for the solve itself (solveMip, which Highs::callSolveMip calls): the
+# presolve-only HighsMipSolver in runPresolve never checks its limits.
+file(READ "${LP_DATA_DIR}/HighsSolve.cpp" HIGHS_SOLVE_CONTENT)
+set(_key "solver.initialiseTerminator(1, 0, callback.mip_terminator);")
+string(FIND "${HIGHS_SOLVE_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    set(_anchor "  HighsMipSolver solver(callback_, options_, lp, solution_);\n  solver.setProfiling(this->profiling_);\n")
-    mc_replace_once(HIGHS_CPP_CONTENT
+    set(_anchor "  HighsMipSolver solver(callback, options, mip, solution);\n  solver.setProfiling(profiling);\n")
+    mc_replace_once(HIGHS_SOLVE_CONTENT
       "${_anchor}"
-      "${_anchor}  // mip-concurrent #17: the caller's external stop, if any.\n  if (callback_.mip_terminator)\n    ${_key}\n"
-      "the MIP terminator in callSolveMip (#17)")
-    mc_expect("${HIGHS_CPP_CONTENT}" "${_key}" 1 "Highs.cpp" "the MIP terminator in callSolveMip (#17)")
-    file(WRITE "${LP_DATA_DIR}/Highs.cpp" "${HIGHS_CPP_CONTENT}")
-    message(STATUS "Applied the MIP terminator (#17) to Highs.cpp")
+      "${_anchor}  // mip-concurrent #17: the caller's external stop, if any.\n  if (callback.mip_terminator)\n    ${_key}\n"
+      "the MIP terminator in solveMip (#17)")
+    mc_expect("${HIGHS_SOLVE_CONTENT}" "${_key}" 1 "HighsSolve.cpp" "the MIP terminator in solveMip (#17)")
+    file(WRITE "${LP_DATA_DIR}/HighsSolve.cpp" "${HIGHS_SOLVE_CONTENT}")
+    message(STATUS "Applied the MIP terminator (#17) to HighsSolve.cpp")
 else()
-    message(STATUS "MIP terminator (#17) already applied to Highs.cpp, skipping")
+    message(STATUS "MIP terminator (#17) already applied to HighsSolve.cpp, skipping")
 endif()
 
 # ── HighsMipSolver.h: an atomic terminator record (#17) ──
@@ -676,11 +673,11 @@ endif()
 # Nor is it polled under the parallel lock, which the worker never takes
 # (threads=1).
 #
-# HiGHS v1.15.1 has no Fourier-Motzkin objective reformulation in presolve
-# (none of its presolve rules substitutes the objective into a column), so
-# there is nothing to keep off for #16; a pin bump must check this again,
-# since mapping an original-space solution into presolved space does not
-# handle such a column.
+# HiGHS v1.16.0's Fourier-Motzkin objective reformulation in presolve
+# (`presolve_fm_obj_reformulation`, off by default) appends a column no
+# original column maps to, which mapping an original-space solution into
+# presolved space does not handle: the worker refuses the option
+# (`kRefusedOptions`).  A pin bump must check this again.
 
 # ── HighsCallback.h: the hook's struct, carried in HighsCallback (#15, #16, #43, #45, #48, #61) ──
 # Keyed on the #61 repair time, the newest text inserted.
@@ -1111,12 +1108,12 @@ if(_found EQUAL -1)
       NodeData& currnode = nodestack.back();
       if (currnode.lower_bound > getCutoffBound()) {
         addBoundExceedingConflict();
-        mipsolver.mipdata_->debugSolution.nodePruned(localdom);
+        mipsolver.mipdata_->debugSolution.nodePruned(localdom, getCutoffBound());
         treeweight += std::ldexp(1.0, 1 - getCurrentDepth());
         currnode.opensubtrees = 0;
         result = NodeResult::kBoundExceeding;
       } else if (!inheuristic &&
-                 currnode.lower_bound > getOptimalityLimit()) {
+                 currnode.lower_bound > mipworker.getOptimalityLimit()) {
         addBoundExceedingConflict();
         result = NodeResult::kSubOptimal;
       }
@@ -1245,12 +1242,15 @@ file(READ "${POSTSOLVE_H}" POSTSOLVE_H_CONTENT)
 set(_key "    // mip-concurrent #25/#43: compose the transform into the column's map.\n")
 string(FIND "${POSTSOLVE_H_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    mc_replace_once(POSTSOLVE_H_CONTENT "  std::vector<uint8_t> linearlyTransformable;\n"
-        "  std::vector<uint8_t> linearlyTransformable;\n  // mip-concurrent #25/#34/#43: per original column, whether presolve merged\n  // a duplicate column into it or it into one; otherwise the composed map x\n  // = scale * x' + constant onto its reduced column x' (the identity if\n  // untouched).\n  std::vector<uint8_t> origColUnmapped;\n  std::vector<double> origColScale;\n  std::vector<double> origColConstant;\n  // mip-concurrent #28: (original column, value) of each column removed as\n  // fixed by its own bounds, in the order presolve removed them.\n  std::vector<std::pair<HighsInt, double>> removedFixedOrigCols;\n"
+    mc_replace_once(POSTSOLVE_H_CONTENT "  std::vector<HighsBool> linearlyTransformable;\n"
+        "  std::vector<HighsBool> linearlyTransformable;\n  // mip-concurrent #25/#34/#43: per original column, whether presolve merged\n  // a duplicate column into it or it into one; otherwise the composed map x\n  // = scale * x' + constant onto its reduced column x' (the identity if\n  // untouched).\n  std::vector<uint8_t> origColUnmapped;\n  std::vector<double> origColScale;\n  std::vector<double> origColConstant;\n  // mip-concurrent #28: (original column, value) of each column removed as\n  // fixed by its own bounds, in the order presolve removed them.\n  std::vector<std::pair<HighsInt, double>> removedFixedOrigCols;\n"
         "HighsPostsolveStack::origColUnmapped")
-    mc_replace_once(POSTSOLVE_H_CONTENT
-        "    reductionValues.push(FixedCol{fixValue, colCost, origColIndex[col],\n                                  HighsBasisStatus::kNonbasic});\n"
-        "    reductionValues.push(FixedCol{fixValue, colCost, origColIndex[col],\n                                  HighsBasisStatus::kNonbasic});\n    removedFixedOrigCols.emplace_back(origColIndex[col], fixValue);  // mip-concurrent #28\n"
+    # Anchored from the signature: removedModelFixedCol (v1.16's LP-only
+    # initial sweep, which also removes empty columns by their cost) pushes
+    # the same record.
+    set(_anchor "  void removedFixedCol(HighsInt col, double fixValue, double colCost,\n                       const HighsMatrixSlice<ColStorageFormat>& colVec) {\n    assert(std::isfinite(fixValue));\n    colValues.clear();\n    for (const HighsSliceNonzero& colVal : colVec)\n      colValues.emplace_back(origRowIndex[colVal.index()], colVal.value());\n\n    reductionValues.push(FixedCol{fixValue, colCost, origColIndex[col],\n                                  HighsBasisStatus::kNonbasic});\n")
+    mc_replace_once(POSTSOLVE_H_CONTENT "${_anchor}"
+        "${_anchor}    removedFixedOrigCols.emplace_back(origColIndex[col], fixValue);  // mip-concurrent #28\n"
         "the fixed-column record in removedFixedCol")
     mc_replace_once(POSTSOLVE_H_CONTENT
         "    reductionValues.push(LinearTransform{scale, constant, origColIndex[col]});\n"
@@ -1833,8 +1833,8 @@ endif()
 # interrupted at once, beside the time limit's test, instead of running setup
 # first; after a restart presolve `performRestart` runs setup, as it must to
 # leave a consistent domain, and its existing `terminate()` return ends it.
-# Probing stops its own profiling clock before returning; the time limit's
-# return there leaves it running, upstream.
+# Probing's profiling clock is a scope guard, so its return needs nothing
+# more.
 file(READ "${PRESOLVE_DIR}/HPresolve.cpp" HPRESOLVE_CONTENT)
 set(_key "mip-concurrent #37")
 string(FIND "${HPRESOLVE_CONTENT}" "${_key}" _found)
@@ -1843,11 +1843,7 @@ if(_found EQUAL -1)
     mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
         "${_anchor}  // ${_key}: the MIP solver's terminator ends presolve as the clock does.\n  if (mipsolver != nullptr && mipsolver->mipdata_->terminatorTerminated())\n    return Result::kStopped;\n"
         "the stop in HPresolve::checkTimeLimit (#37)")
-    set(_anchor "      // Check for timeout\n      tt = this->timer->read();\n")
-    mc_replace_once(HPRESOLVE_CONTENT "${_anchor}"
-        "      // ${_key}: the MIP solver's terminator ends probing.\n      if (mipsolver->mipdata_->terminatorTerminated()) {\n        mipsolver->profiling_->stop(kMipClockProbingPresolve);\n        return Result::kStopped;\n      }\n\n${_anchor}"
-        "the stop in runProbing (#37)")
-    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 2 "HPresolve.cpp"
+    mc_expect("${HPRESOLVE_CONTENT}" "${_key}" 1 "HPresolve.cpp"
         "presolve's poll of the stop (#37)")
     file(WRITE "${PRESOLVE_DIR}/HPresolve.cpp" "${HPRESOLVE_CONTENT}")
     message(STATUS "Applied presolve's poll of the stop (#37) to HPresolve.cpp")
@@ -1855,10 +1851,25 @@ else()
     message(STATUS "Presolve's poll of the stop (#37) already in HPresolve.cpp, skipping")
 endif()
 
+file(READ "${PRESOLVE_DIR}/HPresolveProbing.cpp" HPRESOLVE_PROBING_CONTENT)
+string(FIND "${HPRESOLVE_PROBING_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "      // Check for timeout\n      tt = this->timer->read();\n")
+    mc_replace_once(HPRESOLVE_PROBING_CONTENT "${_anchor}"
+        "      // ${_key}: the MIP solver's terminator ends probing.\n      if (mipsolver->mipdata_->terminatorTerminated()) return Result::kStopped;\n\n${_anchor}"
+        "the stop in runProbing (#37)")
+    mc_expect("${HPRESOLVE_PROBING_CONTENT}" "${_key}" 1 "HPresolveProbing.cpp"
+        "probing's poll of the stop (#37)")
+    file(WRITE "${PRESOLVE_DIR}/HPresolveProbing.cpp" "${HPRESOLVE_PROBING_CONTENT}")
+    message(STATUS "Applied probing's poll of the stop (#37) to HPresolveProbing.cpp")
+else()
+    message(STATUS "Probing's poll of the stop (#37) already in HPresolveProbing.cpp, skipping")
+endif()
+
 file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
 string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    set(_anchor "      timer_.read() >= options_mip_->time_limit)\n    modelstatus_ = HighsModelStatus::kTimeLimit;\n")
+    set(_anchor "        modelstatus_ = HighsModelStatus::kPresolveError;\n      }\n    }\n  }\n")
     mc_replace_once(MIP_SOLVER_CPP_CONTENT "${_anchor}"
         "${_anchor}  // ${_key}: so has a stop, polled in presolve or arriving after it.\n  if (modelstatus_ == HighsModelStatus::kNotset &&\n      mipdata_->terminatorTerminated())\n    modelstatus_ = HighsModelStatus::kHighsInterrupt;\n"
         "the stop after presolve in HighsMipSolver::run (#37)")
@@ -2024,7 +2035,7 @@ endif()
 file(READ "${MIP_DIR}/HighsImplications.cpp" IMPLICATIONS_CONTENT)
 string(FIND "${IMPLICATIONS_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    set(_anchor "      HighsInt col = fracint.first;\n      if (globaldom.col_lower_[col] != 0.0 ||\n          globaldom.col_upper_[col] != 1.0 ||\n          (implicationsCached(col, 0) && implicationsCached(col, 1)))\n        continue;\n")
+    set(_anchor "      HighsInt col = fracint.first;\n      if (globaldom.col_lower_[col] != 0.0 ||\n          globaldom.col_upper_[col] != 1.0 ||\n          (probedBefore(col, 0) && probedBefore(col, 1)))\n        continue;\n")
     mc_replace_once(IMPLICATIONS_CONTENT "${_anchor}"
         "      // ${_key}: no further probe once the solve is stopped.\n      if (mipsolver.mipdata_->terminatorTerminated()) break;\n${_anchor}"
         "the poll in separateImpliedBounds' probing (#65)")
@@ -2248,11 +2259,11 @@ if(_found EQUAL -1)
       NodeData& currnode = nodestack.back();
       if (currnode.lower_bound > getCutoffBound()) {
         addBoundExceedingConflict();
-        mipsolver.mipdata_->debugSolution.nodePruned(localdom);
+        mipsolver.mipdata_->debugSolution.nodePruned(localdom, getCutoffBound());
         treeweight += std::ldexp(1.0, 1 - getCurrentDepth());
         currnode.opensubtrees = 0;
         result = NodeResult::kBoundExceeding;
-      } else if (currnode.lower_bound > getOptimalityLimit()) {
+      } else if (currnode.lower_bound > mipworker.getOptimalityLimit()) {
         addBoundExceedingConflict();
         result = NodeResult::kSubOptimal;
       }
