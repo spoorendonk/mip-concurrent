@@ -46,7 +46,8 @@ constexpr double kTol = 1e-6;
 // Linux is the reference platform, where the premise of the case that needs
 // an incumbent worse than lseu's optimum at the pull always holds.  Under
 // libc++ on arm64 HiGHS's dives may reach the optimum between the first
-// plunge and the pull; the case then skips rather than fails.
+// plunge and the pull (seen on flugpl, the case's model before #120; not yet
+// checked on lseu); the case then skips rather than fails.
 constexpr const char* kPathDiffers =
     "HiGHS's search on lseu found the optimum before the pull (macOS)";
 #endif
@@ -299,7 +300,7 @@ struct Setup {
     bool restart = true;
     // Off where a case needs an incumbent worse than the optimum at the
     // first plunge: HiGHS v1.16's root sub-MIPs (RENS, reduced cost, RINS)
-    // find flugpl's optimum before it.
+    // find flugpl's optimum before it, and may other small models'.
     bool sub_mips = true;
     const std::atomic<std::uint64_t>* version = nullptr;
     PullBounds pull;

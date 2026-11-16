@@ -192,11 +192,11 @@ HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
             activity += row[col] * point[col];
         }
         const double kind = pick({0.0, 0.0, 1.0, 1.0, 2.0, 3.0});
-        const double below = pick({0.0, 1.0});
-        const double above = pick({0.0, 1.0});
+        const double slack_below = pick({0.0, 1.0});
+        const double slack_above = pick({0.0, 1.0});
         // Kinds 0 to 3: <=, >=, an equation, a ranged row.
-        double row_lower = activity - below;
-        double row_upper = activity + above;
+        double row_lower = activity - slack_below;
+        double row_upper = activity + slack_above;
         if (kind == 0.0) {
             row_lower = -kHighsInf;
         } else if (kind == 1.0) {
