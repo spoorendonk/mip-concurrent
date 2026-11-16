@@ -158,6 +158,9 @@ void print_worker_stats(const mip_concurrent::RaceResult& race) {
         const mip_concurrent::WorkerResult& r = race.workers[i];
         std::println("cpu         {} {:.17g} {:.17g}", i, r.cpu_time_s, r.thread_time_s);
     }
+    // The process's CPU over the race, which also counts the threads the
+    // `cpu` lines do not: a multi-threaded seat's engine threads (#118).
+    std::println("racecpu     {:.17g}", race.cpu_time_s);
 }
 
 // Under the side race (#97), each HiGHS seat's take-up: whether its first

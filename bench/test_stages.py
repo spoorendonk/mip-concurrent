@@ -1660,11 +1660,13 @@ class RaceScoring(unittest.TestCase):
 
     def test_busy_threads(self) -> None:
         # Races: 95 CPU s over 50 s on 30n20b8 (worker 0 had 45 of its 50 s),
-        # 180 over 100 on cbs-cta (worker 1 had 80 of 100): 1.9 and 1.8 busy
-        # threads, lowest shares 90% and 80%.  The killed race has no lines.
-        for inst, rows in (
-            ("30n20b8", [(45, 50), (50, 50)]),
-            ("cbs-cta", [(100, 100), (80, 100)]),
+        # from a build without `racecpu`: 1.9 busy threads; on cbs-cta the
+        # process's 300 s over 100 (its workers' threads had 180, worker 1
+        # 80 of 100; the rest an engine pool's): 3.0.  Lowest shares 90% and
+        # 80%.  The killed race has no lines.
+        for inst, rows, whole in (
+            ("30n20b8", [(45, 50), (50, 50)], None),
+            ("cbs-cta", [(100, 100), (80, 100)], 300),
         ):
             with open(
                 os.path.join(self.tree, "stage1", "seed0", f"{inst}.log"), "a"
@@ -1673,6 +1675,8 @@ class RaceScoring(unittest.TestCase):
                     f"cpu         {w} {c:.17g} {wall:.17g}\n"
                     for w, (c, wall) in enumerate(rows)
                 )
+                if whole is not None:
+                    f.write(f"racecpu     {whole:.17g}\n")
         # HiGHS: CPU over wall as `run` records it, 30 of 20 s and 12 of
         # 10 s on two instances: 1.5 and 1.2 busy threads.
         for inst, cpu, wall in (("30n20b8", 30, 20), ("air05", 12, 10)):
@@ -1689,7 +1693,7 @@ class RaceScoring(unittest.TestCase):
         )
         self.assertRegex(
             table,
-            r"(?m)^\| stage1 \| 0 \| 10 \| 2 \| 1\.85 \| 1\.80 "
+            r"(?m)^\| stage1 \| 0 \| 10 \| 2 \| 2\.45 \| 1\.90 "
             r"\| 85\.0% median, 80\.0% min \|$",
         )
 
@@ -2232,6 +2236,7 @@ class RaceEndToEnd(StagesCase):
             self.assertRegex(text, r"(?m)^status      optimal ", log)
             self.assertRegex(text, r"(?m)^incumbent   [\d.]+ \S+ \d+$", log)
             self.assertRegex(text, r"(?m)^cpu         \d+ \S+ \S+$", log)
+            self.assertRegex(text, r"(?m)^racecpu     \S+$", log)
         mtimes = [os.path.getmtime(p) for p in logs]
 
         # A rerun launches nothing.

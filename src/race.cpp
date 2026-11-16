@@ -58,12 +58,24 @@ WorkerResult error_result(WorkerKind kind, double sense, std::string detail) {
             .dual_bound = -sense * kInf};
 }
 
-double thread_cpu_seconds() {
+namespace {
+
+double cpu_seconds(clockid_t clock) {
     timespec now{};
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) {
+    if (clock_gettime(clock, &now) != 0) {
         return 0.0;
     }
     return static_cast<double>(now.tv_sec) + (1e-9 * static_cast<double>(now.tv_nsec));
+}
+
+}  // namespace
+
+double thread_cpu_seconds() {
+    return cpu_seconds(CLOCK_THREAD_CPUTIME_ID);
+}
+
+double process_cpu_seconds() {
+    return cpu_seconds(CLOCK_PROCESS_CPUTIME_ID);
 }
 
 namespace {

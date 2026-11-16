@@ -304,6 +304,9 @@ BOUNDPOOL_RE = re.compile(
 # Every worker's thread time (a build with per-worker CPU times):
 # `cpu <worker> <cpu s> <wall s>`.
 CPU_RE = re.compile(r"^cpu\s+\d+\s+(\S+)\s+(\S+)$", re.MULTILINE)
+# The process's CPU over the race (a build with multi-threaded seats, #118),
+# which counts the engine threads the `cpu` lines miss: `racecpu <cpu s>`.
+RACE_CPU_RE = re.compile(r"^racecpu\s+(\S+)$", re.MULTILINE)
 RACE_TIME_RE = re.compile(r"^time\s+(\S+)$", re.MULTILINE)
 # The worker of an incumbent line: the publisher that improved the race's best.
 INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
@@ -1430,8 +1433,9 @@ def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None
 
 
 def race_cpu(path: str) -> tuple[float, float] | None:
-    """A race's busy threads, its workers' CPU seconds over its run time, and
-    the lowest CPU share of a worker's own wall time; None for a log without
+    """A race's busy threads, its process's CPU seconds over its run time
+    (its workers' summed, from a build without the `racecpu` line), and the
+    lowest CPU share of a worker's own wall time; None for a log without
     `cpu` lines (a build without per-worker CPU times, a killed race)."""
     with open(path) as f:
         text = f.read()
@@ -1440,7 +1444,9 @@ def race_cpu(path: str) -> tuple[float, float] | None:
     if not rows or run is None or float(run.group(1)) <= 0:
         return None
     shares = [cpu / wall for cpu, wall in rows if wall > 0]
-    return sum(cpu for cpu, _ in rows) / float(run.group(1)), min(shares, default=0.0)
+    whole = RACE_CPU_RE.search(text)
+    cpu = float(whole.group(1)) if whole else sum(c for c, _ in rows)
+    return cpu / float(run.group(1)), min(shares, default=0.0)
 
 
 def cpu_path(output: str, arm: str, seed: int | str, name: str) -> str:
@@ -1731,7 +1737,7 @@ def print_busy(
     measured: bool,
 ) -> None:
     """Busy threads per arm, seed by seed, declared and measured: a race's
-    workers' CPU time over its run time, and the lowest worker's CPU share of
+    process CPU time over its run time, and the lowest worker's CPU share of
     its wall time; a HiGHS run's process CPU time over its wall time."""
 
     def measure(a: str, seed_dir: str, i: str):
@@ -1773,8 +1779,10 @@ def print_busy(
         " and a side root LP race on N threads while its seats are at their"
         " roots."
         "  Measured, median and minimum over the instances: for a race, its"
-        " workers' CPU seconds over its run time (a side root LP race's `+N`"
-        " is declared only: its threads' CPU is not counted); for a HiGHS arm, the CPU"
+        " process's CPU seconds over its run time, a multi-threaded seat's"
+        " engine threads and a side root LP race's included (from a build"
+        " without the `racecpu` line: its workers' own threads only, a side"
+        " race's `+N` declared only); for a HiGHS arm, the CPU"
         " seconds of its harness process and the HiGHS run under it over that"
         " process's wall time.  Lowest CPU share: per race, the lowest share of"
         " a worker's own wall time it had the CPU for (well below 1: the worker"

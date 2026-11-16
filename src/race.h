@@ -376,7 +376,8 @@ struct WorkerResult {
     // two come from different clocks: a thread with a CPU to itself shows
     // them about equal, one that waited, or shared a CPU with another
     // runnable thread, shows CPU well below wall; two SMT siblings each show
-    // a full CPU.
+    // a full CPU.  Its own thread only: a multi-threaded seat's engine
+    // threads count in `RaceResult::cpu_time_s` alone.
     double cpu_time_s = 0.0;
     double thread_time_s = 0.0;
     ExchangeCounts exchange;
@@ -426,6 +427,10 @@ bool all_mip_workers_failed(std::span<const WorkerConfig> configs,
 // CPU seconds the calling thread has used since it started; 0 where the
 // thread CPU clock is unavailable.
 double thread_cpu_seconds();
+
+// CPU seconds every thread of the process has used, those that exited
+// included; 0 where the process CPU clock is unavailable.
+double process_cpu_seconds();
 
 // Runs on worker `worker`'s own thread.  It must return soon after `stop` is
 // requested.

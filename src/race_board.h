@@ -229,6 +229,11 @@ struct RaceResult {
     // Wall-clock seconds from the race's start, which the trace's times and
     // the time limit count from, to its result.
     double run_time_s = 0.0;
+    // The process's CPU seconds over `run_time_s`: every thread's, a
+    // multi-threaded seat's engine threads (#118) and the side root LP
+    // race's included, which `WorkerResult::cpu_time_s` (its worker's own
+    // thread) does not count.  Filled by the race driver.
+    double cpu_time_s = 0.0;
     // Of `run_time_s`, the race's setup: wall-clock seconds from the race's
     // start to the launch of its first worker thread, building what the
     // workers share (the original model, the exchange and bound pools, the

@@ -746,6 +746,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
     const Clock::time_point start = Clock::now();
+    const double cpu_started = process_cpu_seconds();
     const bool limited = time_limit_s < kNoTimeLimit;
     const Clock::time_point deadline =
         limited ? start + std::chrono::duration_cast<Clock::duration>(
@@ -859,6 +860,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     if (const auto at = shared != nullptr ? shared->root_lp_time() : std::nullopt) {
         result.root_lp_s = std::chrono::duration<double>(*at - start).count();
     }
+    result.cpu_time_s = process_cpu_seconds() - cpu_started;
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     result.setup_time_s = setup_time_s;
     result.start = start;

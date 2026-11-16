@@ -575,14 +575,19 @@ TEST_CASE("multi-threaded seats share bounds and keep bell5's optimum", "[highs]
     CHECK(race.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
     CHECK(is_feasible(model, race.solution));
     REQUIRE(race.workers.size() == configs.size());
+    double workers_cpu_s = 0.0;
     for (const WorkerResult& result : race.workers) {
         INFO(result.detail);
         CHECK(result.status != WorkerStatus::kError);
         if (!result.solution.empty()) {
             CHECK(is_feasible(model, result.solution));
         }
+        workers_cpu_s += result.cpu_time_s;
     }
     CHECK(race.workers.front().exchange.root_bounds_exported > 0);
+    // The race's CPU is the process's over it, so it holds every worker
+    // thread's and the seats' engine threads' besides.
+    CHECK(race.cpu_time_s >= workers_cpu_s);
 }
 
 TEST_CASE("a thread runs a two-thread worker, then a one-thread one", "[highs]") {
