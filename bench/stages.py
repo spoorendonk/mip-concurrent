@@ -132,6 +132,10 @@ STAGE_ARMS = {
     # mip-concurrent #93: IPX and PDLP race the root LP on two more threads,
     # and the first optimal basis goes to every seat's first root LP.
     "stage4-rootlp": ("--root-lp-race", "on"),
+    # mip-concurrent #117: each HiGHS seat searches on 2 or 4 threads (HiGHS's
+    # parallel tree search), in the same W + 2 threads, so fewer seats.
+    "stage4-seat2": ("--seat-threads", "2"),
+    "stage4-seat4": ("--seat-threads", "4"),
 }
 # The A/A control: a stage's main arm under a second label, `<arm>-aa`, with
 # the same flags and the same binary (a stage's arms share one), at an offset
@@ -177,6 +181,8 @@ COMPARISONS = (
     ("stage4", "stage4-lmbest"),
     ("stage4-earlyfj", "stage4"),
     ("stage4-rootlp", "stage4"),
+    ("stage4-seat2", "stage4"),
+    ("stage4-seat4", "stage4"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
