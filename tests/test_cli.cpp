@@ -94,6 +94,17 @@ TEST_CASE("parse_args takes the thread count, the memory limit, --no-heuristics 
     CHECK_FALSE(early->no_heuristics);
 }
 
+TEST_CASE("parse_args takes the seats' threads, one by default", "[cli]") {
+    const auto defaults = parse({"m.mps"});
+    REQUIRE(defaults.has_value());
+    CHECK(defaults->seat_threads == 1);
+    const auto set = parse({"m.mps", "--seat-threads", "4"});
+    REQUIRE(set.has_value());
+    CHECK(set->seat_threads == 4);
+    CHECK_FALSE(parse({"m.mps", "--seat-threads", "0"}).has_value());
+    CHECK_FALSE(parse({"m.mps", "--seat-threads"}).has_value());
+}
+
 TEST_CASE("the per-kind counts are gone, pointing at --threads", "[cli]") {
     for (const char* const flag : {"--workers", "--lns", "--local-mip", "--fj"}) {
         INFO(flag);

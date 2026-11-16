@@ -173,6 +173,9 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
     if (arg == "--threads") {
         return set_count(cli.threads, arg, value, 1);
     }
+    if (arg == "--seat-threads") {
+        return set_count(cli.seat_threads, arg, value, 1);
+    }
     if (arg == "--memory-limit") {
         const auto mb = parse_number<double>(value);
         if (!mb || !std::isfinite(*mb) || *mb <= 0.0) {

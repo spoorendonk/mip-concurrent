@@ -96,11 +96,29 @@ struct ExchangeOptions {
 // incumbent (the objective cutoff that derives them), which the race then
 // does not hold.
 //
-// Thread confinement: a worker runs HiGHS with threads=1, so the callback
-// and the hook's `pull` run on the worker's own thread, the MIP heuristics
-// mip-heuristics injects included (with one thread, HiGHS runs their
-// parallel `trySolution` inline), and HiGHS polls only outside its parallel
-// lock.  Nothing here is shared; the pool is.
+// Thread confinement.  At one thread (`WorkerConfig::threads`) everything
+// here runs on the worker's own thread, the MIP heuristics mip-heuristics
+// injects included (HiGHS then runs their parallel `trySolution` inline).
+// Above one (#118), in HiGHS v1.16.0 with this repository's patch:
+// - The hook's calls (`pull`, `reject`, both bound calls) run on the
+//   worker's thread alone.  HiGHS calls them from its main loop, its root
+//   and the dives, and the patch skips every poll while HiGHS's parallel
+//   lock is active (`parallelLockActive`), the one time its search workers
+//   dive on other threads; outside it a single search runs inline.
+// - `publish` (the improving-solution callback) runs on the worker's thread
+//   or, during the root's mip-heuristics heuristics, on any thread of the
+//   worker's pool.  HiGHS's parallel search workers never call it: they
+//   buffer their solutions, which the main loop adds as incumbents on the
+//   worker's thread.  The heuristics call `trySolution`, and so `publish`,
+//   one at a time under mip-heuristics' incumbent lock, while the worker's
+//   thread waits in their `parallel::for_each` (or runs one of them), so no
+//   hook call overlaps a `publish`, and the for_each's join orders every
+//   `publish` before the worker's thread reads `counts_` again.  `publish`
+//   writes only its own counts, read on the worker's thread by
+//   `export_bounds` and `finish`.
+// - HiGHS skips its interrupt callback under the parallel lock as well, and
+//   asks for user solutions only in its main loop and at the root.
+// Nothing here is shared beyond that; the pool is.
 class ExchangeSide {
 public:
     ExchangeSide(ExchangePool& pool, int worker, ObjSense sense,

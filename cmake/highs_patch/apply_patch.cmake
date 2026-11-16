@@ -68,7 +68,7 @@ endif()
 # Version 20: the LP solvers' stop poll and the root basis hook (#95).
 # Version 22: re-anchored on HiGHS v1.16.0, which screens a user solution in
 #            the reduced space itself (the #32 block is dropped) (#104).
-set(PATCH_VERSION "22")
+set(PATCH_VERSION "23")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -2895,4 +2895,28 @@ if(_found EQUAL -1)
     message(STATUS "Applied the root basis hook (#95) to HighsLpRelaxation.cpp")
 else()
     message(STATUS "Root basis hook (#95) already in HighsLpRelaxation.cpp, skipping")
+endif()
+
+# ── HighsMipSolverData.cpp: dive tasks only read the stop (#118) ──
+# `terminatorTerminated()` records the terminator's status (#17) in the
+# solver's plain `termination_status_`.  Under v1.16's parallel tree search a
+# seat with more than one thread runs its dives as tasks of one task group,
+# whose `checkLocalLimits` all call it at once: a data race on that field
+# (ThreadSanitizer).  While the parallel lock is held each task only reads the
+# atomic record; the main thread records the stop at its next `checkLimits`
+# once the group is joined, as it does for every other limit the tasks see.
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_TERM_CONTENT)
+set(_key "mip-concurrent #118")
+string(FIND "${MIP_DATA_TERM_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "bool HighsMipSolverData::terminatorTerminated() const {\n  if (this->terminatorActive())\n")
+    mc_replace_once(MIP_DATA_TERM_CONTENT "${_anchor}"
+        "bool HighsMipSolverData::terminatorTerminated() const {\n  // ${_key}: a dive task reads the stop; the main thread records it.\n  if (this->terminatorActive() && parallelLockActive())\n    return mipsolver.terminator_.terminated() ||\n           mipsolver.termination_status_ != HighsModelStatus::kNotset;\n  if (this->terminatorActive())\n"
+        "the dive tasks' read-only stop (#118)")
+    mc_expect("${MIP_DATA_TERM_CONTENT}" "${_key}" 1 "HighsMipSolverData.cpp"
+        "the dive tasks' read-only stop (#118)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_TERM_CONTENT}")
+    message(STATUS "Applied the dive tasks' read-only stop (#118) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Dive tasks' read-only stop (#118) already in HighsMipSolverData.cpp, skipping")
 endif()

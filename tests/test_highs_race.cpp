@@ -551,6 +551,60 @@ TEST_CASE("a race sharing bounds keeps bell5's optimum", "[highs][race][bounds]"
     }
 }
 
+TEST_CASE("multi-threaded seats share bounds and keep bell5's optimum", "[highs][race][bounds]") {
+    // #118: HiGHS seats at two threads each (its parallel tree search) beside
+    // single-threaded heuristic workers, every exchange on.
+    constexpr double kBell5Optimum = 8966406.49152;
+    const HighsLp model = read(kBranchingModel);
+    const auto portfolio = mip_concurrent::parse_portfolio(mip_concurrent::kDefaultPortfolio);
+    REQUIRE(portfolio.has_value());
+    std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(*portfolio, 6, 0);
+    mip_concurrent::share_seat_threads(configs, 2);
+    REQUIRE(configs.front().dual_worker);
+    REQUIRE(configs.front().threads == 2);
+    std::size_t threads = 0;
+    for (const WorkerConfig& config : configs) {
+        threads += config.threads;
+    }
+    REQUIRE(threads == 6);
+
+    const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {},
+                                                       /*exchange=*/true, {.relative = 0.0},
+                                                       mip_concurrent::BoundSharing::kIntegers);
+    CHECK(race.status == RaceStatus::kOptimal);
+    CHECK(race.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
+    CHECK(is_feasible(model, race.solution));
+    REQUIRE(race.workers.size() == configs.size());
+    for (const WorkerResult& result : race.workers) {
+        INFO(result.detail);
+        CHECK(result.status != WorkerStatus::kError);
+        if (!result.solution.empty()) {
+            CHECK(is_feasible(model, result.solution));
+        }
+    }
+    CHECK(race.workers.front().exchange.root_bounds_exported > 0);
+}
+
+TEST_CASE("a thread runs a two-thread worker, then a one-thread one", "[highs]") {
+    // A multi-threaded run joins its scheduler's pool when it ends, so the
+    // thread it ran on may run HiGHS at another size after it (#118).
+    const HighsLp model = read(kInstancesDir + "/flugpl.mps");
+    WorkerConfig wide;
+    wide.threads = 2;
+    WorkerResult first;
+    WorkerResult second;
+    std::jthread([&] {
+        first = mip_concurrent::run_highs_worker(model, wide, {}, kNoDeadline);
+        second = mip_concurrent::run_highs_worker(model, WorkerConfig{}, {}, kNoDeadline);
+    }).join();
+    for (const WorkerResult* result : {&first, &second}) {
+        INFO(result->detail);
+        CHECK(result->status == WorkerStatus::kOptimal);
+        CHECK(result->primal_bound == Catch::Approx(kFlugplOptimum));
+        CHECK(is_feasible(model, result->solution));
+    }
+}
+
 TEST_CASE("a race without solution exchange only records the workers' solutions", "[highs][race]") {
     // mip-concurrent #68, the paper's ablation: every worker publishes to the
     // pool, so the race still reports its best and stops on its gap, but no

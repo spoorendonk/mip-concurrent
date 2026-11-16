@@ -141,8 +141,10 @@ void drop_seat_local_search(std::span<WorkerConfig> configs);
 // Every other worker is left alone.
 void use_dfs_seats(std::span<WorkerConfig> configs);
 
-// Solves a copy of `model` with one single-threaded HiGHS instance on the
-// calling thread, until it finishes, `stop` is requested or `deadline` passes.
+// Solves a copy of `model` with one HiGHS instance on the calling thread and
+// `config.threads` - 1 more of its own (HiGHS's parallel tree search above
+// one thread, joined before it returns), until it finishes, `stop` is
+// requested or `deadline` passes.
 // The copy's rows are in `config.row_permutation`'s order (`permute_rows`).
 // `stop` reaches HiGHS as its MIP terminator, polled at every MIP limit
 // check, sub-MIPs and strong branching included, and in the LP relaxations'
@@ -153,9 +155,11 @@ void use_dfs_seats(std::span<WorkerConfig> configs);
 // reaches the MIP at its next limit check after those return.  `deadline` of
 // `time_point::max()` is no limit.
 //
-// The calling thread must not have run HiGHS with a `threads` value other
-// than 1: HiGHS's scheduler is thread-local and keeps the size of the first
-// run on its thread, and the run then fails.  A fresh thread is always safe.
+// The calling thread must not hold a HiGHS scheduler of another size than
+// `config.threads`: HiGHS's scheduler is thread-local and keeps the size of
+// the first run on its thread, and the run then fails.  A fresh thread is
+// always safe, and so is any thread after a run at more than one thread,
+// whose scheduler this joins and drops.
 //
 // With a `pool`, the worker exchanges solutions through it as `worker`: it
 // publishes each new incumbent HiGHS reports, and HiGHS polls the pool after

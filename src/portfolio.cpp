@@ -385,6 +385,29 @@ void drop_heuristic_workers(std::vector<WorkerConfig>& configs) {
     });
 }
 
+void share_seat_threads(std::vector<WorkerConfig>& configs, std::size_t seat_threads) {
+    if (seat_threads <= 1) {
+        return;
+    }
+    auto budget = static_cast<std::size_t>(
+        std::ranges::count(configs, WorkerKind::kMip, &WorkerConfig::kind));
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        if (configs[i].kind == WorkerKind::kMip) {
+            if (budget == 0) {
+                continue;
+            }
+            configs[i].threads = std::min(seat_threads, budget);
+            budget -= configs[i].threads;
+        }
+        if (kept != i) {
+            configs[kept] = std::move(configs[i]);
+        }
+        ++kept;
+    }
+    configs.resize(kept);
+}
+
 bool early_fj_worker(std::vector<WorkerConfig>& configs) {
     const auto first = std::ranges::find(configs, WorkerKind::kLocalMip, &WorkerConfig::kind);
     if (first == configs.end()) {

@@ -11,6 +11,7 @@
 #include "race.h"
 #include "race_board.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -288,6 +289,9 @@ std::size_t fit_to_memory(CliArgs& cli, const HighsLp& model) {
 std::expected<std::vector<WorkerConfig>, std::string> worker_configs(
     const CliArgs& cli, const mip_concurrent::Portfolio& portfolio, std::size_t threads) {
     std::vector<WorkerConfig> configs = mip_concurrent::assign_seats(portfolio, threads, cli.seed);
+    // Before the ablations, so a seat's threads do not depend on them: an LNS
+    // entry the ablation without solution exchange turns runs on one thread.
+    mip_concurrent::share_seat_threads(configs, cli.seat_threads);
     if (cli.no_heuristics) {
         mip_concurrent::drop_heuristic_workers(configs);
     }
@@ -380,10 +384,12 @@ int run(std::span<const std::string_view> args) {
     const std::size_t sides = cli->heuristics.root_lp_race == mip_concurrent::RootLpRace::kOff
                                   ? 0
                                   : mip_concurrent::kRootLpRaceThreads;
-    if (configs->size() + sides > cores) {
+    const std::size_t running = std::ranges::fold_left(
+        *configs, sides,
+        [](std::size_t sum, const WorkerConfig& config) { return sum + config.threads; });
+    if (running > cores) {
         std::println(
-            stderr, "mip-concurrent: warning: {} threads on {} physical cores{}",
-            configs->size() + sides, cores,
+            stderr, "mip-concurrent: warning: {} threads on {} physical cores{}", running, cores,
             sides > 0 ? std::format(", {} of them the side root LP race's", sides) : std::string());
     }
     const mip_concurrent::RaceResult race = mip_concurrent::race_highs(

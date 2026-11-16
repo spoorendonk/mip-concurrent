@@ -98,6 +98,17 @@ void lns_to_default_seats(std::vector<WorkerConfig>& configs);
 // their order.
 void drop_heuristic_workers(std::vector<WorkerConfig>& configs);
 
+// Gives the HiGHS workers of `configs` `seat_threads` threads each, in the
+// same total (#118): the other workers keep their thread and place, and the
+// threads the HiGHS workers held go to them in priority order, `seat_threads`
+// at a time, the last taking what is left; the HiGHS workers beyond those are
+// dropped.  Each kept one keeps its seed and row permutation, and the first,
+// the dual worker, is always kept.  Nothing for `seat_threads` 1 (or 0).
+// The memory guard's estimate needs no change: each of a seat's threads
+// searches with an LP copy of its own (HiGHS's parallel tree search), so a
+// k-thread seat holds about k threads' memory.
+void share_seat_threads(std::vector<WorkerConfig>& configs, std::size_t seat_threads);
+
 // Turns the first LocalMIP worker of `configs` into an FJ worker, which runs
 // FJ from the race's start on the heuristic workers' model (the original,
 // minimally presolved by the race, not by HiGHS) until the pool holds a solution, then LocalMIP, so

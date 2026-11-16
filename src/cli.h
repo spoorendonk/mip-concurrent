@@ -14,7 +14,7 @@ namespace mip_concurrent {
 
 inline constexpr std::string_view kUsage =
     "usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]\n"
-    "                      [--memory-limit mb] [--config file] [--log-dir dir]\n"
+    "                      [--seat-threads k] [--memory-limit mb] [--config file] [--log-dir dir]\n"
     "                      [--mip-rel-gap g] [--mip-abs-gap g] [--no-heuristics]\n"
     "                      [--early-fj]\n"
     "                      [--no-exchange] [--no-solution-exchange] [--no-bound-sharing]\n"
@@ -39,6 +39,11 @@ inline constexpr std::string_view kUsage =
     "                  seeds past its end (the built-in list's 24 entries are in the\n"
     "                  README); warns above the physical cores (default: the physical\n"
     "                  cores)\n"
+    "  --seat-threads k\n"
+    "                  HiGHS seats search on k threads each (HiGHS's parallel tree\n"
+    "                  search), in the same t threads: the other entries among the t\n"
+    "                  keep theirs, and the HiGHS entries' threads go to the first of\n"
+    "                  them k at a time, the last taking what is left (default: 1)\n"
     "  --seed s        base random seed; each seat adds its own offset (default: 0)\n"
     "  --memory-limit mb\n"
     "                  drop trailing entries until each thread's estimated memory\n"
@@ -257,6 +262,8 @@ struct CliArgs {
     double time_limit_s = std::numeric_limits<double>::infinity();
     // The portfolio's first `threads` entries; 0 until `resolve_threads`.
     std::size_t threads = 0;
+    // Each HiGHS seat's threads, within `threads` (`share_seat_threads`).
+    std::size_t seat_threads = 1;
     // The memory the race's threads may take, in MB; unset: what the
     // machine has available at the start.
     std::optional<double> memory_limit_mb;

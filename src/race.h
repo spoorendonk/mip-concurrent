@@ -217,6 +217,10 @@ struct WorkerConfig {
     // HiGHS repairs a user solution, before refusing it (#61).  Off, it
     // refuses it at once.
     bool repair_imports = false;
+    // The threads a MIP worker's engine searches on, its own thread and
+    // threads - 1 more (`share_seat_threads`, #118); every other worker
+    // runs on its one thread and ignores it.
+    std::size_t threads = 1;
 };
 
 enum class WorkerStatus {

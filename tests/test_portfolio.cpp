@@ -399,6 +399,37 @@ TEST_CASE("dropping the heuristic workers keeps the others in order", "[portfoli
     CHECK(configs[2].name == "b");
 }
 
+TEST_CASE("seat threads go to the first HiGHS seats, the other workers kept", "[portfolio]") {
+    // #118: seven entries, five of them HiGHS seats.
+    const auto portfolio =
+        parse_portfolio("[a]\n[b]\n[m]\nworker = local-mip\n[c]\n[l]\nworker = lns\n[d]\n[e]\n");
+    REQUIRE(portfolio.has_value());
+    const std::vector<WorkerConfig> seats = mip_concurrent::assign_seats(*portfolio, 7, 3);
+    const auto shared = [&](std::size_t seat_threads) {
+        std::vector<WorkerConfig> configs = seats;
+        mip_concurrent::share_seat_threads(configs, seat_threads);
+        std::string layout;
+        std::size_t total = 0;
+        for (const WorkerConfig& config : configs) {
+            layout += std::format("{}{} ", config.name, config.threads);
+            total += config.threads;
+            // Each kept worker is its seat's, seed and row order included.
+            const auto seat = std::ranges::find(seats, config.name, &WorkerConfig::name);
+            REQUIRE(seat != seats.end());
+            CHECK(config.seed == seat->seed);
+            CHECK(config.row_permutation == seat->row_permutation);
+        }
+        CHECK(total == seats.size());
+        CHECK(configs.front().dual_worker);
+        return layout;
+    };
+    CHECK(shared(1) == "a1 b1 m1 c1 l1 d1 e1 ");
+    CHECK(shared(0) == "a1 b1 m1 c1 l1 d1 e1 ");
+    CHECK(shared(2) == "a2 b2 m1 c1 l1 ");
+    CHECK(shared(4) == "a4 b1 m1 l1 ");
+    CHECK(shared(9) == "a5 m1 l1 ");
+}
+
 TEST_CASE("early FJ turns the first LocalMIP worker alone into an FJ worker", "[portfolio]") {
     // mip-concurrent #92: FJ on the original model while the seats presolve.
     const auto portfolio = parse_portfolio(

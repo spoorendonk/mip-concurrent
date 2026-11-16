@@ -66,18 +66,24 @@ std::expected<void, std::string> apply_options(Highs& highs,
 // Everything a worker sets before its first run.  Output is off while the
 // config's options are applied, and the worker-owned options come after them,
 // so a config can neither log to the console nor override one.  `threads`
-// must be set before the run: HiGHS's scheduler is thread-local and sized by
-// the first run on its thread, and with `threads=0` that run starts a thread
-// pool of its own.  Concurrent HiGHS instances must all use the same `threads`
-// value, so it is 1 everywhere.  The optimality gaps are the race's, the same
-// for every worker.
+// must be set before the run: HiGHS's scheduler is thread-local, sized by
+// the first run on its thread, and every later run there must ask for that
+// size.  Each worker runs on a thread of its own, so its scheduler is its
+// own: `config.threads` threads, its own and a pool of the rest, with
+// parallelism off at one thread and HiGHS's choice above it (its parallel
+// tree search, #118).  The optimality gaps are the race's, the same for
+// every worker.
 std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& config,
                                            const GapLimits& gaps) {
+    const auto threads = static_cast<HighsInt>(config.threads);
     auto set =
         set_option(highs, "output_flag", false)
             .and_then([&] { return apply_options(highs, config.options); })
-            .and_then([&] { return set_option(highs, "threads", HighsInt{1}); })
-            .and_then([&] { return set_option(highs, "parallel", kHighsOffString); })
+            .and_then([&] { return set_option(highs, "threads", threads); })
+            .and_then([&] {
+                return set_option(highs, "parallel",
+                                  threads == 1 ? kHighsOffString : kHighsChooseString);
+            })
             .and_then([&] { return set_option(highs, "random_seed", HighsInt{config.seed}); })
             .and_then([&] { return set_option(highs, "mip_rel_gap", gaps.relative); })
             .and_then([&] { return set_option(highs, "mip_abs_gap", gaps.absolute); });
@@ -404,8 +410,8 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
     HighsInt threads = 0;
     highs.getOptionValue("threads", threads);
-    if (threads != 1) {
-        result.detail = std::format("HiGHS has threads={}, not 1", threads);
+    if (std::cmp_not_equal(threads, config.threads)) {
+        result.detail = std::format("HiGHS has threads={}, not {}", threads, config.threads);
         return result;
     }
     const HighsStatus passed = config.row_permutation == 0
@@ -463,6 +469,13 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
     }
 
     const HighsStatus run_status = highs.run();
+    if (threads > 1) {
+        // Joins the run's pool beyond this thread, so the run leaves no
+        // thread behind and the calling thread may run HiGHS at another size
+        // afterwards.  A single-threaded scheduler starts no thread, and a
+        // later run at one thread reuses it.
+        Highs::resetThreadScheduler(/*blocking=*/true);
+    }
     const HighsModelStatus model_status = highs.getModelStatus();
     result.status =
         run_status == HighsStatus::kError ? WorkerStatus::kError : to_worker_status(model_status);
