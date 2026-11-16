@@ -35,9 +35,9 @@ Every arm gets the same threads per solve: a race is `--workers` + 2
 threads (before mip-concurrent #67, `--workers` HiGHS seats plus LocalMIP
 and FJ; since, `--threads`, the first entries of its portfolio's priority
 list), and the HiGHS arms run with `threads` set to that sum, so a single HiGHS and the race are compared at
-equal threads.  Equal threads are not equal busy threads: a race keeps
-every thread busy, a HiGHS arm one search worker (and `all` its heuristics
-on all its threads in bursts), and an ablation without the heuristic
+equal threads.  Equal threads are not always equal busy threads: a race
+and a HiGHS arm (HiGHS's defaults, so its parallel tree search, mip-concurrent
+#116) keep every thread busy, and an ablation without the heuristic
 workers two fewer; the manifest records each arm's busy threads, `run`
 measures every solve's CPU time, and `report` labels the pairs that differ.  `--pin` pins every
 solve to one CPU per physical core.
@@ -193,13 +193,6 @@ DEFAULT_RUN_ARMS = (
     *(a for a in RACE_ARMS if a.split("-", 1)[0] == NEWEST_STAGE),
 )
 HEURISTIC_THREADS = 2
-# The search workers of a HiGHS arm: one.  HiGHS 1.15.1's MIP solver searches
-# in parallel only with its `parallel` option on
-# (`HighsMipSolver::getMaxNumWorkers`), which neither HiGHS arm sets.  Its
-# `threads` still sizes the task pool, and `all`'s heuristics run on all of
-# it in bursts (`heuristic_threads`), so a HiGHS arm's busy threads are
-# declared as its search worker plus those bursts and measured by `run`.
-HIGHS_BUSY_THREADS = 1
 # The side root LP race's threads (`kRootLpRaceThreads` in src/portfolio.h):
 # a race arm that turns it on keeps them busy beyond its own while its seats
 # are at their roots (`root_lp_threads`).
@@ -573,9 +566,12 @@ def highs_threads(workers: int) -> int:
 
 
 def busy_threads(arm: str, workers: int) -> int:
-    """The threads an arm keeps busy throughout: every race thread, or
-    HiGHS's one search worker."""
-    return race_threads(arm, workers) if arm in RACE_ARMS else HIGHS_BUSY_THREADS
+    """The threads an arm keeps busy throughout: every race thread, or every
+    HiGHS thread.  A HiGHS arm runs HiGHS's defaults (mip-concurrent #116):
+    since v1.16.0 `parallel` "choose" searches the tree on all `threads`
+    (`HighsMipSolver::getMaxNumWorkers`), and `all`'s heuristics run on the
+    same task pool, so they add no thread."""
+    return race_threads(arm, workers) if arm in RACE_ARMS else highs_threads(workers)
 
 
 def root_lp_threads(arm: str) -> int:
@@ -588,13 +584,6 @@ def root_lp_threads(arm: str) -> int:
         return 0
     mode = flags[flags.index("--root-lp-race") + 1]
     return 0 if mode == "off" else ROOT_LP_RACE_THREADS
-
-
-def heuristic_threads(arm: str, workers: int) -> int:
-    """The threads `all`'s heuristics run on in bursts: mip-heuristics sizes
-    its pool from HiGHS's thread count (`make_exec`, src/highs_context.h at
-    the pin), here the arm's `threads`; 0 for every other arm."""
-    return highs_threads(workers) if arm == "all" else 0
 
 
 def check_resume(
@@ -761,7 +750,6 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
     else:
         record["threads"] = highs_threads(workers)
         record["busy_threads"] = busy_threads(arm, workers)
-        record["heuristic_threads"] = heuristic_threads(arm, workers)
         if arm == "all":
             record["mip_heuristics"] = build["mip_heuristics"]
     return record
@@ -983,15 +971,9 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
 
 def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     """Warn where the hardware protocol (bench/README.md) is not met: the
-    busiest arm's threads, its heuristics' bursts included, on fewer
-    physical cores, unpinned, or turbo on."""
-    busy = max(
-        max(
-            busy_threads(a, workers) + root_lp_threads(a),
-            heuristic_threads(a, workers),
-        )
-        for a in arms
-    )
+    busiest arm's threads, a side root LP race's included, on fewer physical
+    cores, unpinned, or turbo on."""
+    busy = max(busy_threads(a, workers) + root_lp_threads(a) for a in arms)
     # The cores this process may use (taskset, cgroups), not the machine's.
     cores = allowed_cores(cpu_topology(), allowed_cpus())
     if manifest.get("pinning") is None and 0 < cores < busy:
@@ -1478,9 +1460,11 @@ def highs_cpu(path: str) -> tuple[float, None] | None:
 def declared_busy(records: dict, arm: str) -> str:
     """An arm's declared busy threads: a race's thread count, `+N` for a side
     root LP race on N threads while the seats are at their roots, or a HiGHS
-    arm's search worker, `+N` for heuristics on N threads in bursts.  From
-    its manifest record, else by the rule at the default --workers (a tree
-    whose records lack it, or none `run` made)."""
+    arm's thread count.  A tree run on HiGHS 1.15.1 (before mip-concurrent
+    #116) recorded a HiGHS arm's one search worker and `all`'s heuristic
+    bursts on N threads (`heuristic_threads`), shown `1+N`.  From its
+    manifest record, else by the rule at the default --workers (a tree whose
+    records lack it, or none `run` made)."""
     rec = records.get(arm, {})
     if arm in RACE_ARMS:
         busy = rec.get("busy_threads") or race_threads(
@@ -1488,11 +1472,9 @@ def declared_busy(records: dict, arm: str) -> str:
         )
         side = rec.get("root_lp_threads", root_lp_threads(arm))
         return f"{busy}+{side}" if side else str(busy)
-    burst = rec.get(
-        "heuristic_threads",
-        rec.get("threads", highs_threads(DEFAULT_WORKERS)) if arm == "all" else 0,
-    )
-    return f"{HIGHS_BUSY_THREADS}+{burst}" if burst else str(HIGHS_BUSY_THREADS)
+    busy = rec.get("busy_threads") or highs_threads(DEFAULT_WORKERS)
+    burst = rec.get("heuristic_threads", 0)
+    return f"{busy}+{burst}" if burst else str(busy)
 
 
 def cmd_measure(args: argparse.Namespace) -> None:
@@ -1775,8 +1757,8 @@ def print_busy(
     print("\n### Busy threads\n")
     print(
         "Declared: the threads the arm keeps busy (the manifest's `busy_threads`);"
-        " `1+N`: one HiGHS search worker, and heuristics on N threads in bursts;"
-        " a race's `T+N`: T threads, and a side root LP race on N threads while"
+        " a HiGHS arm's `1+N` (a tree run on HiGHS 1.15.1): one search worker,"
+        " and heuristics on N threads in bursts; a race's `T+N`: T threads, and a side root LP race on N threads while"
         " its seats are at their roots."
         "  Measured, median and minimum over the instances: for a race, its"
         " workers' CPU seconds over its run time (a side root LP race's `+N`"

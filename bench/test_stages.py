@@ -747,12 +747,11 @@ class Resume(StagesCase):
             arms["stage1-noexchange"]["args"], ["--no-exchange", "--no-heuristics"]
         )
         self.assertEqual(arms["all"]["threads"], 10)  # the default race: 8 seats + 2
-        # A HiGHS arm searches with one worker, whatever its threads.
-        self.assertEqual(arms["all"]["busy_threads"], 1)
-        self.assertEqual(arms["vanilla"]["busy_threads"], 1)
-        # `all`'s heuristics run on every one of its threads, in bursts.
-        self.assertEqual(arms["all"]["heuristic_threads"], 10)
-        self.assertEqual(arms["vanilla"]["heuristic_threads"], 0)
+        # A HiGHS arm searches the tree on all its threads (HiGHS's
+        # defaults, #116); `all`'s heuristics share them.
+        self.assertEqual(arms["all"]["busy_threads"], 10)
+        self.assertEqual(arms["vanilla"]["busy_threads"], 10)
+        self.assertNotIn("heuristic_threads", arms["all"])
 
     def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
         self.arms = ("stage1",)
@@ -1059,6 +1058,14 @@ class Hardware(unittest.TestCase):
             self.assertEqual(stages_py.declared_busy({}, "x-off"), "10")
             record = {"busy_threads": 6, "root_lp_threads": 2}
             self.assertEqual(stages_py.declared_busy({"x-on": record}, "x-on"), "6+2")
+        # A HiGHS arm keeps all its threads busy (#116); a tree from HiGHS
+        # 1.15.1 recorded one search worker and `all`'s heuristic bursts.
+        self.assertEqual(stages_py.declared_busy({}, "all"), "10")
+        self.assertEqual(
+            stages_py.declared_busy({"all": {"busy_threads": 6}}, "all"), "6"
+        )
+        old = {"busy_threads": 1, "heuristic_threads": 10}
+        self.assertEqual(stages_py.declared_busy({"all": old}, "all"), "1+10")
 
 
 class RootLp(unittest.TestCase):
@@ -1665,7 +1672,7 @@ class RaceScoring(unittest.TestCase):
         table = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
         # Declared without a manifest: the rule at the default 8 workers.
         self.assertRegex(
-            table, r"(?m)^\| all \| 0 \| 1\+10 \| 2 \| 1\.35 \| 1\.20 \| - \|$"
+            table, r"(?m)^\| all \| 0 \| 10 \| 2 \| 1\.35 \| 1\.20 \| - \|$"
         )
         self.assertRegex(
             table,
@@ -1687,7 +1694,7 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
         self.assertRegex(
-            busy, r"(?m)^\| all \| 0 \| 1\+10 \| 1 \| 1\.20 \| 1\.20 \| - \|$"
+            busy, r"(?m)^\| all \| 0 \| 10 \| 1 \| 1\.20 \| 1\.20 \| - \|$"
         )
         self.assertIn(
             "HiGHS runs with a log but no CPU record, left out above: all seed 0: "
@@ -1912,9 +1919,8 @@ class PairedScoring(unittest.TestCase):
         ratio, lo, hi = t_interval(diffs)
         row = rows["stage4/all"]
         self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
-        # Labelled: the race keeps 10 threads busy, `all` one search worker
-        # and its heuristics on 10 threads in bursts.
-        self.assertEqual((row[6], row[8]), ("4/0/0", "better, busy threads 10/1+10"))
+        # Unlabelled: the race and `all` both keep 10 threads busy (#116).
+        self.assertEqual((row[6], row[8]), ("4/0/0", "better"))
 
     def test_too_few_instances(self) -> None:
         only = os.path.join(self.tree, "one.txt")
@@ -2289,10 +2295,10 @@ class EndToEnd(StagesCase):
         self.assertEqual(list(rows), ["vanilla", "all", *RACE_ARMS])
         for arm, cells in rows.items():
             self.assertEqual(cells[1], "2", arm)
-        # One search worker each, `all` with its heuristics on its 4 threads
-        # in bursts; measured on both instances from their process CPU.
+        # Each searches on its 4 threads (#116); measured on both instances
+        # from their process CPU.
         busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
-        for arm, declared in (("all", r"1\+4"), ("vanilla", "1")):
+        for arm, declared in (("all", "4"), ("vanilla", "4")):
             self.assertRegex(
                 busy,
                 rf"(?m)^\| {arm} \| 0 \| {declared} \| 2 \| [\d.]+ \| [\d.]+ \| - \|$",
