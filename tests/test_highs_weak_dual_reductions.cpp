@@ -139,14 +139,20 @@ std::mt19937 seeded(std::uint32_t seed) {
     return std::mt19937(seed);
 }
 
+// A draw from 0 to `n` - 1.  mt19937's output is fixed by the standard, the
+// standard distributions' mapping of it is not (libstdc++ and libc++ differ),
+// so the models are drawn without them: the same on every platform.
+std::size_t below(std::mt19937& rng, std::size_t n) {
+    return static_cast<std::size_t>(rng()) % n;
+}
+
 // A small minimisation full of ties: `integers` integer columns, mostly
 // binary, then `continuous` continuous ones, costs and coefficients small
 // integers, two to four rows of every kind built around a random point, so
 // the model is feasible.  Every column has a nonzero.
 HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
     const auto pick = [&rng](std::initializer_list<double> values) {
-        std::uniform_int_distribution<std::size_t> index(0, values.size() - 1);
-        return *(values.begin() + index(rng));
+        return *(values.begin() + below(rng, values.size()));
     };
     HighsLp model;
     model.num_col_ = integers + continuous;
@@ -162,8 +168,8 @@ HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
         model.col_cost_.push_back(pick({-1.0, 0.0, 0.0, 1.0, 1.0, 2.0}));
         model.integrality_.push_back(integer ? HighsVarType::kInteger : HighsVarType::kContinuous);
         if (integer) {
-            std::uniform_int_distribution<int> value(0, static_cast<int>(model.col_upper_[col]));
-            point[col] = value(rng);
+            point[col] = static_cast<double>(
+                below(rng, static_cast<std::size_t>(model.col_upper_[col]) + 1));
         } else {
             point[col] = pick({model.col_lower_[col], model.col_upper_[col],
                                0.5 * (model.col_lower_[col] + model.col_upper_[col])});
@@ -177,8 +183,7 @@ HighsLp random_mip(std::mt19937& rng, HighsInt integers, HighsInt continuous) {
             any = any || row[col] != 0.0;
         }
         if (!any) {
-            std::uniform_int_distribution<HighsInt> row(0, model.num_row_ - 1);
-            rows[row(rng)][col] = 1.0;
+            rows[below(rng, rows.size())][col] = 1.0;
         }
     }
     for (const std::vector<double>& row : rows) {

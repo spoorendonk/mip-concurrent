@@ -43,12 +43,12 @@ const std::string kInstancesDir = kInstancesPath;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kTol = 1e-6;
 #ifdef __APPLE__
-// Linux is the reference platform, where the premise of the cases that need
-// an incumbent worse than flugpl's optimum at the pull always holds.  Under
+// Linux is the reference platform, where the premise of the case that needs
+// an incumbent worse than lseu's optimum at the pull always holds.  Under
 // libc++ on arm64 HiGHS's dives may reach the optimum between the first
-// plunge and the pull; those cases then skip rather than fail.
-constexpr const char* kFlugplPathDiffers =
-    "HiGHS's search on flugpl found the optimum before the pull (macOS)";
+// plunge and the pull; the case then skips rather than fails.
+constexpr const char* kPathDiffers =
+    "HiGHS's search on lseu found the optimum before the pull (macOS)";
 #endif
 
 HighsLp read(const std::string& name) {
@@ -851,10 +851,12 @@ TEST_CASE("the dual/symmetry worker's hook exports nothing", "[highs][bounds][ex
 
 TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
           "[highs][bounds][import]") {
-    // On flugpl HiGHS holds an incumbent worse than the optimum at its first
-    // plunge.  There the test fixes every integer column to the optimum's
-    // value; without presolve every integer column is its own reduced one.
-    const HighsLp model = read("flugpl.mps");
+    // On lseu HiGHS holds an incumbent worse than the optimum at its first
+    // plunge and finds better ones after it.  There the test fixes every
+    // integer column to the optimum's value; without presolve every integer
+    // column is its own reduced one.  (Not flugpl: on HiGHS v1.16 its first
+    // plunge reaches the optimum itself, before the main loop's import, #120.)
+    const HighsLp model = read("lseu.mps");
     const Run idle = idle_run(model, false, false);
     REQUIRE(idle.status == HighsModelStatus::kOptimal);
     std::vector<HighsInt> cols;
@@ -920,7 +922,7 @@ TEST_CASE("a bound imported mid-solve tightens the worker's global domain",
     REQUIRE(run.objective == Catch::Approx(idle.objective));
 #ifdef __APPLE__
     if (key_before_pull <= key_of(model, idle.objective) + kTol) {
-        SKIP(kFlugplPathDiffers);
+        SKIP(kPathDiffers);
     }
 #endif
     REQUIRE(found_after > 0);
