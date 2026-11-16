@@ -11,8 +11,10 @@
 #include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "instances.h"
+#include "original_model.h"
 #include "portfolio.h"
 #include "race.h"
+#include "race_board.h"
 
 #include <algorithm>
 #include <array>
@@ -541,23 +543,23 @@ TEST_CASE("a seat with weak dual reductions only solves bundled MIPs to their op
     REQUIRE(model.has_value());
     std::vector<WorkerConfig> configs(2);
     mip_concurrent::confine_dual_reductions(configs, DualConfinement::kStrong);
+    // At zero gap: at the race's (mip_rel_gap 1e-4) v1.16 stops bell5 above
+    // its optimum, where a reduction that cut the optimum off by less than
+    // the gap would pass unseen.  The board, with no pool, only carries the
+    // gaps: it never stops the worker.
+    mip_concurrent::RaceBoard board(nullptr, mip_concurrent::OriginalModel::Sense::kMinimize,
+                                    std::stop_source{},
+                                    mip_concurrent::GapLimits{.relative = 0.0, .absolute = 0.0}, 1);
     // On a fresh thread: this one may have run HiGHS at another `threads`.
     mip_concurrent::WorkerResult result;
     std::jthread([&] {
         result = mip_concurrent::run_highs_worker(*model, configs[1], std::stop_token{},
-                                                  std::chrono::steady_clock::time_point::max());
+                                                  std::chrono::steady_clock::time_point::max(),
+                                                  nullptr, 0, &board);
     }).join();
     INFO(result.detail);
-    INFO("primal " << result.primal_bound << ", dual " << result.dual_bound);
     CHECK(result.status == mip_concurrent::WorkerStatus::kOptimal);
-    // Optimal at the race's gap, not at zero (v1.16 stops bell5 above its
-    // optimum, inside mip_rel_gap): a reduction that cut the optimum off
-    // would lift the dual bound above it.  These are minimisations.
-    const double slack = kTol * std::abs(optimum);
-    CHECK(result.dual_bound <= optimum + slack);
-    CHECK(result.primal_bound >= optimum - slack);
-    CHECK(result.primal_bound - optimum <=
-          (mip_concurrent::GapLimits{}.relative * std::abs(result.primal_bound)) + slack);
+    CHECK(result.primal_bound == Catch::Approx(optimum).epsilon(1e-6));
 }
 
 TEST_CASE("a race confining strong or all dual reductions solves bundled MIPs to their optimum",
