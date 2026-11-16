@@ -750,6 +750,10 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
     else:
         record["threads"] = highs_threads(workers)
         record["busy_threads"] = busy_threads(arm, workers)
+        # No heuristic threads beyond the search's: `all`'s run on the same
+        # pool.  Kept so `declared_busy` tells a 1.15.1 record (without it)
+        # from today's.
+        record["heuristic_threads"] = 0
         if arm == "all":
             record["mip_heuristics"] = build["mip_heuristics"]
     return record
@@ -1460,20 +1464,26 @@ def highs_cpu(path: str) -> tuple[float, None] | None:
 def declared_busy(records: dict, arm: str) -> str:
     """An arm's declared busy threads: a race's thread count, `+N` for a side
     root LP race on N threads while the seats are at their roots, or a HiGHS
-    arm's thread count.  A tree run on HiGHS 1.15.1 (before mip-concurrent
-    #116) recorded a HiGHS arm's one search worker and `all`'s heuristic
-    bursts on N threads (`heuristic_threads`), shown `1+N`.  From its
-    manifest record, else by the rule at the default --workers (a tree whose
-    records lack it, or none `run` made)."""
-    rec = records.get(arm, {})
+    arm's thread count.  From its manifest record, else by the rule at the
+    default --workers (none `run` made).  A HiGHS record from HiGHS 1.15.1
+    (before mip-concurrent #116) searched with one worker, and `all` ran its
+    heuristics on its N threads in bursts, shown `1+N`: its `busy_threads`
+    is 1 or absent, its `heuristic_threads` N or absent.  Today's record
+    always carries `heuristic_threads` 0, so one without it is from 1.15.1."""
+    rec = records.get(arm)
     if arm in RACE_ARMS:
+        rec = rec or {}
         busy = rec.get("busy_threads") or race_threads(
             arm, rec.get("workers", DEFAULT_WORKERS)
         )
         side = rec.get("root_lp_threads", root_lp_threads(arm))
         return f"{busy}+{side}" if side else str(busy)
-    busy = rec.get("busy_threads") or highs_threads(DEFAULT_WORKERS)
-    burst = rec.get("heuristic_threads", 0)
+    if rec is None:
+        return str(highs_threads(DEFAULT_WORKERS))
+    if "heuristic_threads" not in rec:
+        threads = rec.get("threads", highs_threads(DEFAULT_WORKERS))
+        rec = {"busy_threads": 1, "heuristic_threads": threads if arm == "all" else 0}
+    busy, burst = rec.get("busy_threads", 1), rec["heuristic_threads"]
     return f"{busy}+{burst}" if burst else str(busy)
 
 
@@ -1757,9 +1767,11 @@ def print_busy(
     print("\n### Busy threads\n")
     print(
         "Declared: the threads the arm keeps busy (the manifest's `busy_threads`);"
+        " a HiGHS arm's plain count: its threads, its tree search on all of them;"
         " a HiGHS arm's `1+N` (a tree run on HiGHS 1.15.1): one search worker,"
-        " and heuristics on N threads in bursts; a race's `T+N`: T threads, and a side root LP race on N threads while"
-        " its seats are at their roots."
+        " and heuristics on N threads in bursts; a race's `T+N`: T threads,"
+        " and a side root LP race on N threads while its seats are at their"
+        " roots."
         "  Measured, median and minimum over the instances: for a race, its"
         " workers' CPU seconds over its run time (a side root LP race's `+N`"
         " is declared only: its threads' CPU is not counted); for a HiGHS arm, the CPU"

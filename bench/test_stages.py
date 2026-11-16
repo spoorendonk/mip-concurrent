@@ -751,7 +751,8 @@ class Resume(StagesCase):
         # defaults, #116); `all`'s heuristics share them.
         self.assertEqual(arms["all"]["busy_threads"], 10)
         self.assertEqual(arms["vanilla"]["busy_threads"], 10)
-        self.assertNotIn("heuristic_threads", arms["all"])
+        self.assertEqual(arms["all"]["heuristic_threads"], 0)
+        self.assertEqual(arms["vanilla"]["heuristic_threads"], 0)
 
     def test_refuses_a_race_arm_at_another_worker_count(self) -> None:
         self.arms = ("stage1",)
@@ -1059,13 +1060,25 @@ class Hardware(unittest.TestCase):
             record = {"busy_threads": 6, "root_lp_threads": 2}
             self.assertEqual(stages_py.declared_busy({"x-on": record}, "x-on"), "6+2")
         # A HiGHS arm keeps all its threads busy (#116); a tree from HiGHS
-        # 1.15.1 recorded one search worker and `all`'s heuristic bursts.
-        self.assertEqual(stages_py.declared_busy({}, "all"), "10")
-        self.assertEqual(
-            stages_py.declared_busy({"all": {"busy_threads": 6}}, "all"), "6"
-        )
-        old = {"busy_threads": 1, "heuristic_threads": 10}
-        self.assertEqual(stages_py.declared_busy({"all": old}, "all"), "1+10")
+        # 1.15.1 recorded one search worker and `all`'s heuristic bursts, in
+        # each of the record forms it was written in.
+        busy = stages_py.declared_busy
+        self.assertEqual(busy({}, "all"), "10")
+        today = {"threads": 6, "busy_threads": 6, "heuristic_threads": 0}
+        self.assertEqual(busy({"all": today}, "all"), "6")
+        self.assertEqual(busy({"vanilla": today}, "vanilla"), "6")
+        for all_rec, vanilla_rec in (
+            (
+                {"threads": 10, "busy_threads": 1, "heuristic_threads": 10},
+                {"threads": 10, "busy_threads": 1, "heuristic_threads": 0},
+            ),
+            ({"threads": 10, "busy_threads": 1}, {"threads": 10, "busy_threads": 1}),
+            ({"threads": 10}, {"threads": 10}),
+        ):
+            self.assertEqual(busy({"all": all_rec}, "all"), "1+10", all_rec)
+            self.assertEqual(
+                busy({"vanilla": vanilla_rec}, "vanilla"), "1", vanilla_rec
+            )
 
 
 class RootLp(unittest.TestCase):
