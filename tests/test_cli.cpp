@@ -62,6 +62,8 @@ TEST_CASE("parse_args refuses bad input", "[cli]") {
     CHECK_FALSE(parse({}).has_value());
     CHECK_FALSE(parse({"a.mps", "b.mps"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--threads"}).has_value());
+    // A flag is never an option's value: `--log-dir --no-heuristics` lost both.
+    CHECK_FALSE(parse({"m.mps", "--log-dir", "--no-heuristics"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--threads", "0"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--threads", "-1"}).has_value());
     CHECK_FALSE(parse({"m.mps", "--threads", "4x"}).has_value());

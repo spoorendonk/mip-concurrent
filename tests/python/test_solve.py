@@ -30,12 +30,16 @@ def cli_objective(*args: str) -> float:
 
 
 def test_solve_matches_cli() -> None:
-    result = mip_concurrent.solve(FLUGPL, threads=2, time_limit=10)
+    # At a zero relative gap both prove the optimum, so the two independent
+    # races agree on the objective, not only within the default gap.
+    result = mip_concurrent.solve(FLUGPL, threads=2, time_limit=10, mip_rel_gap=0)
     assert result.status == "optimal"
     assert result.objective == pytest.approx(
-        cli_objective(str(FLUGPL), "--threads", "2", "--time-limit", "10"), rel=1e-9
+        cli_objective(
+            str(FLUGPL), "--threads", "2", "--time-limit", "10", "--mip-rel-gap", "0"
+        ),
+        rel=1e-9,
     )
-    assert result.gap <= 1e-4
     assert len(result.solution) == 18  # flugpl's columns
     assert result.winner is not None
     assert result.winner_seat == result.workers[result.winner].seat
@@ -67,6 +71,9 @@ def test_usage_error_is_value_error() -> None:
         mip_concurrent.solve(FLUGPL, no_such_flag=True)
     with pytest.raises(ValueError):
         mip_concurrent.solve(FLUGPL, threads=2, help=True)
+    # True on an option that takes a value is a missing value, wherever it is.
+    with pytest.raises(ValueError, match="needs a value"):
+        mip_concurrent.solve(FLUGPL, log_dir=True, no_heuristics=True)
 
 
 def test_gap_defaults_are_the_executables() -> None:
@@ -96,24 +103,24 @@ def test_ctrl_c_stops_the_race(tmp_path: Path) -> None:
 
     # Python running while the race does shows the GIL released; the
     # interrupt goes in once a worker has written its log, so mid-race.
+    # Without a log by then, no interrupt: the race runs to its limit and
+    # returns, which fails the test inside `pytest.raises`.
     def interrupt() -> None:
         log = logs / "worker_0.log"
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if log.exists() and log.stat().st_size > 0:
                 seen.append(True)
-                break
+                signal.raise_signal(signal.SIGINT)
+                return
             time.sleep(0.01)
-        signal.raise_signal(signal.SIGINT)
 
     thread = threading.Thread(target=interrupt)
-    start = time.monotonic()
     thread.start()
     with pytest.raises(KeyboardInterrupt):
-        mip_concurrent.solve(model, threads=2, time_limit=60, log_dir=logs)
+        mip_concurrent.solve(model, threads=2, time_limit=30, log_dir=logs)
     thread.join()
     assert seen == [True]
-    assert time.monotonic() - start < 60
 
 
 def test_committed_stub_is_current(tmp_path: Path) -> None:

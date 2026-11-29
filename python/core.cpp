@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <expected>
 #include <future>
+#include <optional>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <stdexcept>
@@ -80,7 +81,9 @@ py::dict solve(const std::vector<std::string>& args) {
         throw py::value_error("--help is the executable's; solve() takes no help flag");
     }
     std::stop_source stop;
-    bool interrupted = false;
+    // The handler's exception, taken off this thread while the GIL is held,
+    // so whatever the race then does cannot replace it.
+    std::optional<py::error_already_set> interrupt;
     std::expected<CliRace, std::string> solved;
     {
         const py::gil_scoped_release release;
@@ -90,16 +93,18 @@ py::dict solve(const std::vector<std::string>& args) {
         while (race.wait_for(kSignalPoll) != std::future_status::ready) {
             const py::gil_scoped_acquire acquire;
             if (PyErr_CheckSignals() != 0) {
-                // The exception stays set on this thread while it waits.
-                interrupted = true;
+                interrupt.emplace();
                 stop.request_stop();
                 break;
             }
         }
-        solved = race.get();
+        race.wait();
+        if (!interrupt) {
+            solved = race.get();
+        }
     }
-    if (interrupted) {
-        throw py::error_already_set();
+    if (interrupt) {
+        throw std::move(*interrupt);
     }
     if (!solved) {
         throw std::runtime_error(solved.error());

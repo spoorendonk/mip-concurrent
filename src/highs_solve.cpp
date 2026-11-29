@@ -171,6 +171,10 @@ std::expected<CliRace, std::string> solve_cli(CliArgs cli, std::stop_source stop
             stderr, "mip-concurrent: warning: {} threads on {} physical cores{}", running, cores,
             sides > 0 ? std::format(", {} of them the side root LP race's", sides) : std::string());
     }
+    // A stop during the model's read (Ctrl-C from Python) starts no race.
+    if (stop.stop_requested()) {
+        return std::unexpected("stopped before the race");
+    }
     RaceResult race =
         race_highs(*model, *configs, cli.time_limit_s, std::move(stop), /*exchange=*/true, cli.gaps,
                    cli.bound_sharing, cli.heuristics, cli.dual_confinement);

@@ -91,7 +91,8 @@ def solve(
     ``--threads`` (``None``: the physical cores), and so on.  Every other
     option is a keyword in ``switches``, its flag's name with underscores:
     ``True`` gives a flag alone (``no_heuristics=True`` is
-    ``--no-heuristics``), ``None`` or ``False`` leaves it out, and any other
+    ``--no-heuristics``; on an option that takes a value it is a usage error),
+    ``None`` or ``False`` leaves it out (the default stays), and any other
     value is the flag's argument (``lns_time_limit=3`` is
     ``--lns-time-limit 3``, ``log_dir="logs"`` writes each worker's log there).
 

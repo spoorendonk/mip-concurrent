@@ -325,7 +325,9 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
                             "a --config with 'worker =' seats sets another split",
                             arg));
         }
-        if (i + 1 == args.size()) {
+        // A value is never a flag: a missing one would otherwise take the
+        // next flag as the value (a negative number has a single dash).
+        if (i + 1 == args.size() || args[i + 1].starts_with("--")) {
             return std::unexpected(std::format("{} needs a value", arg));
         }
         if (auto set = set_option(cli, arg, args[++i]); !set) {

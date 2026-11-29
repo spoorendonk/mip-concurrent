@@ -403,8 +403,9 @@ endforeach()
 # build step, so its second compile of HiGHS (position-independent, in a tree
 # of its own) runs under no test timeout, and the ctest case only installs it
 # in a clean venv and runs pytest, in seconds.  The wheel's build reuses the
-# sources fetched and patched above rather than fetching again, and
-# MIP_CONCURRENT_CCACHE reaches it through its own configure.  Built last, so
+# sources fetched and patched above rather than fetching again, and this
+# tree's compilers and MIP_CONCURRENT_CCACHE reach it through its own
+# configure.  Built last, so
 # its compile does not overlap this tree's.  Not under TSan, whose runtime a
 # Python interpreter does not load.
 if(NOT MIP_CONCURRENT_TSAN)
@@ -422,6 +423,8 @@ if(NOT MIP_CONCURRENT_TSAN)
                 -C "cmake.define.FETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS=${mip_heuristics_SOURCE_DIR}"
                 -C "cmake.define.FETCHCONTENT_SOURCE_DIR_HIGHS=${highs_SOURCE_DIR}"
                 -C "cmake.define.MIP_CONCURRENT_CCACHE=${MIP_CONCURRENT_CCACHE}"
+                -C "cmake.define.CMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+                -C "cmake.define.CMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMAND "${CMAKE_COMMAND}" -E touch "${_wheel_dir}/wheel.stamp"
         DEPENDS ${_wheel_sources} "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"

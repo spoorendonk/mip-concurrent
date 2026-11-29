@@ -25,7 +25,8 @@ struct CliRace {
 // portfolio with `--config` on top, the log directory, the model, the threads
 // (`resolve_threads`) less what the memory guard drops, the ablations, then
 // the race, which `stop` ends early.  An unusable portfolio, log directory or
-// model, or no HiGHS seat among the threads, is the error, with nothing run;
+// model, no HiGHS seat among the threads, or a stop before the race starts,
+// is the error, with nothing run;
 // warnings go to stderr as the executable's do.  A race whose every HiGHS
 // worker failed is a result (see `all_mip_workers_failed`).
 std::expected<CliRace, std::string> solve_cli(CliArgs cli, std::stop_source stop);
