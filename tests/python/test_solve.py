@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import inspect
+import math
 import os
-import random
 import signal
 import subprocess
 import sys
@@ -14,11 +14,8 @@ from pathlib import Path
 
 import mip_concurrent
 import pytest
+from common import EXECUTABLE, FLUGPL, write_infeasible, write_market_split
 from mip_concurrent import _core
-
-INSTANCES = Path(os.environ["MIP_CONCURRENT_INSTANCES_DIR"])
-EXECUTABLE = os.environ["MIP_CONCURRENT_EXECUTABLE"]
-FLUGPL = INSTANCES / "flugpl.mps"
 
 
 def cli_objective(*args: str) -> float:
@@ -61,6 +58,38 @@ def test_switches_become_flags(tmp_path: Path) -> None:
     assert (tmp_path / "worker_0.log").stat().st_size > 0
 
 
+def test_infeasible_has_no_solution(tmp_path: Path) -> None:
+    result = mip_concurrent.solve(write_infeasible(tmp_path), threads=2, time_limit=10)
+    assert result.status == "infeasible"
+    assert math.isinf(result.objective)
+    assert result.solution == []
+    assert result.winner is None
+    assert result.winner_seat is None
+
+
+def test_time_limit_keeps_the_best_solution(tmp_path: Path) -> None:
+    # Market split is not solved in a second, at any load.
+    model = tmp_path / "split.lp"
+    write_market_split(model, rows=4, cols=40)
+    result = mip_concurrent.solve(model, threads=2, time_limit=1)
+    assert result.status == "time limit"
+    assert result.run_time < 30
+    assert (result.winner is None) == (result.solution == [])
+
+
+def test_config_is_a_portfolio(tmp_path: Path) -> None:
+    config = tmp_path / "one.cfg"
+    config.write_text("[seat]\npresolve = off\n")
+    result = mip_concurrent.solve(FLUGPL, threads=2, time_limit=10, config=config)
+    assert result.status == "optimal"
+    # One seat, cycled: both workers sit in it.
+    assert len({row.seat for row in result.workers}) == 1
+    bad = tmp_path / "bad.cfg"
+    bad.write_text("[seat]\nno_such_option = 1\n")
+    with pytest.raises(RuntimeError):
+        mip_concurrent.solve(FLUGPL, threads=2, time_limit=5, config=bad)
+
+
 def test_bad_path_raises(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError):
         mip_concurrent.solve(tmp_path / "missing.mps", threads=2, time_limit=5)
@@ -91,22 +120,9 @@ def test_gap_defaults_are_the_executables() -> None:
     assert parameters["mip_abs_gap"].default == _core.default_mip_abs_gap
 
 
-def market_split(path: Path, rows: int, cols: int) -> None:
-    """Cornuejols and Dawande's market split: hard for branch and bound at
-    any size worth writing, so the race is still running when it is stopped."""
-    rng = random.Random(0)
-    lines = ["Minimize", " obj: x0", "Subject To"]
-    for i in range(rows):
-        a = [rng.randrange(100) for _ in range(cols)]
-        terms = " + ".join(f"{c} x{j}" for j, c in enumerate(a))
-        lines.append(f" c{i}: {terms} = {sum(a) // 2}")
-    lines += ["Binary", " " + " ".join(f"x{j}" for j in range(cols)), "End"]
-    path.write_text("\n".join(lines) + "\n")
-
-
 def test_ctrl_c_stops_the_race(tmp_path: Path) -> None:
     model = tmp_path / "split.lp"
-    market_split(model, rows=4, cols=40)
+    write_market_split(model, rows=4, cols=40)
     logs = tmp_path / "logs"
     seen: list[bool] = []
 
