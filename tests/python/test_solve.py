@@ -67,13 +67,14 @@ def test_infeasible_has_no_solution(tmp_path: Path) -> None:
     assert result.winner_seat is None
 
 
-def test_time_limit_keeps_the_best_solution(tmp_path: Path) -> None:
+def test_time_limit_stops_the_race(tmp_path: Path) -> None:
     # Market split is not solved in a second, at any load.
     model = tmp_path / "split.lp"
     write_market_split(model, rows=4, cols=40)
     result = mip_concurrent.solve(model, threads=2, time_limit=1)
     assert result.status == "time limit"
     assert result.run_time < 30
+    # Whether or not a solution was found, a winner comes with one.
     assert (result.winner is None) == (result.solution == [])
 
 

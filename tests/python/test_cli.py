@@ -39,7 +39,8 @@ def test_solved_race_exits_0_with_its_result_block() -> None:
     assert times == sorted(times)
     objectives = [float(o) for _, o, _ in trace]
     assert objectives == sorted(objectives, reverse=True)  # flugpl minimizes
-    assert objectives[-1] == objective
+    # Within the import margin: a winner's own arithmetic may differ by an ulp.
+    assert objectives[-1] == pytest.approx(objective, rel=1e-9)
 
 
 def test_infeasible_race_exits_0_without_a_winner(tmp_path: Path) -> None:
