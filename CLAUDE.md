@@ -78,6 +78,14 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 - **`python/mip_concurrent/_core.pyi` is generated** by `pybind11-stubgen mip_concurrent._core` at the pinned pybind11 and stubgen versions, and the smoke fails when it is stale: regenerate it in `build/python/venv` (`build/python/venv/bin/python -m pybind11_stubgen mip_concurrent._core -o python`) whenever `python/core.cpp` changes a signature or docstring.
 - `python/core.cpp` lies outside the tidy gate's `src/`, since only the wheel compiles it; format it with the venv's clang-format by hand.
 
+## Documentation Site
+
+- **Sphinx over `docs/`** (MyST, Furo with its defaults, sphinx-autoapi, sphinx-llms-txt, sphinxext-opengraph), on cptp's template; `docs/conf.py` says how. The `docs` dependency group holds the tools: `uv run --only-group docs sphinx-build -W -b html docs build/docs/html`. It serves at https://spoorendonk.dk/mip-concurrent/.
+- **Warning-free is gated**: ctest `docs_build` (label `docs`) runs the build with `-W -E` through `.venv`'s Python, and is unregistered, with a configure warning, when that Python lacks the group. `options_doc` (label `docs`) fails when `docs/options.md`'s help block differs from `mip-concurrent --help`; a new or changed flag refreshes it with `cmake --build build --target mip_concurrent_options_doc_update`.
+- **Pages only include**: `docs/index.md` is the README around the figure marker, `docs/bench/README.md` is `bench/README.md`, the Python reference is autoapi over `python/mip_concurrent` (the committed `.pyi` included). A link from either README to a repository file that is not a page is an absolute GitHub URL.
+- **The landing figure, logos, favicon and link-preview card** are drawn by `docs/figures/make_race.py` from one short race (its docstring has the command: the `figures` group, the test build's wheel, a downloaded MIPLIB instance) and committed; the docs build never runs it. Redrawing changes the figure, so update `docs/index.md`'s captions with it.
+- **Deploying**: `.github/workflows/docs.yml` runs by hand or on a `v*` tag, and both jobs are skipped while the repository is private, since a Pages site is public whatever the repository is. No push trigger on main until spoorendonk/wcp#1231.
+
 ## Testing (Catch2 v3)
 
 - `TEST_CASE("name", "[tag]")` with `[tag]` filters, in `tests/`. Not GoogleTest.
@@ -279,6 +287,8 @@ The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristi
 # not create, dropping the tools.
 uv venv .venv
 uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
+# The docs site's tools, for the docs_build gate (Documentation Site).
+uv pip install --python .venv/bin/python --group docs
 ```
 
 ```clean
