@@ -284,8 +284,8 @@ The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristi
 # Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
 # searches; without it the gates are unregistered and ctest is green having
 # linted nothing.  Made by uv: pre-commit's `uv run` replaces a venv uv did
-# not create, dropping the tools.
-uv venv .venv
+# not create, dropping the tools.  3.10.12 is bench's minimum (configure).
+uv venv --python '>=3.10.12' .venv
 uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
 # The docs site's tools, for the docs_build gate (Documentation Site).
 uv pip install --python .venv/bin/python --group docs
@@ -307,7 +307,7 @@ The first configure clones mip-heuristics, HiGHS and Catch2 (all depth 1), and t
 
 Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --output-on-failure`. `MIP_CONCURRENT_REQUIRE_LINT=ON` turns a missing or wrong-version clang tool into a configure failure instead of a warning; always set it.
 
-**macOS** (arm64, Apple clang, libc++) builds and gates too, given an `nproc` on PATH for the blocks above (coreutils', or the group's shim) and a Python 3.10.12 or later for configure to find (`bench`'s minimum; configure fails without one, and `/usr/bin/python3` is 3.9): `.venv/bin` first on PATH supplies it, as the push gate has it. The README's Build section has a user's steps (Homebrew packages, PATH); keep it in step. Linux stays the reference, and nothing macOS needs may change Linux behaviour. `physical_cores()` and `available_memory_mb()` read `sysctl`/Mach there; the clang-tidy gate sets `SDKROOT` from `xcrun` (the pinned clang-tidy finds libc++'s headers only through it); an analyzer finding that only libc++ produces (its `std::expected` and `std::function` are misread) gets a site `NOLINT` naming that, never a check turned off; a test whose premise is HiGHS's Linux search path checks the premise and, under `__APPLE__` only, skips when it fails. Benchmarks, pinning and TSan are Linux-only.
+**macOS** (arm64, Apple clang, libc++) builds and gates too, given an `nproc` on PATH for the blocks above (coreutils', or the group's shim) and a Python 3.10.12 or later for configure to find (`bench`'s minimum; configure fails without one, and `/usr/bin/python3` is 3.9): `.venv/bin` first on PATH supplies one, as the push gate has it. The README's Build section has a user's steps (Homebrew packages, PATH); keep it in step. Linux stays the reference, and nothing macOS needs may change Linux behaviour. `physical_cores()` and `available_memory_mb()` read `sysctl`/Mach there; the clang-tidy gate sets `SDKROOT` from `xcrun` (the pinned clang-tidy finds libc++'s headers only through it); an analyzer finding that only libc++ produces (its `std::expected` and `std::function` are misread) gets a site `NOLINT` naming that, never a check turned off; a test whose premise is HiGHS's Linux search path checks the premise and, under `__APPLE__` only, skips when it fails. Benchmarks, pinning and TSan are Linux-only.
 
 ThreadSanitizer: `MIP_CONCURRENT_TSAN=ON` instruments every target, HiGHS included, so it needs a build directory of its own. Run the `[race]` tests there after any change to shared state; the push gate does not.
 

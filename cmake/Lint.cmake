@@ -22,8 +22,8 @@
 # clang-tidy 22.1.8; a different major version is a configure-time warning
 # (a hard error when MIP_CONCURRENT_REQUIRE_LINT is ON).
 #
-# Install with:  python3 -m venv .venv && .venv/bin/pip install \
-#                    clang-format==22.1.8 clang-tidy==22.1.8
+# Install with CLAUDE.md's lint-tools block (`uv venv`, then
+# `uv pip install` of clang-format==22.1.8 and clang-tidy==22.1.8).
 # `.venv/bin` is searched first, so that install is picked up automatically.
 
 set(MIP_CONCURRENT_CLANG_TOOLS_VERSION "22"
