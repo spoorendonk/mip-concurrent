@@ -6,6 +6,11 @@
 #
 # A Pages site is public whatever the repository is, so both jobs are skipped
 # while the repository is private: a tag pushed then deploys nothing.
+#
+# Once public, Pages' source must be GitHub Actions, and its `github-pages`
+# environment needs a deployment rule for `v*` tags beside main (as cptp's
+# has): by default only the default branch may deploy, so a tag's deploy job
+# fails the environment's protection rules.
 name: docs
 
 on:
