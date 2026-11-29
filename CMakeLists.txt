@@ -7,6 +7,16 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(MIP_CONCURRENT_INSTALL_GIT_HOOKS
        "Point this checkout's core.hooksPath at the tracked .githooks/" ON)
+# The Python wheel (pyproject.toml) turns the tests off and the module on.
+option(MIP_CONCURRENT_BUILD_TESTS
+       "Build the tests, the lint gates and the Python wheel the tests install" ON)
+option(MIP_CONCURRENT_PYTHON "Build the Python module mip_concurrent._core" OFF)
+# The module is a shared object over the static libraries, HiGHS's included,
+# so every target compiles position-independent.  Set before the fetch, so
+# the dependencies' targets take it.
+if(MIP_CONCURRENT_PYTHON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # The git hooks live in .githooks/ under version control, so a fresh clone gets
 # them for free -- but git only runs hooks from core.hooksPath, which is
@@ -160,13 +170,6 @@ unset(_patch_found)
 unset(_patch_version)
 unset(_patch_version_line)
 
-set(MIP_CONCURRENT_INSTANCES_DIR "${highs_SOURCE_DIR}/check/instances")
-if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
-    message(FATAL_ERROR
-        "HiGHS's bundled instances were not found at '${MIP_CONCURRENT_INSTANCES_DIR}'; "
-        "the tests read them from there.")
-endif()
-
 # The race, its configuration, the command line, the exchange pool and the
 # bound pool, whose headers name no HiGHS type.  The exchange pool builds on mip-heuristics'
 # `SolutionPool` behind a pointer: linked privately, so no HiGHS or
@@ -240,6 +243,8 @@ add_library(mip_concurrent_highs STATIC
     src/highs_root_lp_race.cpp
     src/highs_root_lp_race.h
     src/highs_run.h
+    src/highs_solve.cpp
+    src/highs_solve.h
     src/highs_worker.cpp
     src/highs_worker.h
 )
@@ -264,7 +269,35 @@ foreach(_target mip_concurrent_highs mip-concurrent mip_concurrent_pool_bench
     endif()
 endforeach()
 
+# --- Python module ---
+# `mip_concurrent._core`, the command line's race (`solve_cli`) for the
+# package in python/mip_concurrent.  pybind11 comes from the wheel's build
+# requirements.  Installed as component `python` alone, which the wheel
+# installs, so the dependencies' install rules stay out of it.
+if(MIP_CONCURRENT_PYTHON)
+    find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+    find_package(pybind11 CONFIG REQUIRED)
+    pybind11_add_module(_core python/core.cpp)
+    target_link_libraries(_core PRIVATE mip_concurrent_highs)
+    set_target_properties(_core PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(_core PRIVATE -Werror=unused-result -Werror=switch)
+    endif()
+    install(TARGETS _core LIBRARY DESTINATION mip_concurrent COMPONENT python)
+endif()
+
+if(NOT MIP_CONCURRENT_BUILD_TESTS)
+    return()
+endif()
+
 # --- Tests ---
+set(MIP_CONCURRENT_INSTANCES_DIR "${highs_SOURCE_DIR}/check/instances")
+if(NOT EXISTS "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
+    message(FATAL_ERROR
+        "HiGHS's bundled instances were not found at '${MIP_CONCURRENT_INSTANCES_DIR}'; "
+        "the tests read them from there.")
+endif()
+
 FetchContent_Declare(Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
     GIT_TAG v3.7.1
@@ -365,5 +398,44 @@ foreach(_case DryRun Failures Resume RunFailure Hardware RootLp Lock Scoring Rac
         SKIP_REGULAR_EXPRESSION "OK \\(skipped="
         ENVIRONMENT "STAGES_BUILD_DIR=${CMAKE_BINARY_DIR};STAGES_INSTANCES_DIR=${MIP_CONCURRENT_INSTANCES_DIR}")
 endforeach()
+
+# The Python module's smoke (tests/python): the wheel is built here, in the
+# build step, so its second compile of HiGHS (position-independent, in a tree
+# of its own) runs under no test timeout, and the ctest case only installs it
+# in a clean venv and runs pytest, in seconds.  The wheel's build reuses the
+# sources fetched and patched above rather than fetching again, and
+# MIP_CONCURRENT_CCACHE reaches it through its own configure.  Built last, so
+# its compile does not overlap this tree's.  Not under TSan, whose runtime a
+# Python interpreter does not load.
+if(NOT MIP_CONCURRENT_TSAN)
+    find_program(UV_EXECUTABLE uv REQUIRED)
+    set(_wheel_dir "${CMAKE_BINARY_DIR}/python")
+    file(GLOB_RECURSE _wheel_sources CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/python/*"
+         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/highs_patch/*")
+    add_custom_command(
+        OUTPUT "${_wheel_dir}/wheel.stamp"
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_wheel_dir}/dist"
+        COMMAND "${UV_EXECUTABLE}" build --wheel --quiet --python "${Python3_EXECUTABLE}"
+                --out-dir "${_wheel_dir}/dist"
+                -C "build-dir=${_wheel_dir}/build"
+                -C "cmake.define.FETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS=${mip_heuristics_SOURCE_DIR}"
+                -C "cmake.define.FETCHCONTENT_SOURCE_DIR_HIGHS=${highs_SOURCE_DIR}"
+                -C "cmake.define.MIP_CONCURRENT_CCACHE=${MIP_CONCURRENT_CCACHE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_wheel_dir}/wheel.stamp"
+        DEPENDS ${_wheel_sources} "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml"
+        COMMENT "Building the Python wheel"
+        VERBATIM)
+    add_custom_target(mip_concurrent_wheel ALL DEPENDS "${_wheel_dir}/wheel.stamp")
+    add_dependencies(mip_concurrent_wheel mip-concurrent mip_concurrent_tests)
+    add_test(NAME python_smoke
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/python/smoke.py"
+                --uv "${UV_EXECUTABLE}" --dist "${_wheel_dir}/dist" --venv "${_wheel_dir}/venv"
+                --executable "$<TARGET_FILE:mip-concurrent>"
+                --instances "${MIP_CONCURRENT_INSTANCES_DIR}")
+    set_tests_properties(python_smoke PROPERTIES LABELS python TIMEOUT 120)
+endif()
 
 include(cmake/Lint.cmake)

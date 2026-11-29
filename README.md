@@ -18,7 +18,7 @@ cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 ```
 
-The build fetches [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) at a pinned commit, which in turn fetches and patches HiGHS v1.16.0; this repository's own HiGHS patch (`cmake/highs_patch/apply_patch.cmake`) runs after mip-heuristics' in the same step, and a patched binary's log header says `mip-concurrent patch version N active`. The first configure clones both (plus Catch2), and the first build compiles all of HiGHS: about a minute and a half on 32 threads. Install [ccache](https://ccache.dev): the build uses it for every target, HiGHS's included, when it is on PATH (`-DMIP_CONCURRENT_CCACHE=OFF` turns it off for all of them), and a clean rebuild with a warm cache takes about 15 s. The cache hits only for the same absolute checkout path; for a second worktree or clone, set ccache's `base_dir` to a directory above both. The tests read HiGHS's bundled instances from the fetched tree.
+The build fetches [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) at a pinned commit, which in turn fetches and patches HiGHS v1.16.0; this repository's own HiGHS patch (`cmake/highs_patch/apply_patch.cmake`) runs after mip-heuristics' in the same step, and a patched binary's log header says `mip-concurrent patch version N active`. The first configure clones both (plus Catch2), and the first build compiles all of HiGHS: about a minute and a half on 32 threads. Install [ccache](https://ccache.dev): the build uses it for every target, HiGHS's included, when it is on PATH (`-DMIP_CONCURRENT_CCACHE=OFF` turns it off for all of them), and a clean rebuild with a warm cache takes about 15 s. The cache hits only for the same absolute checkout path; for a second worktree or clone, set ccache's `base_dir` to a directory above both. The tests read HiGHS's bundled instances from the fetched tree. The build also builds the Python wheel (below) with [uv](https://docs.astral.sh/uv/), a second, position-independent compile of HiGHS in `build/python`, which the `python_smoke` test installs in a clean venv; `-DMIP_CONCURRENT_BUILD_TESTS=OFF` builds the executable alone.
 
 mip-heuristics is fetched shallowly through a tag (`MIP_HEURISTICS_TAG` in `CMakeLists.txt`), and configure checks that it is the pinned commit (`MIP_HEURISTICS_SHA`). To move to a newer mip-heuristics, tag a commit on its main, set both to that tag and its full commit SHA, and rebuild from a clean tree.
 
@@ -32,6 +32,27 @@ mip-concurrent <model> [--time-limit s] [--threads t] [--seed s] [--memory-limit
 ```
 
 Races `t` single-threaded workers on the model, the first `t` entries of a portfolio's priority list (below): HiGHS seats, LNS workers and LocalMIP workers. `t` defaults to the machine's physical cores, and a `t` above them draws a warning. A memory guard then drops trailing entries until the threads fit (below). The race stops when a worker proves the model optimal, infeasible or unbounded, when the best shared solution and the best proven dual bound are within the race's gap (`--mip-rel-gap`, default 1e-4, and `--mip-abs-gap`, default 1e-6, HiGHS's own options and defaults, held race-wide), at the wall-clock limit, or when every HiGHS worker has returned (LNS, LocalMIP and FJ workers, below, run until the race stops). It prints each worker's seat, status, primal and dual bound, run time and exchange counts (solutions published, imported, and imported but rejected), then the race's status and why it stopped, the objective of the best solution (re-checked against the model), the best dual bound, the gap, whether the exchange was on, and the worker whose solution it is. `--no-solution-exchange` is the paper's ablation without solution exchange (Table 2, #68): every worker still publishes to the pool, which stays the race's record (its best is the result, its gap check stops the race, and bounds shared rest on its incumbents), but none reads it: HiGHS imports no solution and no cutoff, LocalMIP and FJ restart from their own best, FJ turning to LocalMIP once it found a solution itself. Each LNS entry becomes a seat with the first HiGHS seat's (`default`) settings, so `--threads 10` still races ten threads. `--no-bound-sharing` (alias `--no-bound-exchange`) is the ablation without bound exchange, below, and `--no-exchange` is both at once. `--no-heuristics` drops the LocalMIP and FJ entries among the `t`, so fewer threads run; the LNS workers stay. A worker that ends infeasible after importing a solution has proved that solution optimal, as in SCIP's concurrent mode. Proofs and dual bounds count only from workers at the race's feasibility tolerance, the loosest any seat runs with: a seat configured tighter can call infeasible, or prove optimal, what the race's tolerance improves on. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one HiGHS worker ended without an error, 1 when every HiGHS worker failed or the model or config could not be used, and 2 for a usage error.
+
+### Use from Python
+
+```bash
+pip install git+https://github.com/spoorendonk/mip-concurrent
+```
+
+This builds the module from source, HiGHS included (CMake 3.25+ and a C++23 compiler, as above; a few minutes). It is the executable's race, one call:
+
+```python
+import mip_concurrent
+
+result = mip_concurrent.solve(
+    "model.mps", time_limit=60, threads=10, no_heuristics=True
+)
+print(result.status, result.objective, result.gap, result.winner_seat)
+for row in result.workers:
+    print(row.worker, row.seat, row.status, row.primal_bound, row.dual_bound)
+```
+
+`solve` takes the model's path and the executable's options with its defaults: `time_limit`, `threads`, `seed`, `config`, `mip_rel_gap` and `mip_abs_gap` by name, and every other flag as a keyword with underscores (`True` passes a flag, `lns_time_limit=3` passes `--lns-time-limit 3`, `log_dir=` writes the worker logs). It returns a `Result`: the race's status and why it stopped, the objective, best dual bound and gap, the solution vector (one value per column) and the worker that found it, and one `WorkerRow` per worker (seat, status, primal and dual bound, run time, exchange counts, and a failed worker's error). An option the executable refuses (its exit status 2) raises `ValueError`; a model, config or log directory it cannot use, `RuntimeError`. The race runs with the GIL released, and Ctrl-C stops it and raises `KeyboardInterrupt`.
 
 ### Portfolio
 

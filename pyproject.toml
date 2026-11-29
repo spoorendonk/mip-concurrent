@@ -1,7 +1,39 @@
-# Holds only tool config; this is not a Python package.  Rule set pinned to
-# match mip-heuristics so scripts move between the repositories unchanged.
+# The Python module (`mip_concurrent`, python/) and the tool config.  The
+# ruff rule set is pinned to match mip-heuristics so scripts move between the
+# repositories unchanged.
+[build-system]
+# pybind11 exactly: the committed python/mip_concurrent/_core.pyi is its
+# stub generator's output for this version's signatures.
+requires = ["scikit-build-core>=0.11", "pybind11==3.1.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "mip-concurrent"
+version = "0.0.0"
+description = "Concurrent MIP solving: diversified HiGHS solvers racing one model, exchanging solutions and bounds"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+
+[tool.scikit-build]
+wheel.packages = ["python/mip_concurrent"]
+install.components = ["python"]
+cmake.build-type = "Release"
+
+[tool.scikit-build.cmake.define]
+MIP_CONCURRENT_PYTHON = "ON"
+MIP_CONCURRENT_BUILD_TESTS = "OFF"
+MIP_CONCURRENT_INSTALL_GIT_HOOKS = "OFF"
+
+# The hooks run ruff through `uv run`, which would otherwise build and
+# install this project, HiGHS and all, into the lint venv.
+[tool.uv]
+package = false
+
 [tool.ruff]
 target-version = "py310"
+# Generated, and checked byte for byte against the generator (tests/python).
+extend-exclude = ["python/mip_concurrent/_core.pyi"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "SIM", "BLE", "PLW", "RUF", "FURB", "ISC", "EXE"]
