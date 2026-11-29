@@ -395,6 +395,9 @@ fi
 #
 # Skipped when the push changes only documentation: `*.md` other than
 # CLAUDE.md (its blocks are this CI's commands), LICENSE, .gitignore.
+# (mip-concurrent edit) Not skipped for the docs site's sources: anything
+# under docs/, README.md and bench/README.md, which the gate's docs_build
+# builds warning-free and options_doc checks.
 
 #: The test-name prefix of a project's per-source clang-tidy tests.
 TIDY_TESTS='clang_tidy:'
@@ -2235,7 +2238,8 @@ for sha in $(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++'
 	fi
 	CI_CHANGED=$(printf '%s\n' "$pushed" | awk -v sha="$sha" '$1 == sha { print substr($0, length(sha) + 2) }')
 	code=$(printf '%s\n' "$CI_CHANGED" |
-		awk '$0 == "CLAUDE.md" || !($0 == "" || /\.md$/ || $0 == "LICENSE" || $0 == ".gitignore")')
+		awk '$0 == "CLAUDE.md" || $0 == "README.md" || $0 == "bench/README.md" || /^docs\// ||
+			!($0 == "" || /\.md$/ || $0 == "LICENSE" || $0 == ".gitignore")')
 	if [ -z "$code" ]; then
 		err "=== Local CI: skipped for $(printf '%.12s' "$sha"), which changes only documentation ==="
 		continue

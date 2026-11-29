@@ -450,7 +450,7 @@ set(MIP_CONCURRENT_OPTIONS_DOC_ARGS
 add_test(NAME options_doc
     COMMAND ${CMAKE_COMMAND} ${MIP_CONCURRENT_OPTIONS_DOC_ARGS} -DMODE=check
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/options_doc.cmake)
-set_tests_properties(options_doc PROPERTIES LABELS docs)
+set_tests_properties(options_doc PROPERTIES LABELS docs TIMEOUT 120)
 add_custom_target(mip_concurrent_options_doc_update
     COMMAND ${CMAKE_COMMAND} ${MIP_CONCURRENT_OPTIONS_DOC_ARGS} -DMODE=update
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/options_doc.cmake
@@ -462,8 +462,9 @@ add_custom_target(mip_concurrent_options_doc_update
 # docs workflow's build, `-W` included, with `-E` re-reading every page so a
 # warning in one that did not change is not lost to Sphinx's cache.  It needs
 # a Python with the `docs` dependency group, .venv's first (the push gate puts
-# this checkout's on PATH); without one it is skipped with a warning, since
-# the gate installs nothing.
+# this checkout's on PATH); without one, configure fails under
+# MIP_CONCURRENT_REQUIRE_LINT (declared in cmake/Lint.cmake, set by the gate),
+# as a missing lint tool does, and warns otherwise: the gate installs nothing.
 find_program(MIP_CONCURRENT_DOCS_PYTHON NAMES python3 python
     HINTS "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin" NAMES_PER_DIR NO_CACHE)
 if(MIP_CONCURRENT_DOCS_PYTHON)
@@ -475,9 +476,14 @@ if(MIP_CONCURRENT_DOCS_PYTHON AND _docs_python_status EQUAL 0)
     add_test(NAME docs_build
         COMMAND "${MIP_CONCURRENT_DOCS_PYTHON}" -m sphinx -W -E -q -b html
             "${CMAKE_CURRENT_SOURCE_DIR}/docs" "${CMAKE_CURRENT_BINARY_DIR}/docs/html")
-    set_tests_properties(docs_build PROPERTIES LABELS docs)
+    set_tests_properties(docs_build PROPERTIES LABELS docs TIMEOUT 120)
 else()
-    message(WARNING "No Python with the docs group found: docs_build is not "
+    if(MIP_CONCURRENT_REQUIRE_LINT)
+        set(_docs_python_severity FATAL_ERROR)
+    else()
+        set(_docs_python_severity WARNING)
+    endif()
+    message(${_docs_python_severity} "No Python with the docs group found: docs_build is not "
                     "registered, so the gate skips the Sphinx build of docs/. "
                     "Install the group with: "
                     "uv pip install --python .venv/bin/python --group docs")

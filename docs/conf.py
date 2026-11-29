@@ -117,6 +117,8 @@ ogp_image_alt = (
     "A race of eight HiGHS seats on one MIP: each seat's best objective over time, "
     "falling in steps as the seats import each other's solutions."
 )
+# The card is the committed PNG; no generated social cards (they need matplotlib).
+ogp_social_cards = {"enable": False}
 ogp_custom_meta_tags = (
     f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
     f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',

@@ -7,6 +7,8 @@ Highs.log
 # `uv run` in the pre-commit hook writes one; this is not a Python package.
 uv.lock
 bench/results/
+# sphinx-autoapi's generated pages, left behind by an interrupted docs build.
+docs/autoapi/
 
 # Local agent tooling
 .claude/*

@@ -13,13 +13,16 @@ a new incumbent of that seat, `X` (HiGHS's user solution) one it imported
 from the race's pool. It writes, next to itself, `race-light.svg` and
 `race-dark.svg` (the landing page's figure, one per Furo colour mode: each
 seat's best objective over time, imports marked, the race's best drawn
-thick), `logo-light.svg` and `logo-dark.svg` (the sidebar logo: the race's
-best cut out of the figure), `favicon.svg`, and `race-card.png` (the light
+thick), `logo-light.svg` and `logo-dark.svg` (the sidebar logo: the figure's
+race's best, stylised as the fixed LOGO_STEPS, so not drawn from the run),
+`favicon.svg`, and `race-card.png` (the light
 figure on a white card, the image a link to the site shows on LinkedIn and
 elsewhere, which do not render SVG). The docs build uses the committed files
 and never runs this script; the captions in docs/index.md describe them.
 
 A race is not deterministic, so every run draws a slightly different figure.
+It assumes what INSTANCE gives: a minimisation, and display lines whose node
+and queue counts HiGHS prints as plain numbers.
 Each seat's log times run from its own start, and the seats start together
 to within milliseconds, so the figure puts them on one clock.
 """
