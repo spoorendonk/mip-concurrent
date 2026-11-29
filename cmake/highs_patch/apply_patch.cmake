@@ -1061,9 +1061,11 @@ bool HighsMipSolverData::importExternalSolution(
 ]=])
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
         "the external exchange definitions")
-    set(_anchor "  assert(!mipsolver.submip);\n  HighsCallback* callback = mipsolver.callback_;\n")
+    # Upstream text: queryExternalSolution's callback lines, after its assert
+    # and after mip-heuristics' long-lived drain (#332) where the pin has one.
+    set(_anchor "  HighsCallback* callback = mipsolver.callback_;\n  const bool use_callback =\n")
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
-        "  assert(!mipsolver.submip);\n  pollExternalExchange();  // mip-concurrent #15/#16\n  HighsCallback* callback = mipsolver.callback_;\n"
+        "  pollExternalExchange();  // mip-concurrent #15/#16\n${_anchor}"
         "the poll in queryExternalSolution")
     mc_replace_once(MIP_DATA_CONTENT "  bool allow_try_again = true;\n"
         "  // mip-concurrent #16/#61: no repair LP for an external solution, unless asked.\n  bool allow_try_again =\n      !external_import ||\n      mipsolver.callback_->external_exchange.repair_imports;\n"
@@ -1783,8 +1785,7 @@ void HighsMipSolverData::exchangeRootBounds() {
 ]=])
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}" "${_defs}${_anchor}"
         "the root's bound exchange definition")
-    # Upstream text: the line after queryExternalSolution's assert, below the
-    # #15 poll.
+    # Upstream text: queryExternalSolution's callback line, below the #15 poll.
     set(_anchor "  HighsCallback* callback = mipsolver.callback_;\n")
     mc_replace_once(MIP_DATA_CONTENT "${_anchor}"
         "  // mip-concurrent #45: bounds at the root's query points.\n  if (external_solution_query_origin >=\n          kExternalMipSolutionQueryOriginEvaluateRootNode0 &&\n      external_solution_query_origin <=\n          kExternalMipSolutionQueryOriginEvaluateRootNode4)\n    exchangeRootBounds();\n${_anchor}"
