@@ -109,6 +109,14 @@ py::dict solve(const std::vector<std::string>& args) {
     if (!solved) {
         throw std::runtime_error(solved.error());
     }
+    // The executable's exit status 1 with a table: here the first error.
+    if (mip_concurrent::all_mip_workers_failed(solved->configs, solved->race.workers)) {
+        for (const mip_concurrent::WorkerResult& r : solved->race.workers) {
+            if (r.kind == mip_concurrent::WorkerKind::kMip) {
+                throw std::runtime_error("every HiGHS worker failed: " + r.detail);
+            }
+        }
+    }
     return result_dict(*solved);
 }
 

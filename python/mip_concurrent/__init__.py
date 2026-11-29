@@ -47,8 +47,7 @@ class Result:
 
     status: str
     """``optimal``, ``infeasible``, ``unbounded``, ``unbounded or infeasible``,
-    ``time limit``, ``interrupted`` or ``error`` (every HiGHS worker failed: see
-    the rows' ``detail``)."""
+    ``time limit`` or ``interrupted``."""
     reason: str
     """Why the race stopped, e.g. ``gap limit reached``."""
     objective: float
@@ -97,13 +96,16 @@ def solve(
     ``--lns-time-limit 3``, ``log_dir="logs"`` writes each worker's log there).
 
     The GIL is released while the race runs; Ctrl-C stops it and raises
-    :class:`KeyboardInterrupt`.
+    :class:`KeyboardInterrupt` (during the model's read, once the read ends).
 
     Raises:
         ValueError: an option the executable refuses (its exit status 2).
-        RuntimeError: a model, config or log directory that cannot be used.
+        RuntimeError: a model, config or log directory that cannot be used,
+            or a race whose every HiGHS worker failed (its exit status 1).
     """
-    args = [os.fspath(model_path), "--seed", str(seed)]
+    path = os.fspath(model_path)
+    # A leading dash would read as a flag.
+    args = ["./" + path if path.startswith("-") else path, "--seed", str(seed)]
     args += ["--mip-rel-gap", repr(float(mip_rel_gap))]
     args += ["--mip-abs-gap", repr(float(mip_abs_gap))]
     if time_limit is not None:

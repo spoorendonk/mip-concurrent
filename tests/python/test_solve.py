@@ -66,6 +66,15 @@ def test_bad_path_raises(tmp_path: Path) -> None:
         mip_concurrent.solve(tmp_path / "missing.mps", threads=2, time_limit=5)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only directory")
+def test_every_seat_failing_raises(tmp_path: Path) -> None:
+    # The directory exists, so the race starts; no seat can open its log.
+    logs = tmp_path / "logs"
+    logs.mkdir(mode=0o500)
+    with pytest.raises(RuntimeError, match="every HiGHS worker failed"):
+        mip_concurrent.solve(FLUGPL, threads=2, time_limit=5, log_dir=logs)
+
+
 def test_usage_error_is_value_error() -> None:
     with pytest.raises(ValueError, match="no-such-flag"):
         mip_concurrent.solve(FLUGPL, no_such_flag=True)
