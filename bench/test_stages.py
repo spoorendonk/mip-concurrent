@@ -532,6 +532,25 @@ class DryRun(StagesCase):
         self.assertFails(proc, "10 of 10 instances not found")
         self.assertIn("csched007", proc.stderr)
 
+    def test_hard25_suite_runs_at_sixteen_threads(self) -> None:
+        # The suite's arms, seed, limit and workers, unless named: the race
+        # and the HiGHS arm at 16 threads, 600 s.
+        args = self.run_args("--dry-run", "--suite", "hard25")
+        i = args.index("--seeds")
+        del args[i : i + 2]
+        i = args.index("--arms")
+        del args[i : i + 1 + len(self.arms)]
+        proc = stages(*args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("arms   vanilla stage4", proc.stdout)
+        self.assertIn("races  14 workers", proc.stdout)
+        self.assertIn("--threads 16 --seed 0", proc.stdout)
+        self.assertIn("--time-limit 600 ", proc.stdout)
+        self.assertEqual(proc.stdout.count("$ "), 2 * 2)
+        proc = stages(*args, "--workers", "2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("races  2 workers", proc.stdout)
+
     def test_lists_are_held_apart(self) -> None:
         # MIPFEAS instances (each has the benchmark's reference objective):
         # the feature list's ten on no other list, the tuning list's eleven
@@ -560,6 +579,11 @@ class DryRun(StagesCase):
         self.assertLessEqual(set(smoke) | set(feature), set(final))
         self.assertFalse(set(final) & set(tuning))
         self.assertLessEqual(set(final), set(mipfeas))
+        # The hard list is drawn from all of MIPFEAS, whatever list holds it.
+        hard25 = names(os.path.join(HERE, "hard25", "instances.txt"))
+        self.assertEqual(len(set(hard25)), len(hard25))
+        self.assertEqual(len(hard25), 25)
+        self.assertLessEqual(set(hard25), set(mipfeas))
 
     def test_finished_instances_are_not_rerun(self) -> None:
         out = os.path.join(self.dir, "out")

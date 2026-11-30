@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""The selection rule of the feature, tuning and final lists, executable.
+"""The selection rule of the feature, tuning, final and hard lists, executable.
 
     bench/select_instances.py feature    the 10 lines of bench/feature/instances.txt
     bench/select_instances.py tuning     the lines of bench/tuning/instances.txt
     bench/select_instances.py final      the 50 lines of bench/final/instances.txt
+    bench/select_instances.py hard25 --headline-logs DIR
+                                         the 25 lines of bench/hard25/instances.txt
 
 The feature and tuning lists are drawn by one rule from the MIPFEAS
 instances (the pinned harness's instances_mipfeas.txt, so the benchmark's
@@ -52,10 +54,23 @@ final run validates on) and passing the common filter, in the order of the
 SHA-256 of FINAL_SALT and the name (a fixed uniform order no Python version
 changes), the first FINAL_DRAWN, at most one per MIPLIB group among them.
 
+The hard list (#124) is the HARD_COUNT MIPFEAS instances with the largest
+vanilla primal integral in mip-heuristics' 600 s headline run, ties by name,
+whatever list they are on: the race's hardest test against stock HiGHS.  The
+integral is the benchmark's (`--formula mipfeas`: 2 for a run that never found
+a solution), computed by the harness's own `mipfeas_integral` against the
+benchmark's z*.  headline/tables.txt has no per-instance integral, so it is
+read from that run's vanilla logs (--headline-logs: the run's
+`bench/results/mipfeas/vanilla/seed0`, gitignored there), and refused unless
+their shifted geometric mean is the one tables.txt reports for vanilla.  The
+list is picked for vanilla's poor showing, so a paired ratio on it leans
+towards the challenger.
+
 Sources: the harness's mipfeas_optimal_objective.csv (MIPLIB 2017's
-collection table: columns, group), its headline/tables.txt, and the
-.mps.gz files of the MIPLIB directory (--data-dir, else $MIPLIB_DIR, else
-~/data/miplib).  Reading every model takes a few minutes.
+collection table: columns, group, the benchmark's z*), its
+headline/tables.txt, and the .mps.gz files of the MIPLIB directory
+(--data-dir, else $MIPLIB_DIR, else ~/data/miplib).  Reading every model
+takes a few minutes.
 """
 
 from __future__ import annotations
@@ -114,6 +129,9 @@ BIG_M_RATIO = 1e3
 # The final list's draw: 50 instances with the smoke and feature lists' 20.
 FINAL_SALT = "mip-concurrent final"
 FINAL_DRAWN = 30
+# The hard list: its length, and the headline run's time limit.
+HARD_COUNT = 25
+HEADLINE_LIMIT = 600.0
 
 
 def gap(row: dict, arm: str, t: int) -> float | None:
@@ -307,7 +325,8 @@ def headline(path: str) -> dict[str, dict]:
 
 
 def miplib(path: str) -> dict[str, dict]:
-    """Columns, binaries, integers, continuous, rows and group, by instance."""
+    """Columns, binaries, integers, continuous, rows, group and the benchmark's
+    z* (None for an infeasible instance), by instance."""
     with open(path, newline="") as f:
         rows = list(csv.reader(f))[1:]
     return {
@@ -318,9 +337,55 @@ def miplib(path: str) -> dict[str, dict]:
             "continuous": int(r[5]),
             "rows": int(r[6]),
             "group": r[9],
+            "objective": number(r[10]),
         }
         for r in rows
     }
+
+
+def number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def headline_sgm(path: str, arm: str) -> str:
+    """The SGM of `arm`'s primal integral that headline/tables.txt reports
+    for the full set, as printed."""
+    with open(path) as f:
+        section = f.read().split("## mipfeas Headline Metrics", 1)[1]
+    for line in section.splitlines():
+        tok = line.split()
+        if tok and tok[0] == arm:
+            return tok[1]
+    raise ValueError(f"{path}: no {arm} row in the headline metrics")
+
+
+def hard(harness: str, logs: str, names_: list[str], table: dict) -> list[tuple]:
+    """(name, vanilla primal integral) of every instance in `names_`, largest
+    first, ties by name, from the headline run's vanilla logs in `logs`,
+    scored by the harness's own functions; dies unless their SGM is the one
+    headline/tables.txt reports."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, harness)
+    import parse_highs_log as ph
+
+    pis = {
+        n: ph.parse_log_file(os.path.join(logs, f"{n}.log")).mipfeas_integral(
+            HEADLINE_LIMIT, table[n]["objective"]
+        )
+        for n in names_
+    }
+    s = ph.MIPFEAS_SHIFT
+    sgm = math.exp(sum(math.log(p + s) for p in pis.values()) / len(pis)) - s
+    want = headline_sgm(os.path.join(harness, "headline", "tables.txt"), "vanilla")
+    if f"{sgm:.6f}" != want:
+        sys.exit(
+            f"{logs}: vanilla's SGM is {sgm:.6f}, the headline run's {want}: "
+            "not that run's logs"
+        )
+    return sorted(pis.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
 def scan(path: str) -> dict[str, int]:
@@ -412,13 +477,32 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("list", choices=("feature", "tuning", "final"))
+    p.add_argument("list", choices=("feature", "tuning", "final", "hard25"))
     p.add_argument("--harness", default=HARNESS, help="the pinned harness's bench/")
     p.add_argument(
         "--data-dir",
         default=os.environ.get("MIPLIB_DIR", os.path.expanduser("~/data/miplib")),
     )
+    p.add_argument(
+        "--headline-logs",
+        help="hard25: the headline run's vanilla logs "
+        "(its bench/results/mipfeas/vanilla/seed0)",
+    )
     args = p.parse_args()
+    if args.list == "hard25":
+        if not args.headline_logs:
+            p.error("hard25 needs --headline-logs")
+        table = miplib(os.path.join(args.harness, "mipfeas_optimal_objective.csv"))
+        mipfeas = names(os.path.join(args.harness, "instances_mipfeas.txt"))
+        ranked = hard(args.harness, args.headline_logs, mipfeas, table)
+        picks = ranked[:HARD_COUNT]
+        width = max(len(n) for n, _ in picks) + 2
+        for rank, (n, pi) in enumerate(picks, 1):
+            print(f"{n:<{width}}# {rank:2}  vanilla PI {pi:.6f}")
+        # A MIPFEAS instance always has a z*, so 2 is no solution in 600 s.
+        none = sum(pi == 2.0 for _, pi in picks)
+        print(f"{none} of {HARD_COUNT} without a vanilla solution", file=sys.stderr)
+        return
     lists = {
         k: names(os.path.join(HERE, k, "instances.txt"))
         for k in ("smoke", "feature", "tuning")

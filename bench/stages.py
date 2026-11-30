@@ -16,13 +16,16 @@ the harness's own `SolveResult`, so every arm is scored by the same harness
 functions.  `<stage>-aa` repeats a stage's main arm from the same binary
 under a second label: the A/A control.
 
-Three suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
+Four suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
 at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
 bench/feature/instances.txt, chosen for the property each feature needs, at
-the same limit and seeds; and `final`, the 50 instances of
+the same limit and seeds; `final`, the 50 instances of
 bench/final/instances.txt (both lists and 30 drawn from MIPFEAS) at the same
 limit, seeds 0-2, each stage's main arm, Stage 1's ablations, Stage 4's
-bound-sharing ablation and A/A twin, run once at the last stage.
+bound-sharing ablation and A/A twin, run once at the last stage; and
+`hard25`, the 25 instances of bench/hard25/instances.txt (the MIPFEAS
+instances stock HiGHS did worst on) at 600 s, seed 0, `vanilla` against
+`stage4` at 16 threads (14 workers).
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -257,6 +260,18 @@ SUITES = {
             "stage4-aa",
             "stage4-nobounds",
         ],
+    },
+    # The hard run (#124, in place of the final run): the race against stock
+    # HiGHS at equal threads on the 25 MIPFEAS instances vanilla did worst on
+    # in mip-heuristics' 600 s headline run, at that run's limit and its 16
+    # threads (14 workers + LocalMIP and FJ; the race's seats single-threaded).
+    "hard25": {
+        "instances": os.path.join(REPO, "bench", "hard25", "instances.txt"),
+        "time_limit": 600.0,
+        "output": os.path.join(REPO, "bench", "results", "hard25"),
+        "seeds": [0],
+        "arms": ["vanilla", "stage4"],
+        "workers": 14,
     },
 }
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
@@ -2209,7 +2224,9 @@ def main() -> None:
             default="smoke",
             help="smoke: bench/smoke/instances.txt at 60 s; feature: "
             "bench/feature/instances.txt at 60 s; final: the 50 instances of "
-            "bench/final/instances.txt at 60 s and seeds 0-2, #81's ten arms (default: %(default)s)",
+            "bench/final/instances.txt at 60 s and seeds 0-2, #81's ten arms; "
+            "hard25: bench/hard25/instances.txt at 600 s, seed 0, vanilla and "
+            "stage4, 14 workers (default: %(default)s)",
         )
         s.add_argument("--output", help="results tree (default: the suite's)")
         s.add_argument(
@@ -2243,9 +2260,9 @@ def main() -> None:
     run.add_argument(
         "--workers",
         type=int,
-        default=DEFAULT_WORKERS,
         help="HiGHS workers per race; the default race adds LocalMIP and FJ, and the HiGHS "
-        "arms run with that many threads (default: %(default)s)",
+        f"arms run with that many threads (default: the suite's; {DEFAULT_WORKERS}, "
+        f"hard25 {SUITES['hard25']['workers']})",
     )
     run.add_argument(
         "--jobs",
@@ -2322,6 +2339,8 @@ def main() -> None:
         args.seeds = list(dict.fromkeys(args.seeds or suite["seeds"]))
         args.arms_named = args.arms is not None
         args.arms = args.arms or suite["arms"]
+        if args.workers is None:
+            args.workers = suite.get("workers", DEFAULT_WORKERS)
         # Taken before anything is read from the tree, so a run that waited
         # sees what the previous holder finished.
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:

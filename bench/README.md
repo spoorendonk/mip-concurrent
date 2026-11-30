@@ -158,6 +158,15 @@ bench/stages.py report --suite final                               # plus bench/
 
 Every solve runs alone at W + 2 = 10 threads (the load rule below) and at most to its 60 s limit, so the campaign is at most 10 arms × 50 instances × 3 seeds × 60 s = 25 h of wall time, about 250 core-hours at 10 threads, less where solves finish early (proofs, the feature list's quick ones). A window's budget is its length minus one run's worst case, 1.5 × 60 s + 120 s = 210 s (see below). The first window's `runner/*.out` and log timestamps give the actual rate.
 
+## The hard run
+
+One question, asked in place of the staged final run (#124): does the race beat stock HiGHS at equal threads on hard MIPFEAS instances? [`hard25/instances.txt`](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/hard25/instances.txt) holds the 25 MIPFEAS instances with the largest vanilla primal integral in mip-heuristics' 600 s headline run, ties by name; 23 of them had no vanilla solution there. `bench/select_instances.py hard25 --headline-logs <dir>` prints it from that run's vanilla logs, which it refuses unless their primal-integral SGM is the one the headline's `tables.txt` reports. `--suite hard25` runs `vanilla` against `stage4` at that run's 16 threads (`--workers 14`: HiGHS's `threads=16`, and the race's first 16 portfolio entries, single-threaded seats), 600 s, seed 0, one solve at a time. That is 25 × 2 × 600 s ≈ 8.3 h, run as five chunks of five instances (`--instances <chunk>`) into one tree, each under two hours. The list was picked for vanilla's poor showing, so a paired ratio on it leans towards the race; only a full-set run removes that bias.
+
+```bash
+bench/stages.py run --suite hard25 --pin --instances <chunk> --output <tree>
+bench/stages.py report --suite hard25 --output <tree> --reference vanilla --pairs stage4/vanilla
+```
+
 ## What `run` does
 
 0. **Checks** every binary, the MIPLIB directory and the instance list, using the harness's own `check_binary`, `resolve_data_dir` and `find_instance_file`, before anything is staged. `--dry-run` stops here and prints one harness command per pending instance and one race command per pending race.
