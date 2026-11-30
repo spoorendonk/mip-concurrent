@@ -25,7 +25,7 @@ limit, seeds 0-2, each stage's main arm, Stage 1's ablations, Stage 4's
 bound-sharing ablation and A/A twin, run once at the last stage; and
 `hard25`, the 25 instances of bench/hard25/instances.txt (the MIPFEAS
 instances stock HiGHS did worst on) at 600 s, seed 0, `vanilla` against
-`stage4` at 16 threads (14 workers).
+`stage4` at 16 threads (`--workers 14`).
 
 Before the first solve `run` checks every binary, the MIPLIB directory and
 the instance list, then stages the binaries and the harness at the pinned
@@ -264,7 +264,8 @@ SUITES = {
     # The hard run (#124, in place of the final run): the race against stock
     # HiGHS at equal threads on the 25 MIPFEAS instances vanilla did worst on
     # in mip-heuristics' 600 s headline run, at that run's limit and its 16
-    # threads (14 workers + LocalMIP and FJ; the race's seats single-threaded).
+    # threads (`--workers 14`: HiGHS's `threads`, and the race's first 16
+    # portfolio entries, its seats single-threaded).
     "hard25": {
         "instances": os.path.join(REPO, "bench", "hard25", "instances.txt"),
         "time_limit": 600.0,
@@ -2246,7 +2247,8 @@ def main() -> None:
         nargs="+",
         choices=ARMS,
         help=f"default: the suite's; smoke and feature {' '.join(SUITES['smoke']['arms'])}, "
-        f"final {' '.join(SUITES['final']['arms'])}; an earlier stage's arms only from "
+        f"final {' '.join(SUITES['final']['arms'])}, "
+        f"hard25 {' '.join(SUITES['hard25']['arms'])}; an earlier stage's arms only from "
         "that stage's build (--build-dir), named here",
     )
     run.add_argument(
@@ -2255,7 +2257,8 @@ def main() -> None:
         nargs="+",
         help="interleaved per instance (default: the suite's; smoke and feature "
         f"{' '.join(map(str, SUITES['smoke']['seeds']))}, "
-        f"final {' '.join(map(str, SUITES['final']['seeds']))})",
+        f"final {' '.join(map(str, SUITES['final']['seeds']))}, "
+        f"hard25 {' '.join(map(str, SUITES['hard25']['seeds']))})",
     )
     run.add_argument(
         "--workers",

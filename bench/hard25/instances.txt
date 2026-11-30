@@ -8,7 +8,8 @@
 # headline run's vanilla logs>`) the lines below are.  In short: the largest
 # vanilla primal integral (`--formula mipfeas`) in mip-heuristics' 600 s
 # headline run (233 instances, 16 threads, HiGHS 1.15.1, seed 0), ties by
-# name.  23 of the 25 had no vanilla solution in 600 s (integral 2).
+# name.  23 of the 25 had no vanilla solution within 600 s (integral 2):
+# 22 found none at all, ns1644855 its first at 600.1 s, past the limit.
 #
 # Selection caveat: these were picked because vanilla did badly on them, in
 # another run and version, so a paired ratio here leans towards the

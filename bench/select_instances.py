@@ -499,9 +499,14 @@ def main() -> None:
         width = max(len(n) for n, _ in picks) + 2
         for rank, (n, pi) in enumerate(picks, 1):
             print(f"{n:<{width}}# {rank:2}  vanilla PI {pi:.6f}")
-        # A MIPFEAS instance always has a z*, so 2 is no solution in 600 s.
+        # A MIPFEAS instance always has a z*, so 2 is no solution within the
+        # limit (a run may still find one just past it).
         none = sum(pi == 2.0 for _, pi in picks)
-        print(f"{none} of {HARD_COUNT} without a vanilla solution", file=sys.stderr)
+        print(
+            f"{none} of {HARD_COUNT} at integral 2: no vanilla solution within "
+            f"{HEADLINE_LIMIT:g} s",
+            file=sys.stderr,
+        )
         return
     lists = {
         k: names(os.path.join(HERE, k, "instances.txt"))

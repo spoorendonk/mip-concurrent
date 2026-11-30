@@ -544,7 +544,8 @@ class DryRun(StagesCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("arms   vanilla stage4", proc.stdout)
         self.assertIn("races  14 workers", proc.stdout)
-        self.assertIn("--threads 16 --seed 0", proc.stdout)
+        self.assertIn("--threads 16 --seed 0", proc.stdout)  # the race
+        self.assertIn("--threads 16 --skip-existing", proc.stdout)  # HiGHS
         self.assertIn("--time-limit 600 ", proc.stdout)
         self.assertEqual(proc.stdout.count("$ "), 2 * 2)
         proc = stages(*args, "--workers", "2")
