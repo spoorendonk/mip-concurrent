@@ -164,7 +164,7 @@ One question, asked in place of the staged final run (#124): does the race beat 
 
 ```bash
 bench/stages.py run --suite hard25 --pin --instances <chunk> --output <tree>
-bench/stages.py report --suite hard25 --output <tree> --reference vanilla --pairs stage4/vanilla
+bench/stages.py report --suite hard25 --output <tree>   # wins against vanilla, the stage4/vanilla pair
 ```
 
 ## What `run` does

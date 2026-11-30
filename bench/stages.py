@@ -186,6 +186,8 @@ COMPARISONS = (
     ("stage4-rootlp", "stage4"),
     ("stage4-seat2", "stage4"),
     ("stage4-seat4", "stage4"),
+    # The hard run (#124): the race against stock HiGHS.
+    ("stage4", "vanilla"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -273,6 +275,8 @@ SUITES = {
         "seeds": [0],
         "arms": ["vanilla", "stage4"],
         "workers": 14,
+        # `all` is not in the tree: wins count against stock HiGHS.
+        "reference": "vanilla",
     },
 }
 # What `run` stages from the pinned mip-heuristics tree: the harness, and the
@@ -2263,8 +2267,9 @@ def main() -> None:
     run.add_argument(
         "--workers",
         type=int,
-        help="HiGHS workers per race; the default race adds LocalMIP and FJ, and the HiGHS "
-        f"arms run with that many threads (default: the suite's; {DEFAULT_WORKERS}, "
+        help=f"W: a race runs its portfolio's first W + {HEURISTIC_THREADS} entries "
+        f"and a HiGHS arm W + {HEURISTIC_THREADS} threads (default: the suite's; "
+        f"{DEFAULT_WORKERS}, "
         f"hard25 {SUITES['hard25']['workers']})",
     )
     run.add_argument(
@@ -2313,9 +2318,9 @@ def main() -> None:
     )
     report.add_argument(
         "--reference",
-        default="all",
         choices=ARMS,
-        help="the arm wins and losses count against (default: %(default)s)",
+        help="the arm wins and losses count against (default: the suite's; all, "
+        f"hard25 {SUITES['hard25']['reference']})",
     )
     report.add_argument(
         "--pairs",
@@ -2349,6 +2354,7 @@ def main() -> None:
         with bench_lock(None if args.dry_run else args.lock) as lock_fd:
             cmd_run(args, lock_fd)
     else:
+        args.reference = args.reference or suite.get("reference", "all")
         cmd_report(args)
 
 
