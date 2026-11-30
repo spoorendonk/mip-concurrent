@@ -1135,7 +1135,16 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     common = [
         sys.executable,
         os.path.join(staged_bench, "run_benchmark.py"),
-        *(["--binary", staged["all"]] if "all" in staged else []),
+        # The harness refuses a missing --binary even when it runs only
+        # vanilla, and then neither probes nor runs it: vanilla's own path
+        # stands in for it (the hard run, #124).
+        *(
+            ["--binary", staged["all"]]
+            if "all" in staged
+            else ["--binary", staged["vanilla"]]
+            if "vanilla" in staged
+            else []
+        ),
         *(["--vanilla-binary", staged["vanilla"]] if "vanilla" in staged else []),
         "--data-dir",
         data_dir,

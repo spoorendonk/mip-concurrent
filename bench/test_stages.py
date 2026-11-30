@@ -546,6 +546,8 @@ class DryRun(StagesCase):
         self.assertIn("races  14 workers", proc.stdout)
         self.assertIn("--threads 16 --seed 0", proc.stdout)  # the race
         self.assertIn("--threads 16 --skip-existing", proc.stdout)  # HiGHS
+        # Without `all`, the harness still needs a --binary that exists.
+        self.assertIn("run_benchmark.py --binary ", proc.stdout)
         self.assertIn("--time-limit 600 ", proc.stdout)
         self.assertEqual(proc.stdout.count("$ "), 2 * 2)
         proc = stages(*args, "--workers", "2")
