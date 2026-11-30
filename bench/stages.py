@@ -1387,6 +1387,50 @@ def parse_race_log(ph: ModuleType, path: str):
     return r
 
 
+def clip_late_runs(
+    ph: ModuleType, results, tl: float
+) -> list[tuple[str, int, str, float]]:
+    """Read every run that returned past the limit and its grace as cut there.
+
+    The harness clips a run's integral, proof and scored time at the limit,
+    but its win count reads a finished run's final primal bound, which a run
+    that returned late may have improved after the limit (#129: a race's HiGHS
+    seats returned up to 233 s past a 600 s stop).  Such a run's primal bound
+    becomes its last incumbent by the limit, in place, so every table and the
+    per-run CSV read it so.  Its dual bound and gap are left as logged: no
+    table here reads them.  A killed run without a report has no solve time
+    and is not late: the arms table's killed column counts it, and the
+    harness already reads it off its incumbents.  Returns (arm, seed,
+    instance, seconds past the limit) per late run.
+    """
+    late = []
+    for arm, seeds in sorted(results.items()):
+        for seed, runs in sorted(seeds.items()):
+            for inst, r in sorted(runs.items()):
+                if r.solve_time <= tl + ph.MIPFEAS_LIMIT_GRACE_S:
+                    continue
+                late.append((arm, seed, inst, r.solve_time - tl))
+                last = r.last_incumbent_at(tl)
+                r.primal_bound = float("inf") if last is None else last
+    return late
+
+
+def print_late(late: list[tuple[str, int, str, float]], tl: float) -> None:
+    """The runs `clip_late_runs` cut, per arm, with how late each returned."""
+    if not late:
+        return
+    print(f"\n### Late returns ({len(late)})\n")
+    print(
+        f"Runs that returned more than the grace past the {tl:g} s limit; every"
+        " table reads them cut at the limit (primal bound, proof, time).\n"
+    )
+    print(
+        "| arm | seed | instance | returned at [s] | late by [s] |\n|---|---|---|---|---|"
+    )
+    for arm, seed, inst, by in late:
+        print(f"| {arm} | {seed} | {inst} | {tl + by:.1f} | {by:.1f} |")
+
+
 def race_costs(path: str) -> dict[str, float]:
     """A race's costs, keyed as `RACE_COSTS`: its HiGHS workers' cutoff and
     import time as a share of their run time; every worker's whole exchange
@@ -2098,6 +2142,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             results, ar.read_instance_list(args.instances), None
         )
     instances = ar.get_common_instances(results, arms)
+    late = clip_late_runs(ph, results, tl)
     z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
     agg = ar.aggregate_results(results, arms, tl)
     ref = args.reference if args.reference in arms else None
@@ -2107,12 +2152,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         # there.  "opt. found", "opt. proven" and the scored solve time are
         # the harness's.
         t1 = r.time_to_first_feasible
+        gap = ar.score_gap(r, tl, ref_z)
         return {
             "feasible": t1 is not None and t1 < tl + ph.MIPFEAS_LIMIT_GRACE_S,
             "t_first": t1,
             "primal_bound": r.primal_bound,
             "reference": ref_z,
             "primal_integral": round(r.mipfeas_integral(tl, ref_z), 6),
+            "primal_gap": ar.missing_gap() if gap is None else gap,
             "opt_found": ar.opt_found(r, tl, ref_z),
             "opt_proven": ar.opt_proven(r, tl),
             "solve_time": ar.scored_time(r, tl),
@@ -2124,13 +2171,20 @@ def cmd_report(args: argparse.Namespace) -> None:
     print(f"\n## Arms ({len(instances)} instances, {tl:g} s, seed-median run)\n")
     print(
         "| arm | PI SGM | feasible | opt. found | opt. proven | time SGM [s] "
-        f"| wins vs {ref or '-'} | losses vs {ref or '-'} |"
+        f"| wins vs {ref or '-'} | losses vs {ref or '-'} "
+        "| first SGM [s] | gap SGM | killed |"
     )
-    print("|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for a in arms:
         ms = list(per_arm[a].values())
         pi = ar.shifted_geomean([m["primal_integral"] for m in ms], ar.MIPFEAS_SHIFT)
         t = ar.shifted_geomean([m["solve_time"] for m in ms], 1.0)
+        # As the harness's ablation table: the time to the first incumbent
+        # over the runs that found one by the limit, and the primal gap at
+        # the limit with a run that found none at its missing value.
+        first = ar.shifted_geomean([m["t_first"] for m in ms if m["feasible"]], 1.0)
+        gap = ar.shifted_geomean([m["primal_gap"] for m in ms], 0.001)
+        killed = sum(bool(m["killed"]) for m in ms)
         counts = [
             sum(bool(m[k]) for m in ms) for k in ("feasible", "opt_found", "opt_proven")
         ]
@@ -2143,14 +2197,16 @@ def cmd_report(args: argparse.Namespace) -> None:
             wl = [str(w[a]), str(w[ref])]
         print(
             f"| {a} | {pi:.4f} | {' | '.join(map(str, counts))} | {t:.1f} "
-            f"| {' | '.join(wl)} |"
+            f"| {' | '.join(wl)} | {first:.1f} | {gap:.4f} | {killed} |"
         )
     print(
         "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
-        " worse final objective than the reference arm.  With several seeds each"
-        " instance is its harness seed-median run here; the paired comparisons use"
-        " every seed."
+        " worse final objective than the reference arm.  First SGM (shift 1 s) over"
+        " the runs feasible by the limit; gap SGM (shift 0.001): the MIPFEAS primal"
+        " gap at the limit.  With several seeds each instance is its harness"
+        " seed-median run here; the paired comparisons use every seed."
     )
+    print_late(late, tl)
     pairs = args.pairs or [p for p in COMPARISONS if p[0] in arms and p[1] in arms]
     manifest = read_manifest(output) or {}
     # What each arm ran, from the manifest of a tree `run` made.

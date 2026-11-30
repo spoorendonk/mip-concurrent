@@ -1461,8 +1461,8 @@ class Scoring(unittest.TestCase):
             self.assertAlmostEqual(float(rows[arm][4]), sgm(cols[4], 1.0), 1)
         # all wins mik-250-20-75-4 outright and neos-911970, where vanilla was
         # killed (a killed run has no primal bound; see bench/README.md).
-        self.assertEqual(rows["all"][5:], ["-", "-"])
-        self.assertEqual(rows["vanilla"][5:], ["0", "2"])
+        self.assertEqual(rows["all"][5:7], ["-", "-"])
+        self.assertEqual(rows["vanilla"][5:7], ["0", "2"])
 
 
 # ── race arms ────────────────────────────────────────────────────────────────
@@ -1584,10 +1584,34 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(rows["stage1"][1:4], [str(sum(c)) for c in cols[1:4]])
         # Against all: ties on 30n20b8 and mik-250-20-75-4, nothing on air05,
         # a loss on neos-911970 (the race was killed), a win on cbs-cta.
-        self.assertEqual(rows["stage1"][5:], ["1", "1"])
+        self.assertEqual(rows["stage1"][5:7], ["1", "1"])
+        # Then the first-incumbent SGM over the three feasible runs (10, 10
+        # and 5 s), the primal-gap SGM at the limit and the one killed run.
+        self.assertAlmostEqual(float(rows["stage1"][7]), sgm([10, 10, 5], 1.0), 1)
+        self.assertEqual(rows["stage1"][9], "1")
+        self.assertNotIn("### Late returns", proc.stdout)
         # One per-instance row per instance, a column per arm.
         per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
         self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
+
+    def test_report_cuts_a_late_race_at_the_limit(self) -> None:
+        # The race reaches all's 302 only after the limit, proves it, and
+        # returns 30 s late: cut at the limit it holds 604, so all wins
+        # 30n20b8 (a tie on the final bound), and nothing is proved.
+        path = os.path.join(self.tree, "stage1", "seed0", "30n20b8.log")
+        with open(path, "w") as f:
+            f.write(race_log([(10, 604), (T + 20, 302)], "optimal", T + 30))
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = arm_rows(proc.stdout)
+        self.assertEqual(rows["stage1"][5:7], ["1", "2"])
+        self.assertEqual(rows["stage1"][3], "0")
+        self.assertRegex(
+            proc.stdout, r"(?m)^\| stage1 \| 0 \| 30n20b8 \| 130\.0 \| 30\.0 \|$"
+        )
+        with open(os.path.join(self.tree, "runs.csv")) as f:
+            got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
+        self.assertEqual(float(got["stage1", "30n20b8"]["primal_bound"]), 604)
 
     def test_exchange_overhead(self) -> None:
         # Two workers per race.  Cutoff and import shares 0.01, 0.02 and 0.04
@@ -1796,8 +1820,8 @@ class RaceScoring(unittest.TestCase):
         proc = self.report("--reference", "stage1")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = arm_rows(proc.stdout)
-        self.assertEqual(rows["all"][5:], ["1", "1"])
-        self.assertEqual(rows["stage1"][5:], ["-", "-"])
+        self.assertEqual(rows["all"][5:7], ["1", "1"])
+        self.assertEqual(rows["stage1"][5:7], ["-", "-"])
 
 
 # ── paired comparisons ───────────────────────────────────────────────────────
