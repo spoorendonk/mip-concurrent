@@ -2,8 +2,8 @@
 // per condition.  Which one fires is fixed by construction, not by timing:
 // a race without exchange has no gap stop of its own; one worker at a gap
 // of 100% meets the race's gap at its first incumbent; a limit of 1e-9 s
-// has expired before any worker starts.  Bundled instances only, and one
-// generated market-split model no test solves.
+// has expired before any worker starts.  Bundled instances, one generated
+// market-split model no test solves, and small models written in their tests.
 
 #include "exchange_pool.h"
 #include "feasibility.h"
