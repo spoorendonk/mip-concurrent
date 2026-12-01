@@ -1613,6 +1613,16 @@ class RaceScoring(unittest.TestCase):
             got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
         self.assertEqual(float(got["stage1", "30n20b8"]["primal_bound"]), 604)
 
+        # A tree run at 200 s and scored at T: the same run is on time, so
+        # not listed, but still read cut at T.
+        os.makedirs(os.path.join(self.tree, "_harness"))
+        with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
+            json.dump({"arms": {}, "time_limit": 2 * T}, f)
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(arm_rows(proc.stdout)["stage1"][5:7], ["1", "2"])
+        self.assertNotIn("### Late returns", proc.stdout)
+
     def test_exchange_overhead(self) -> None:
         # Two workers per race.  Cutoff and import shares 0.01, 0.02 and 0.04
         # on three instances; whole-exchange shares (total over wall, summed
