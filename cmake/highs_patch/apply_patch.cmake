@@ -68,7 +68,9 @@ endif()
 # Version 20: the LP solvers' stop poll and the root basis hook (#95).
 # Version 22: re-anchored on HiGHS v1.16.0, which screens a user solution in
 #            the reduced space itself (the #32 block is dropped) (#104).
-set(PATCH_VERSION "23")
+# Version 24: the analytic centre, IPX's drop loops and the clique merging
+#            poll the race's stop (#129).
+set(PATCH_VERSION "24")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -450,7 +452,8 @@ endif()
 # and have the LP relaxations' simplex poll the same terminator, so one
 # store from any thread stops the solve, sub-MIPs included.  Only the
 # simplex polls it: an LP solved by an interior point method (IPX or HiPO:
-# an IPM seat's root LP, the iteration-limit fallback) and the separate
+# an IPM seat's root LP, the iteration-limit fallback; the analytic centre
+# polls it, #129) and the separate
 # Highs instances mip-heuristics' heuristics run (its FPR LP, PDLP) are not
 # interrupted; they end on the time limit, and the MIP stops at its next
 # limit check after they return.
@@ -491,7 +494,7 @@ if(_found EQUAL -1)
     set(_anchor "  /**\n   * @brief Set the callback method to use for HiGHS\n   */\n")
     mc_replace_once(HIGHS_H_CONTENT
       "${_anchor}"
-      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in presolve, sub-MIPs, RINS/RENS,\n   * strong branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  LPs solved\n   * by IPX or HiPO, and the separate Highs instances of mip-heuristics'\n   * heuristics (its FPR LP, PDLP), do not poll it: they end on the time\n   * limit, and the MIP stops at its next limit check.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
+      "  /**\n   * @brief mip-concurrent #17: attach an external stop to this instance's\n   * MIP solves, or detach it with nullptr.  The MIP solver polls `*record`\n   * (acquire) wherever it checks its limits, in presolve, sub-MIPs, RINS/RENS,\n   * strong branching and its LP relaxations' simplex, and ends with\n   * HighsModelStatus::kHighsInterrupt once it is not kNotset.  LPs solved\n   * by IPX or HiPO, and the separate Highs instances of mip-heuristics'\n   * heuristics (its FPR LP, PDLP), do not poll it (the analytic centre\n   * does, #129): they end on the time limit, and the MIP stops at its next limit check.  The caller\n   * owns `*record`, keeps it alive across run(), and stops the solve from\n   * any thread with a release store of kHighsInterrupt.  A solve that ends\n   * on its own stores kHighsInterrupt there too\n   * (HighsMipSolver::cleanupSolve), so reset it before another run.\n   */\n  ${_key} {\n    callback_.mip_terminator = record;\n  }\n\n  /**\n   * @brief mip-concurrent #17: the terminator this instance's simplex polls\n   * at each bailout check, ending with HighsModelStatus::kInterrupt once it\n   * has terminated.  HighsLpRelaxation sets it to its MIP solver's own.\n   */\n  void setSimplexTerminator(const HighsTerminator* terminator) {\n    callback_.simplex_terminator = terminator;\n  }\n\n${_anchor}"
       "the terminator setters in Highs.h (#17)")
     mc_expect("${HIGHS_H_CONTENT}" "${_key}" 1 "Highs.h" "the terminator setters in Highs.h (#17)")
     file(WRITE "${SOURCE_DIR}/highs/Highs.h" "${HIGHS_H_CONTENT}")
@@ -2920,4 +2923,93 @@ if(_found EQUAL -1)
     message(STATUS "Applied the dive tasks' read-only stop (#118) to HighsMipSolverData.cpp")
 else()
     message(STATUS "Dive tasks' read-only stop (#118) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# ── The root's unpolled stretches on a large LP (#129) ──
+# neos-4532248-waihi overran the race's stop by minutes in three places that
+# neither the stop nor the time limit reached.
+#
+# HighsMipSolverData.cpp: the analytic centre is an LP solved by a Highs
+# instance of its own, given no time limit and no stop.  It gets what the MIP
+# has left and the MIP's terminator as its stop poll; the task may run on
+# another thread, so the poll only reads the record.  A solve either ended has
+# no centre: nothing is fixed from its last point.
+set(_key "mip-concurrent #129")
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" MIP_DATA_AC_CONTENT)
+string(FIND "${MIP_DATA_AC_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "    Highs ipm;\n    ipm.setProfiling(mipsolver.profiling_);\n")
+    mc_replace_once(MIP_DATA_AC_CONTENT "${_anchor}"
+        "    // ${_key}: the MIP's stop and time limit end it too.\n    const std::function<bool()> mc_stopped = [this]() {\n      return mipsolver.terminator_.terminated();\n    };\n${_anchor}    ipm.setStopPoll(&mc_stopped);\n    ipm.setOptionValue(\"time_limit\",\n                       std::max(mipsolver.options_mip_->time_limit -\n                                    mipsolver.timer_.read(),\n                                0.0));\n"
+        "the analytic centre's stop (#129)")
+    set(_anchor "    if (HighsInt(sol.size()) != mipsolver.numCol()) return;\n    analyticCenterStatus = ipm.getModelStatus();\n")
+    mc_replace_once(MIP_DATA_AC_CONTENT "${_anchor}"
+        "    // ${_key}: a solve ended early has no centre.\n    if (mc_stopped() || ipm.getModelStatus() == HighsModelStatus::kTimeLimit)\n      return;\n${_anchor}"
+        "the analytic centre's result (#129)")
+    mc_expect("${MIP_DATA_AC_CONTENT}" "${_key}" 2 "HighsMipSolverData.cpp"
+        "the analytic centre's stop (#129)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${MIP_DATA_AC_CONTENT}")
+    message(STATUS "Applied the analytic centre's stop (#129) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Analytic centre's stop (#129) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+# kkt_solver_basis.cc: each factorization of IPX's basis KKT solver first
+# drops the degenerate variables, one tableau row or column solve per
+# candidate, and checked for an interrupt only once done.  It now checks per
+# candidate; a drop is complete between candidates, and _Factorize returns on
+# the error flag, as it does for a failed drop.
+set(IPX_DIR "${SOURCE_DIR}/highs/ipm/ipx")
+file(READ "${IPX_DIR}/kkt_solver_basis.cc" KKT_BASIS_CONTENT)
+string(FIND "${KKT_BASIS_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    foreach(_candidate "jb" "jn")
+        set(_anchor "    while (!candidates.empty()) {\n        Int ${_candidate} = candidates.back();\n")
+        mc_replace_once(KKT_BASIS_CONTENT "${_anchor}"
+            "    while (!candidates.empty()) {\n        // ${_key}: interruptible per candidate.\n        if ((info->errflag = control_.InterruptCheck()) != 0)\n            return;\n        Int ${_candidate} = candidates.back();\n"
+            "IPX's drop loop over ${_candidate} (#129)")
+    endforeach()
+    mc_expect("${KKT_BASIS_CONTENT}" "${_key}" 2 "kkt_solver_basis.cc"
+        "IPX's drop loops (#129)")
+    file(WRITE "${IPX_DIR}/kkt_solver_basis.cc" "${KKT_BASIS_CONTENT}")
+    message(STATUS "Applied IPX's drop loops' interrupt check (#129) to kkt_solver_basis.cc")
+else()
+    message(STATUS "IPX's drop loops' interrupt check (#129) already in kkt_solver_basis.cc, skipping")
+endif()
+
+# HighsDomain.h, HighsCliqueTable.cpp: presolve's clique merging after
+# probing.  It ends at a clique's start once stopped, where the table is
+# consistent and an upstream merge may also end (its entry limit).
+file(READ "${MIP_DIR}/HighsDomain.h" DOMAIN_STOP_CONTENT)
+string(FIND "${DOMAIN_STOP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  bool inSubmip() const { return mipsolver->submip; }\n")
+    mc_replace_once(DOMAIN_STOP_CONTENT "${_anchor}"
+        "${_anchor}\n  // ${_key}: whether the MIP's terminator has stopped it.\n  bool stopped() const { return mipsolver->terminator_.terminated(); }\n"
+        "HighsDomain's stop query (#129)")
+    mc_expect("${DOMAIN_STOP_CONTENT}" "${_key}" 1 "HighsDomain.h"
+        "HighsDomain's stop query (#129)")
+    file(WRITE "${MIP_DIR}/HighsDomain.h" "${DOMAIN_STOP_CONTENT}")
+    message(STATUS "Applied the stop query (#129) to HighsDomain.h")
+else()
+    message(STATUS "Stop query (#129) already in HighsDomain.h, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsCliqueTable.cpp" CLIQUE_MERGE_CONTENT)
+string(FIND "${CLIQUE_MERGE_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  for (HighsInt k = 0; k != numcliqueslots; ++k) {\n    if (cliques[k].start == -1) continue;\n    if (!cliques[k].equality && cliques[k].origin == kHighsIInf) continue;\n")
+    mc_replace_once(CLIQUE_MERGE_CONTENT "${_anchor}"
+        "  for (HighsInt k = 0; k != numcliqueslots; ++k) {\n    if (globaldomain.stopped()) return;  // ${_key}\n    if (cliques[k].start == -1) continue;\n    if (!cliques[k].equality && cliques[k].origin == kHighsIInf) continue;\n"
+        "the model cliques' merging (#129)")
+    set(_anchor "    for (HighsInt k = 0; k != numcliqueslots; ++k) {\n      if (cliques[k].start == -1) continue;\n      if (cliques[k].origin != -1) continue;\n")
+    mc_replace_once(CLIQUE_MERGE_CONTENT "${_anchor}"
+        "    for (HighsInt k = 0; k != numcliqueslots; ++k) {\n      if (globaldomain.stopped()) return;  // ${_key}\n      if (cliques[k].start == -1) continue;\n      if (cliques[k].origin != -1) continue;\n"
+        "the other cliques' merging (#129)")
+    mc_expect("${CLIQUE_MERGE_CONTENT}" "${_key}" 2 "HighsCliqueTable.cpp"
+        "the clique merging's stop (#129)")
+    file(WRITE "${MIP_DIR}/HighsCliqueTable.cpp" "${CLIQUE_MERGE_CONTENT}")
+    message(STATUS "Applied the clique merging's stop (#129) to HighsCliqueTable.cpp")
+else()
+    message(STATUS "Clique merging's stop (#129) already in HighsCliqueTable.cpp, skipping")
 endif()

@@ -11,7 +11,10 @@
 #include "highs_original_model.h"
 #include "highs_worker.h"
 #include "instances.h"
+#include "ipm/ipx/lp_solver.h"
+#include "ipm/IpxWrapper.h"
 #include "lp_data/HighsModelUtils.h"
+#include "mip/HighsCliqueTable.h"
 #include "mip/HighsCutPool.h"
 #include "mip/HighsGFkSolve.h"
 #include "mip/HighsMipSolver.h"
@@ -21,6 +24,8 @@
 #include "race_board.h"
 #include "util/HighsRandom.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -745,4 +750,146 @@ TEST_CASE("clique separation ends its search on a stopped terminator", "[highs][
     CHECK(unstopped_cuts > 0);
     CHECK(stopped_cuts == 0);
     CHECK(termination == HighsModelStatus::kHighsInterrupt);
+}
+
+TEST_CASE("a stop ends the analytic centre, and no centre is kept", "[highs][termination]") {
+    // The centre is an LP solved by a Highs instance of its own, which had
+    // neither the MIP's stop nor its time limit: with one thread it ran to
+    // its end inside the root's wait for it, minutes on a large LP.  The stop
+    // is stored at the line the root logs between its limit check and that
+    // wait (the profiling's timing lines), so only the centre's own poll can
+    // see it.  A centre the stop did not end would be kept.
+    const HighsLp model = read("p0548.mps");
+    const std::string sync = "starting  analytic centre synch";
+    const auto centre = [&](bool stop) {
+        std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
+        bool reached = false;
+        std::size_t size = 0;
+        bool computed = false;
+        HighsModelStatus status = HighsModelStatus::kNotset;
+        std::jthread([&] {
+            WorkerMip mip(model, record, 1, [&](const std::string& message) {
+                if (message.contains(sync)) {
+                    reached = true;
+                    if (stop) {
+                        record.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+                    }
+                }
+            });
+            mip.highs.setOptionValue("presolve", "off");
+            mip.profiling.mip_ = true;
+            mip.solver->run();
+            size = mip.solver->mipdata_->analyticCenter.size();
+            computed = mip.solver->mipdata_->analyticCenterComputed;
+            status = mip.solver->modelstatus_;
+        }).join();
+        CHECK(reached);
+        CHECK(computed);
+        return std::pair{size, status};
+    };
+    const auto [kept, unstopped_status] = centre(false);
+    const auto [stopped, status] = centre(true);
+    CHECK(std::cmp_equal(kept, model.num_col_));
+    CHECK(unstopped_status != HighsModelStatus::kHighsInterrupt);
+    CHECK(stopped == 0);
+    CHECK(status == HighsModelStatus::kHighsInterrupt);
+}
+
+TEST_CASE("IPX checks for an interrupt at every degenerate variable it drops",
+          "[highs][termination]") {
+    // Each factorization of IPX's basis KKT solver first drops the degenerate
+    // variables, one basis solve per candidate.  On a large LP that ran for
+    // 80 s without an interrupt check; now at most one variable is dropped
+    // between two.
+    ipx::Int primal_dropped = 0;
+    ipx::Int dual_dropped = 0;
+    ipx::Int most_primal = 0;  // between two checks
+    ipx::Int most_dual = 0;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("threads", HighsInt{1});
+        REQUIRE(highs.readModel(kInstancesDir + "/80bau3b.mps") == HighsStatus::kOk);
+        const HighsLp& model = highs.getLp();
+        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        HighsCallback callback{&highs};
+        ipx::LpSolver solver;
+        const auto count = [&] {
+            const ipx::Info info = solver.GetInfo();
+            most_primal = std::max(most_primal, info.primal_dropped - primal_dropped);
+            most_dual = std::max(most_dual, info.dual_dropped - dual_dropped);
+            primal_dropped = info.primal_dropped;
+            dual_dropped = info.dual_dropped;
+        };
+        const std::function<bool()> poll = [&] {
+            count();
+            return false;
+        };
+        callback.stop_poll = &poll;
+        ipx::Parameters parameters;
+        parameters.display = 0;
+        parameters.time_limit = kHighsInf;
+        parameters.run_crossover = 0;
+        parameters.start_crossover_tol = -1.0;
+        solver.SetParameters(parameters);
+        solver.SetCallback(&callback);
+        ipx::Int num_col = 0;
+        ipx::Int num_row = 0;
+        double offset = 0.0;
+        std::vector<ipx::Int> start;
+        std::vector<ipx::Int> index;
+        std::vector<double> cost;
+        std::vector<double> lower;
+        std::vector<double> upper;
+        std::vector<double> value;
+        std::vector<double> rhs;
+        std::vector<char> type;
+        fillInIpxData(model, num_col, num_row, offset, cost, lower, upper, start, index, value, rhs,
+                      type);
+        REQUIRE(solver.LoadModel(num_col, offset, cost.data(), lower.data(), upper.data(), num_row,
+                                 start.data(), index.data(), value.data(), rhs.data(),
+                                 type.data()) == 0);
+        solver.Solve();
+        count();
+    }).join();
+    CHECK(primal_dropped > 1);
+    CHECK(dual_dropped > 1);
+    CHECK(most_primal <= 1);
+    CHECK(most_dual <= 1);
+}
+
+TEST_CASE("clique merging ends on a stopped terminator", "[highs][termination]") {
+    // Presolve's clique merging after probing ran for seconds past the stop
+    // on a clique-rich model; it now polls the MIP solver's terminator at
+    // each clique.  Three rows' cliques {0,1}, {1,2}, {0,2}: an unstopped
+    // merge extends a row's clique by the third column, a stopped one none.
+    // The solver only lends its domain: its record is already terminated, so
+    // it stops at its first limit check with nothing fixed.
+    const HighsLp model = read("p0548.mps");
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kHighsInterrupt};
+    std::size_t unstopped = 0;
+    std::size_t stopped = 1;
+    std::jthread([&] {
+        WorkerMip mip(model, record, kHighsIInf, [](const std::string& /*message*/) {});
+        mip.highs.setOptionValue("presolve", "off");
+        HighsMipSolver& solver = *mip.solver;
+        solver.run();
+        HighsDomain& domain = solver.mipdata_->getDomain();
+        const auto merge = [&] {
+            HighsCliqueTable table(solver.numCol());
+            for (HighsInt row = 0; row < 3; ++row) {
+                std::array<HighsCliqueTable::CliqueVar, 2> clique{
+                    HighsCliqueTable::CliqueVar(row == 2 ? 0 : row, 1),
+                    HighsCliqueTable::CliqueVar(row == 2 ? 2 : row + 1, 1)};
+                table.addClique(solver, clique.data(), 2, false, row);
+            }
+            table.runCliqueMerging(domain);
+            return table.getCliqueExtensions().size();
+        };
+        record.store(HighsModelStatus::kNotset, std::memory_order_release);  // the solve's end
+        unstopped = merge();
+        record.store(HighsModelStatus::kHighsInterrupt, std::memory_order_release);
+        stopped = merge();
+    }).join();
+    CHECK(unstopped > 0);
+    CHECK(stopped == 0);
 }
