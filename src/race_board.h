@@ -280,7 +280,10 @@ struct RaceResult {
 // raised to the proved objective, as SCIP sets the dual bound to the primal:
 // the proving worker's own when it ended optimal (one the board counts, so
 // none whose incumbent the pool refused), the objective reported when it
-// ended infeasible under an imported cutoff.
+// ended infeasible under an imported cutoff.  When it stopped on the gap, the
+// board's bound counts, capped at the objective, even where a solution found
+// before its worker saw the stop beats it by more than the gaps' slack, as
+// the feasibility tolerance lets it.
 //
 // Status, read off the board's stop reason, which holds the race's proofs:
 // - optimal on kOptimal or kGapLimit when there is a solution within the

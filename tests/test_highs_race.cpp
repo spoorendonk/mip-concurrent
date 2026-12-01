@@ -571,6 +571,15 @@ TEST_CASE("multi-threaded seats share bounds and keep bell5's optimum", "[highs]
     const RaceResult race = mip_concurrent::race_highs(model, configs, kUnlimited, {},
                                                        /*exchange=*/true, {.relative = 0.0},
                                                        mip_concurrent::BoundSharing::kIntegers);
+    // What separates the ways a race without a limit can end unproved (#128).
+    CAPTURE(to_string(race.reason), race.objective, race.dual_bound, race.gap);
+    std::string ends;
+    for (const WorkerResult& result : race.workers) {
+        ends +=
+            std::format("{}: primal {:.17g} dual {:.17g} refused {}\n", result.detail,
+                        result.primal_bound, result.dual_bound, result.exchange.publish_refused);
+    }
+    INFO(ends);
     CHECK(race.status == RaceStatus::kOptimal);
     CHECK(race.objective == Catch::Approx(kBell5Optimum).epsilon(1e-6));
     CHECK(is_feasible(model, race.solution));

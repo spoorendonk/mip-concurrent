@@ -353,6 +353,13 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
             dual_key = std::max(dual_key, std::min(proved_key, objective_key));
         }
     }
+    if (result.reason == StopReason::kGapLimit && !result.solution.empty()) {
+        // The bound the race stopped on, consistent with the pool's best then.
+        // A solution a worker found before it saw the stop may beat that bound
+        // by what the feasibility tolerance allows, more than the gaps' slack,
+        // which says nothing against the proof (#128).
+        dual_key = std::max(dual_key, std::min(sense * board.best_dual(), objective_key));
+    }
     return dual_key;
 }
 
