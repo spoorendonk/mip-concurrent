@@ -19,6 +19,7 @@
 #include "mip/HighsGFkSolve.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
+#include "mip/HighsMipWorker.h"
 #include "original_model.h"
 #include "race.h"
 #include "race_board.h"
@@ -951,4 +952,143 @@ TEST_CASE("clique merging ends on a stopped terminator", "[highs][termination]")
     CHECK(merged[1].cliques == 1);    // unstopped, others
     CHECK(merged[2].extensions == 0);
     CHECK(merged[3].cliques == 3);
+}
+
+namespace {
+
+// A small general-integer model (14 columns in [0, 5], 3 rows, minimised):
+// its tree search, below, ends with a search worker's domain empty.
+HighsLp knapsack_rows() {
+    const std::vector<std::vector<double>> a = {{9, 0, 48, 60, 9, 52, 0, 48, 33, 0, 8, 19, 39, 6},
+                                                {52, 43, 0, 0, 47, 11, 0, 0, 36, 57, 0, 0, 0, 25},
+                                                {40, 28, 0, 60, 0, 59, 51, 0, 34, 4, 1, 9, 0, 54}};
+    HighsLp lp;
+    lp.num_col_ = 14;
+    lp.num_row_ = 3;
+    lp.sense_ = ObjSense::kMinimize;
+    lp.col_cost_ = {-36, -41, -28, -46, -27, -51, -21, -30, -35, -49, -8, -13, -40, -55};
+    lp.col_lower_.assign(14, 0.0);
+    lp.col_upper_.assign(14, 5.0);
+    lp.integrality_.assign(14, HighsVarType::kInteger);
+    lp.row_lower_.assign(3, -kHighsInf);
+    lp.row_upper_ = {827, 677, 850};
+    lp.a_matrix_.format_ = MatrixFormat::kRowwise;
+    lp.a_matrix_.start_ = {0};
+    for (const std::vector<double>& row : a) {
+        for (HighsInt col = 0; col < 14; ++col) {
+            if (row[col] != 0.0) {
+                lp.a_matrix_.index_.push_back(col);
+                lp.a_matrix_.value_.push_back(row[col]);
+            }
+        }
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+    }
+    lp.a_matrix_.num_col_ = 14;
+    lp.a_matrix_.num_row_ = 3;
+    return lp;
+}
+
+// A feasible point of it, better than the incumbent the search has when it is
+// injected and worse than the optimum, -1460.
+const std::vector<double> kInjected = {1, 5, 5, 1, 0, 0, 5, 5, 0, 5, 5, 0, 5, 5};
+constexpr double kInjectedObjective = -1442.0;
+constexpr double kKnapsackOptimum = -1460.0;
+
+}  // namespace
+
+TEST_CASE("an infeasible search worker's solutions are added before the bound is raised",
+          "[highs][termination]") {
+    // Two search workers, run one after another (simulated concurrency), so
+    // the search is the same on every run.  At the first query between
+    // rounds with both workers, a feasible point is put in the first
+    // worker's buffer, as its search would have put one (so the case shows
+    // the loop's order, not that an unaided search buffers two solutions).
+    // The worker then finds the optimum itself and ends with an empty
+    // domain.  Unfixed, the loop raised the bound to the upper bound before
+    // it added either solution, and the first one's callback reported a dual
+    // bound equal to its own objective: a gap of 0 above the optimum.
+    struct Report {
+        int type = 0;
+        double objective = 0.0;
+        double dual_bound = 0.0;
+    };
+    std::vector<Report> reports;
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    double objective = 0.0;
+    std::size_t buffered = 0;
+    std::jthread([&] {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        highs.setOptionValue("threads", HighsInt{2});
+        highs.setOptionValue("parallel", "choose");
+        highs.setOptionValue("presolve", "off");
+        highs.setOptionValue("random_seed", HighsInt{2220});
+        highs.setOptionValue("mip_rel_gap", 0.0);
+        highs.setOptionValue("mip_abs_gap", 1e-6);
+        highs.setOptionValue("mip_allow_restart", false);
+        highs.setOptionValue("mip_allow_cut_separation_at_nodes", false);
+        highs.setOptionValue("mip_search_simulate_concurrency", true);
+        highs.setOptionValue("mip_heuristic_effort", 0.0);
+        for (const char* option :
+             {"mip_heuristic_run_rins", "mip_heuristic_run_rens",
+              "mip_heuristic_run_root_reduced_cost", "mip_heuristic_run_feasibility_jump"}) {
+            highs.setOptionValue(option, false);
+        }
+        for (const char* option : {"mip_heuristic_fpr_lp_effort", "mip_heuristic_recombine_effort",
+                                   "mip_heuristic_ruin_effort", "mip_heuristic_scylla_effort",
+                                   "mip_heuristic_local_mip_effort", "mip_heuristic_fpr_effort",
+                                   "mip_heuristic_fj_effort"}) {
+            highs.setOptionValue(option, 0.0);
+        }
+        REQUIRE(highs.passModel(knapsack_rows()) == HighsStatus::kOk);
+        REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
+        const HighsLp& model = highs.getLp();  // column-wise, as the solver takes it
+        CHECK(is_feasible(model, kInjected));
+        CHECK(model.objectiveValue(kInjected) == kInjectedObjective);
+        HighsProfiling profiling;
+        highs.initializeProfiling(&profiling);
+        HighsCallback callback{&highs};
+        HighsSolution none;
+        none.value_valid = false;
+        HighsMipSolver solver(callback, highs.getOptions(), model, none);
+        solver.setProfiling(&profiling);
+        callback.user_callback = [&](int type, const std::string& /*message*/,
+                                     const HighsCallbackOutput* out, HighsCallbackInput* /*in*/,
+                                     void* /*data*/) {
+            if (type != kCallbackMipUserSolution) {
+                reports.push_back({type, out->objective_function_value, out->mip_dual_bound});
+                return;
+            }
+            if (buffered == 0 && solver.mipdata_->workers.size() == 2 &&
+                out->external_solution_query_origin == kExternalMipSolutionQueryOriginBeforeDive) {
+                HighsMipWorker& worker = solver.mipdata_->workers[0];
+                worker.addIncumbent(kInjected, kInjectedObjective, kSolutionSourceEvaluateNode);
+                buffered = worker.solutions_.size();
+            }
+        };
+        for (const int type :
+             {kCallbackMipUserSolution, kCallbackMipImprovingSolution, kCallbackMipLogging}) {
+            callback.active[type] = true;
+        }
+        solver.run();
+        status = solver.modelstatus_;
+        objective = solver.solution_objective_;
+    }).join();
+
+    REQUIRE(status == HighsModelStatus::kOptimal);
+    CHECK(objective == Catch::Approx(kKnapsackOptimum));
+    REQUIRE(buffered == 1);
+    // The premise: the injected point and the optimum were both reported.
+    const auto reported = [&](double value) {
+        return std::ranges::any_of(reports, [&](const Report& report) {
+            return report.type == kCallbackMipImprovingSolution &&
+                   std::abs(report.objective - value) < 1e-6;
+        });
+    };
+    CHECK(reported(kInjectedObjective));
+    CHECK(reported(kKnapsackOptimum));
+    for (const Report& report : reports) {
+        CAPTURE(report.type, report.objective, report.dual_bound);
+        CHECK(report.dual_bound <= kKnapsackOptimum + 1e-6);
+    }
 }

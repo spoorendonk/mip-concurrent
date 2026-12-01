@@ -70,7 +70,9 @@ endif()
 #            the reduced space itself (the #32 block is dropped) (#104).
 # Version 24: the analytic centre, IPX's drop loops and the clique merging
 #            poll the race's stop (#129).
-set(PATCH_VERSION "24")
+# Version 25: an infeasible search worker's solutions are added before the
+#            bound is raised (#130).
+set(PATCH_VERSION "25")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -3015,4 +3017,28 @@ if(_found EQUAL -1)
     message(STATUS "Applied the clique merging's stop (#129) to HighsCliqueTable.cpp")
 else()
     message(STATUS "Clique merging's stop (#129) already in HighsCliqueTable.cpp, skipping")
+endif()
+
+# ── HighsMipSolver.cpp: the workers' solutions before the bound (#130) ──
+# A search worker buffers each improving solution and prunes under the last
+# one.  Once its domain is empty, the main loop raised the lower bound to the
+# upper bound of before the dive and left the loop, and only then added the
+# buffered solutions: every callback of one but the best reported its
+# objective as the dual bound too, a gap of 0 that nothing had proved.  They
+# are now added first, as the loop does where no worker's domain is empty.
+set(_key "mip-concurrent #130")
+file(READ "${MIP_DIR}/HighsMipSolver.cpp" MIP_SOLVER_CPP_CONTENT)
+string(FIND "${MIP_SOLVER_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_infeasible "    if (infeasible) {\n      mipdata_->nodequeue.clear();\n      mipdata_->pruned_treeweight = 1.0;\n      mipdata_->updateLowerBound(std::min(kHighsInf, mipdata_->upper_bound));\n      break;\n    }\n")
+    mc_replace_once(MIP_SOLVER_CPP_CONTENT
+        "${_infeasible}\n    syncSolutions();\n"
+        "    // ${_key}: ahead of the branch below, which raises the bound.\n    syncSolutions();\n\n${_infeasible}"
+        "the workers' solutions before the bound (#130)")
+    mc_expect("${MIP_SOLVER_CPP_CONTENT}" "    syncSolutions();\n\n${_infeasible}" 1
+        "HighsMipSolver.cpp" "the workers' solutions before the bound (#130)")
+    file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${MIP_SOLVER_CPP_CONTENT}")
+    message(STATUS "Applied the workers' solutions before the bound (#130) to HighsMipSolver.cpp")
+else()
+    message(STATUS "Workers' solutions before the bound (#130) already in HighsMipSolver.cpp, skipping")
 endif()
