@@ -70,8 +70,8 @@ endif()
 #            the reduced space itself (the #32 block is dropped) (#104).
 # Version 24: the analytic centre, IPX's drop loops and the clique merging
 #            poll the race's stop (#129).
-# Version 25: an infeasible search worker's solutions are added before the
-#            bound is raised (#130).
+# Version 25: the search workers' solutions are added before an infeasible
+#            one raises the bound (#130).
 set(PATCH_VERSION "25")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)

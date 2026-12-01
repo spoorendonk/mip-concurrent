@@ -996,7 +996,7 @@ constexpr double kKnapsackOptimum = -1460.0;
 
 }  // namespace
 
-TEST_CASE("an infeasible search worker's solutions are added before the bound is raised",
+TEST_CASE("the search workers' solutions are added before an infeasible one raises the bound",
           "[highs][termination]") {
     // Two search workers, run one after another (simulated concurrency), so
     // the search is the same on every run.  At the first query between
@@ -1004,9 +1004,11 @@ TEST_CASE("an infeasible search worker's solutions are added before the bound is
     // worker's buffer, as its search would have put one (so the case shows
     // the loop's order, not that an unaided search buffers two solutions).
     // The worker then finds the optimum itself and ends with an empty
-    // domain.  Unfixed, the loop raised the bound to the upper bound before
-    // it added either solution, and the first one's callback reported a dual
-    // bound equal to its own objective: a gap of 0 above the optimum.
+    // domain: the premise, checked below.  Unfixed, the loop raised the
+    // bound to the upper bound before it added either solution, and the
+    // first one's callback reported a dual bound equal to its own objective,
+    // a gap of 0 above the optimum.  Every kind of callback the race reads a
+    // dual bound from is checked.
     struct Report {
         int type = 0;
         double objective = 0.0;
@@ -1015,10 +1017,18 @@ TEST_CASE("an infeasible search worker's solutions are added before the bound is
     std::vector<Report> reports;
     HighsModelStatus status = HighsModelStatus::kNotset;
     double objective = 0.0;
-    std::size_t buffered = 0;
+    std::size_t buffered = 0;     // in the worker, the injected point included
+    std::size_t injected_at = 0;  // the reports before the injection
+    int queries_after = 0;        // before-dive queries after the injection
+    bool worker_infeasible = false;
+    bool worker_terminated = false;
     std::jthread([&] {
         Highs highs;
-        highs.setOptionValue("output_flag", false);
+        // The logging callback comes only with output on, one per display
+        // line whatever the clock says.
+        highs.setOptionValue("output_flag", true);
+        highs.setOptionValue("log_to_console", false);
+        highs.setOptionValue("mip_min_logging_interval", 0.0);
         highs.setOptionValue("threads", HighsInt{2});
         highs.setOptionValue("parallel", "choose");
         highs.setOptionValue("presolve", "off");
@@ -1055,40 +1065,64 @@ TEST_CASE("an infeasible search worker's solutions are added before the bound is
         callback.user_callback = [&](int type, const std::string& /*message*/,
                                      const HighsCallbackOutput* out, HighsCallbackInput* /*in*/,
                                      void* /*data*/) {
-            if (type != kCallbackMipUserSolution) {
-                reports.push_back({type, out->objective_function_value, out->mip_dual_bound});
+            reports.push_back({type, out->objective_function_value, out->mip_dual_bound});
+            if (type != kCallbackMipUserSolution ||
+                out->external_solution_query_origin != kExternalMipSolutionQueryOriginBeforeDive) {
                 return;
             }
-            if (buffered == 0 && solver.mipdata_->workers.size() == 2 &&
-                out->external_solution_query_origin == kExternalMipSolutionQueryOriginBeforeDive) {
+            if (buffered > 0) {
+                ++queries_after;
+            } else if (solver.mipdata_->workers.size() == 2) {
                 HighsMipWorker& worker = solver.mipdata_->workers[0];
                 worker.addIncumbent(kInjected, kInjectedObjective, kSolutionSourceEvaluateNode);
                 buffered = worker.solutions_.size();
+                injected_at = reports.size();
             }
         };
-        for (const int type :
-             {kCallbackMipUserSolution, kCallbackMipImprovingSolution, kCallbackMipLogging}) {
+        for (const int type : {kCallbackMipUserSolution, kCallbackMipImprovingSolution,
+                               kCallbackMipLogging, kCallbackMipInterrupt}) {
             callback.active[type] = true;
         }
         solver.run();
         status = solver.modelstatus_;
         objective = solver.solution_objective_;
+        if (!solver.mipdata_->workers.empty()) {
+            HighsMipWorker& worker = solver.mipdata_->workers[0];
+            worker_infeasible = worker.getGlobalDomain().infeasible();
+            worker_terminated = worker.early_termination;
+        }
     }).join();
 
     REQUIRE(status == HighsModelStatus::kOptimal);
     CHECK(objective == Catch::Approx(kKnapsackOptimum));
-    REQUIRE(buffered == 1);
-    // The premise: the injected point and the optimum were both reported.
-    const auto reported = [&](double value) {
-        return std::ranges::any_of(reports, [&](const Report& report) {
-            return report.type == kCallbackMipImprovingSolution &&
-                   std::abs(report.objective - value) < 1e-6;
-        });
-    };
-    CHECK(reported(kInjectedObjective));
-    CHECK(reported(kKnapsackOptimum));
     for (const Report& report : reports) {
         CAPTURE(report.type, report.objective, report.dual_bound);
         CHECK(report.dual_bound <= kKnapsackOptimum + 1e-6);
     }
+    for (const int type : {kCallbackMipUserSolution, kCallbackMipImprovingSolution,
+                           kCallbackMipLogging, kCallbackMipInterrupt}) {
+        CAPTURE(type);
+        CHECK(std::ranges::any_of(reports,
+                                  [&](const Report& report) { return report.type == type; }));
+    }
+    // The premise: the round after the injection was the last, the worker's
+    // domain was empty after it, and both solutions were added after it.
+    const auto added = [&](double value) {
+        return std::any_of(reports.begin() + static_cast<std::ptrdiff_t>(injected_at),
+                           reports.end(), [&](const Report& report) {
+                               return report.type == kCallbackMipImprovingSolution &&
+                                      std::abs(report.objective - value) < 1e-6;
+                           });
+    };
+    const bool ended_infeasible = buffered == 1 && queries_after == 0 && worker_infeasible &&
+                                  worker_terminated && added(kInjectedObjective) &&
+                                  added(kKnapsackOptimum);
+#ifdef __APPLE__
+    // Linux is the reference platform, where the premise always holds.
+    if (!ended_infeasible) {
+        SKIP("HiGHS's search did not end on an infeasible worker (macOS)");
+    }
+#endif
+    CAPTURE(buffered, queries_after, worker_infeasible, worker_terminated);
+    REQUIRE(ended_infeasible);
 }
