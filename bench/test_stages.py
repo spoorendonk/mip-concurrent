@@ -1588,6 +1588,8 @@ class RaceScoring(unittest.TestCase):
         # Then the first-incumbent SGM over the three feasible runs (10, 10
         # and 5 s), the primal-gap SGM at the limit and the one killed run.
         self.assertAlmostEqual(float(rows["stage1"][7]), sgm([10, 10, 5], 1.0), 1)
+        gaps = [float(got["stage1", i]["primal_gap"]) for i in RACE_RUNS]
+        self.assertAlmostEqual(float(rows["stage1"][8]), sgm(gaps, 0.001), 4)
         self.assertEqual(rows["stage1"][9], "1")
         self.assertNotIn("### Late returns", proc.stdout)
         # One per-instance row per instance, a column per arm.
@@ -1601,23 +1603,40 @@ class RaceScoring(unittest.TestCase):
         path = os.path.join(self.tree, "stage1", "seed0", "30n20b8.log")
         with open(path, "w") as f:
             f.write(race_log([(10, 604), (T + 20, 302)], "optimal", T + 30))
+        late_row = r"(?m)^\| stage1 \| 0 \| 30n20b8 \| 130\.0 \| 30\.0 \|$"
+        # Without a manifest the limit the tree ran at is unknown: the run is
+        # cut at T but not listed.
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(arm_rows(proc.stdout)["stage1"][5:7], ["1", "2"])
+        self.assertNotIn("### Late returns", proc.stdout)
+
+        def ran_at(limit: float) -> None:
+            os.makedirs(os.path.join(self.tree, "_harness"), exist_ok=True)
+            path = os.path.join(self.tree, "_harness", "manifest.json")
+            with open(path, "w") as f:
+                json.dump({"arms": {}, "time_limit": limit}, f)
+
+        ran_at(T)
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = arm_rows(proc.stdout)
         self.assertEqual(rows["stage1"][5:7], ["1", "2"])
         self.assertEqual(rows["stage1"][3], "0")
-        self.assertRegex(
-            proc.stdout, r"(?m)^\| stage1 \| 0 \| 30n20b8 \| 130\.0 \| 30\.0 \|$"
-        )
+        self.assertRegex(proc.stdout, late_row)
         with open(os.path.join(self.tree, "runs.csv")) as f:
             got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
         self.assertEqual(float(got["stage1", "30n20b8"]["primal_bound"]), 604)
 
-        # A tree run at 200 s and scored at T: the same run is on time, so
-        # not listed, but still read cut at T.
-        os.makedirs(os.path.join(self.tree, "_harness"))
-        with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
-            json.dump({"arms": {}, "time_limit": 2 * T}, f)
+        # Scored at 2T, the run is not cut, but it was late at the T it ran
+        # at, so it is still listed.
+        proc = self.report("--time-limit", f"{2 * T:g}")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertRegex(proc.stdout, late_row)
+
+        # A tree run at 2T and scored at T: the same run is on time, so not
+        # listed, but still read cut at T.
+        ran_at(2 * T)
         proc = self.report()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(arm_rows(proc.stdout)["stage1"][5:7], ["1", "2"])

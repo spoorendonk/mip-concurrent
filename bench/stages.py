@@ -1388,7 +1388,7 @@ def parse_race_log(ph: ModuleType, path: str):
 
 
 def clip_late_runs(
-    ph: ModuleType, results, tl: float, ran_at: float, shown: set[str]
+    ph: ModuleType, results, tl: float, ran_at: float | None, shown: set[str]
 ) -> list[tuple[str, int, str, float]]:
     """Read every run that returned past `tl` and its grace as cut there.
 
@@ -1406,31 +1406,36 @@ def clip_late_runs(
 
     Returns (arm, seed, instance, returned at) for each run of the `shown`
     instances that returned past `ran_at`, the limit the tree ran at, and its
-    grace: a run that was late, not one a shorter `tl` cuts.
+    grace: a run that was late, whatever `tl` cuts.  Without a manifest
+    `ran_at` is None, the limit unknown, and nothing is listed.
     """
     grace = ph.MIPFEAS_LIMIT_GRACE_S
     late = []
     for arm, seeds in sorted(results.items()):
         for seed, runs in sorted(seeds.items()):
             for inst, r in sorted(runs.items()):
+                late_run = ran_at is not None and r.solve_time > ran_at + grace
+                if late_run and inst in shown:
+                    late.append((arm, seed, inst, r.solve_time))
                 if r.solve_time <= tl + grace:
                     continue
                 last = r.last_incumbent_at(tl)
                 r.primal_bound = float("inf") if last is None else last
-                if r.solve_time > ran_at + grace and inst in shown:
-                    late.append((arm, seed, inst, r.solve_time))
     return late
 
 
-def print_late(late: list[tuple[str, int, str, float]], ran_at: float) -> None:
+def print_late(
+    late: list[tuple[str, int, str, float]], ran_at: float, grace: float
+) -> None:
     """The runs that returned late, per arm, with by how much."""
     if not late:
         return
     print(f"\n### Late returns ({len(late)})\n")
     print(
-        f"Runs that returned more than the 1 s grace past the {ran_at:g} s limit"
-        " they ran at.  Every table of this report but the harness's summary"
-        " reads them cut at the report's limit (primal bound, proof, time).\n"
+        f"Runs that returned more than the {grace:g} s grace past the {ran_at:g} s"
+        " limit they ran at.  Every table of this report but the harness's"
+        " summary reads them cut at the report's limit (primal bound, proof,"
+        " time).\n"
     )
     print(
         "| arm | seed | instance | returned at [s] | late by [s] |\n|---|---|---|---|---|"
@@ -2152,7 +2157,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     instances = ar.get_common_instances(results, arms)
     # Late against the limit the tree ran at, which a report at a shorter
     # `tl` does not change; every run is still read cut at `tl`.
-    ran_at = (read_manifest(output) or {}).get("time_limit", tl)
+    ran_at = (read_manifest(output) or {}).get("time_limit")
     late = clip_late_runs(ph, results, tl, ran_at, set(instances))
     z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
     agg = ar.aggregate_results(results, arms, tl)
@@ -2193,7 +2198,8 @@ def cmd_report(args: argparse.Namespace) -> None:
         # The time to the first incumbent over the runs feasible by the
         # limit, and the primal gap at the limit with a run that found none
         # at the harness's missing value.
-        first = ar.shifted_geomean([m["t_first"] for m in ms if m["feasible"]], 1.0)
+        t1s = [m["t_first"] for m in ms if m["feasible"]]
+        first = f"{ar.shifted_geomean(t1s, 1.0):.1f}" if t1s else "-"
         gap = ar.shifted_geomean([m["primal_gap"] for m in ms], 0.001)
         killed = sum(bool(m["killed"]) for m in ms)
         counts = [
@@ -2208,7 +2214,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             wl = [str(w[a]), str(w[ref])]
         print(
             f"| {a} | {pi:.4f} | {' | '.join(map(str, counts))} | {t:.1f} "
-            f"| {' | '.join(wl)} | {first:.1f} | {gap:.4f} | {killed} |"
+            f"| {' | '.join(wl)} | {first} | {gap:.4f} | {killed} |"
         )
     print(
         "\nPI SGM shift 0.001, time SGM shift 1 s; wins and losses: strictly better or"
@@ -2217,7 +2223,7 @@ def cmd_report(args: argparse.Namespace) -> None:
         " gap at the limit.  With several seeds each instance is its harness"
         " seed-median run here; the paired comparisons use every seed."
     )
-    print_late(late, ran_at)
+    print_late(late, ran_at, ph.MIPFEAS_LIMIT_GRACE_S)
     pairs = args.pairs or [p for p in COMPARISONS if p[0] in arms and p[1] in arms]
     manifest = read_manifest(output) or {}
     # What each arm ran, from the manifest of a tree `run` made.
