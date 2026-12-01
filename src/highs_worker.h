@@ -150,8 +150,9 @@ void use_dfs_seats(std::span<WorkerConfig> configs);
 // check, sub-MIPs and strong branching included, and in the LP relaxations'
 // simplex; the deadline becomes HiGHS's own time limit, set just before the
 // run, so it also covers the phases the terminator does not reach: presolve,
-// LPs solved by an interior point method (IPX, HiPO), and the separate HiGHS
-// instances mip-heuristics' heuristics run (its FPR LP, PDLP).  A stop
+// LPs solved by an interior point method (IPX, HiPO) other than the analytic
+// centre, and the separate HiGHS instances mip-heuristics' heuristics run
+// (its FPR LP, PDLP).  A stop
 // reaches the MIP at its next limit check after those return.  `deadline` of
 // `time_point::max()` is no limit.
 //

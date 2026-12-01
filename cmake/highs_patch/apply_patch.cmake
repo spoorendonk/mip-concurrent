@@ -2926,8 +2926,10 @@ else()
 endif()
 
 # ── The root's unpolled stretches on a large LP (#129) ──
-# neos-4532248-waihi overran the race's stop by minutes in three places that
-# neither the stop nor the time limit reached.
+# neos-4532248-waihi overran the race's stop by minutes in three places.  The
+# first two now end on the stop and on the time limit; the third ends on the
+# stop alone, so a solve with only a time limit (an LNS sub-solve) can still
+# overrun it there.
 #
 # HighsMipSolverData.cpp: the analytic centre is an LP solved by a Highs
 # instance of its own, given no time limit and no stop.  It gets what the MIP
@@ -2944,7 +2946,7 @@ if(_found EQUAL -1)
         "the analytic centre's stop (#129)")
     set(_anchor "    if (HighsInt(sol.size()) != mipsolver.numCol()) return;\n    analyticCenterStatus = ipm.getModelStatus();\n")
     mc_replace_once(MIP_DATA_AC_CONTENT "${_anchor}"
-        "    // ${_key}: a solve ended early has no centre.\n    if (mc_stopped() || ipm.getModelStatus() == HighsModelStatus::kTimeLimit)\n      return;\n${_anchor}"
+        "    // ${_key}: a solve the stop or the limit ended has no centre; an end\n    // in the centring steps can leave any model status.\n    if (mc_stopped() ||\n        mipsolver.timer_.read() >= mipsolver.options_mip_->time_limit) {\n      if (ipm.getModelStatus() != HighsModelStatus::kOptimal)\n        analyticCenterStatus = ipm.getModelStatus();\n      return;\n    }\n${_anchor}"
         "the analytic centre's result (#129)")
     mc_expect("${MIP_DATA_AC_CONTENT}" "${_key}" 2 "HighsMipSolverData.cpp"
         "the analytic centre's stop (#129)")
@@ -2978,8 +2980,9 @@ else()
 endif()
 
 # HighsDomain.h, HighsCliqueTable.cpp: presolve's clique merging after
-# probing.  It ends at a clique's start once stopped, where the table is
-# consistent and an upstream merge may also end (its entry limit).
+# probing.  Once stopped, each of its two loops (the model's cliques, then the
+# others) ends at a clique's start, where the table, its extensions and its
+# deleted rows are all settled.
 file(READ "${MIP_DIR}/HighsDomain.h" DOMAIN_STOP_CONTENT)
 string(FIND "${DOMAIN_STOP_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
@@ -2998,9 +3001,9 @@ endif()
 file(READ "${MIP_DIR}/HighsCliqueTable.cpp" CLIQUE_MERGE_CONTENT)
 string(FIND "${CLIQUE_MERGE_CONTENT}" "${_key}" _found)
 if(_found EQUAL -1)
-    set(_anchor "  for (HighsInt k = 0; k != numcliqueslots; ++k) {\n    if (cliques[k].start == -1) continue;\n    if (!cliques[k].equality && cliques[k].origin == kHighsIInf) continue;\n")
+    set(_anchor "    assert(numclqvars != 0);\n    if (numclqvars == 0) continue;\n\n    CliqueVar* clqvars = &cliqueentries[cliques[k].start];\n")
     mc_replace_once(CLIQUE_MERGE_CONTENT "${_anchor}"
-        "  for (HighsInt k = 0; k != numcliqueslots; ++k) {\n    if (globaldomain.stopped()) return;  // ${_key}\n    if (cliques[k].start == -1) continue;\n    if (!cliques[k].equality && cliques[k].origin == kHighsIInf) continue;\n"
+        "    assert(numclqvars != 0);\n    if (numclqvars == 0) continue;\n    if (globaldomain.stopped()) break;  // ${_key}\n\n    CliqueVar* clqvars = &cliqueentries[cliques[k].start];\n"
         "the model cliques' merging (#129)")
     set(_anchor "    for (HighsInt k = 0; k != numcliqueslots; ++k) {\n      if (cliques[k].start == -1) continue;\n      if (cliques[k].origin != -1) continue;\n")
     mc_replace_once(CLIQUE_MERGE_CONTENT "${_anchor}"
