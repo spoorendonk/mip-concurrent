@@ -606,34 +606,154 @@ TEST_CASE("the proof raises the dual only when the reported solution is the prov
     }
 }
 
+namespace {
+
+// What a race reports that stopped on the gap at x = `stopped_on`, its bound
+// and the pool's best both that solution's objective, and whose worker 1,
+// not yet stopped, then found x = `later`, better, with its own bound `open`
+// far off.  Worker 1 publishes `later` (`pooled`) or only returns it.
+RaceResult after_gap_stop(const OriginalModel& model, double stopped_on, double later, double open,
+                          bool pooled = true) {
+    const std::optional<double> stop_objective = model.checked_objective(at(stopped_on));
+    const std::optional<double> later_objective = model.checked_objective(at(later));
+    REQUIRE(stop_objective);
+    REQUIRE(later_objective);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(0, at(stopped_on)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, model.sense, stop, GapLimits{.relative = 0.0}, 2);
+    board.report_dual(*stop_objective);
+    board.check_gap();
+    REQUIRE(board.reason() == StopReason::kGapLimit);
+    if (pooled) {
+        REQUIRE(pool.publish(1, at(later)) != PublishResult::kInvalid);
+    }
+    std::vector<WorkerResult> workers;
+    workers.push_back(
+        worker(WorkerStatus::kStopped, *stop_objective, *stop_objective, at(stopped_on)));
+    workers.push_back(worker(WorkerStatus::kStopped, *later_objective, open, at(later)));
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    CHECK(result.objective == *later_objective);
+    CHECK(result.solution == at(later));
+    return result;
+}
+
+// `line` with objective `cost` x + `offset`.
+OriginalModel scaled_line(Sense sense, double cost, double offset, double tolerance = 1e-6) {
+    OriginalModel model = line(sense, tolerance);
+    model.col_cost = {cost};
+    model.offset = offset;
+    return model;
+}
+
+}  // namespace
+
 TEST_CASE("a gap stop stands when a solution better by tolerance follows it", "[board][summary]") {
     // #128: one worker's bound meets the pool's best and stops the race; a
-    // worker not yet stopped then publishes a solution that the feasibility
-    // tolerance lets lie below the bound by more than the gaps' slack.
+    // worker not yet stopped then finds a solution that only the feasibility
+    // tolerance lets lie past the bound, here by 5e-5, more than the gaps'
+    // slack of 1e-6.
+    struct Case {
+        Sense sense;
+        double offset, stopped_on, later, open;
+    };
+    for (const Case& c : {Case{Sense::kMinimize, 1e6, 1.0, 1.0 - 5e-7, 9e5},
+                          Case{Sense::kMaximize, 0.0, 1e6, 1e6 + 5e-7, 1.1e8}}) {
+        const OriginalModel exact = scaled_line(c.sense, 100.0, c.offset, 0.0);
+        REQUIRE(exact.checked_objective(at(c.stopped_on)));
+        REQUIRE_FALSE(exact.checked_objective(at(c.later)));
+        for (const bool pooled : {true, false}) {
+            INFO((c.sense == Sense::kMinimize ? "min" : "max") << (pooled ? ", pooled" : ""));
+            const RaceResult result = after_gap_stop(scaled_line(c.sense, 100.0, c.offset),
+                                                     c.stopped_on, c.later, c.open, pooled);
+            CHECK(result.status == RaceStatus::kOptimal);
+            CHECK(result.dual_bound == result.objective);
+            CHECK(result.gap == 0.0);
+        }
+    }
+}
+
+TEST_CASE("a gap stop contradicted by a better solution is not claimed", "[board][summary]") {
+    struct Case {
+        const char* name;
+        Sense sense;
+        double cost, stopped_on, later, open;
+    };
+    for (const Case& c : {
+             Case{"far, min", Sense::kMinimize, 1.0, 100.0, 95.0, 90.0},
+             Case{"far, max", Sense::kMaximize, 1.0, 100.0, 105.0, 110.0},
+             // Strictly feasible: no tolerance explains it, so 10 was no bound.
+             Case{"near, min", Sense::kMinimize, 1.0, 10.0, 10.0 - 1e-5, 9.0},
+             Case{"near, max", Sense::kMaximize, 1.0, 10.0, 10.0 + 1e-5, 11.0},
+             // Feasible only at the tolerance, but 5 better on 1e7 (5e-7
+             // relative): too far to be the same objective found again.
+             Case{"scaled by the tolerance", Sense::kMinimize, 1e7, 1.0, 1.0 - 5e-7, 9e6},
+         }) {
+        INFO(c.name);
+        const RaceResult result =
+            after_gap_stop(scaled_line(c.sense, c.cost, 0.0), c.stopped_on, c.later, c.open);
+        CHECK(result.status == RaceStatus::kInterrupted);
+        CHECK(result.dual_bound == c.open);
+    }
+}
+
+TEST_CASE("the margin of one objective is where a later solution contradicts a gap stop",
+          "[board][summary]") {
     for (const Sense sense : {Sense::kMinimize, Sense::kMaximize}) {
         INFO((sense == Sense::kMinimize ? "min" : "max"));
-        const double better = sense == Sense::kMinimize ? 10.0 - 1e-5 : 10.0 + 1e-5;
-        const double open = sense == Sense::kMinimize ? 9.0 : 11.0;  // its own bound, far off
+        const double s = sense == Sense::kMinimize ? 1.0 : -1.0;
         const OriginalModel model = line(sense);
-        ExchangePool pool(model, kCapacity);
-        REQUIRE(pool.publish(0, at(10.0)) == PublishResult::kNewBest);
-        std::stop_source stop;
-        const GapLimits gaps{.relative = 0.0};
-        RaceBoard board(&pool, sense, stop, gaps, 2);
-        board.report_dual(10.0);
-        board.check_gap();
-        REQUIRE(board.reason() == StopReason::kGapLimit);
-        REQUIRE(pool.publish(1, at(better)) == PublishResult::kNewBest);
-        std::vector<WorkerResult> workers;
-        workers.push_back(worker(WorkerStatus::kStopped, 10.0, 10.0, at(10.0)));
-        workers.push_back(worker(WorkerStatus::kStopped, better, open, at(better)));
-        const RaceResult result =
-            mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
-        CHECK(result.status == RaceStatus::kOptimal);
-        CHECK(result.objective == better);
-        CHECK(result.dual_bound == better);
-        CHECK(result.gap == 0.0);
+        const double bound = 1e5;
+        const double open = sense == Sense::kMinimize ? 9e4 : 1.1e5;
+        const double margin = s * mip_concurrent::tightened(s * bound);
+        const double past = std::nextafter(margin, -s * kInf);
+        const RaceResult on = after_gap_stop(model, bound, margin, open);
+        CHECK(on.status == RaceStatus::kOptimal);
+        CHECK(on.dual_bound == margin);
+        const RaceResult beyond = after_gap_stop(model, bound, past, open);
+        CHECK(beyond.status == RaceStatus::kInterrupted);
+        CHECK(beyond.dual_bound == open);
+
+        // The board judges a running race by the same rule: a bound taken
+        // before the solution, and one reported after it.
+        for (const double x : {margin, past}) {
+            ExchangePool pool(model, kCapacity);
+            std::stop_source stop;
+            RaceBoard before(&pool, sense, stop, GapLimits{.relative = 0.0}, 1);
+            before.report_dual(bound);
+            REQUIRE(pool.publish(0, at(x)) == PublishResult::kNewBest);
+            before.check_gap();
+            CHECK(stop.stop_requested() == (x == margin));
+            RaceBoard after(&pool, sense, stop, GapLimits{.relative = 0.0}, 1);
+            after.report_dual(bound);
+            CHECK(after.best_dual() == (x == margin ? bound : -s * kInf));
+        }
     }
+}
+
+TEST_CASE("the dual bound of a seat with a refused incumbent holds after a gap stop",
+          "[board][summary]") {
+    // The race stopped on 100 and reports 95; the seat whose 90 the pool
+    // refused still bounds it by 90, and nothing is claimed optimal.
+    const OriginalModel model = line(Sense::kMinimize);
+    ExchangePool pool(model, kCapacity);
+    REQUIRE(pool.publish(0, at(100.0)) == PublishResult::kNewBest);
+    std::stop_source stop;
+    RaceBoard board(&pool, Sense::kMinimize, stop, GapLimits{.relative = 0.0}, 2);
+    board.report_dual(100.0);
+    board.check_gap();
+    REQUIRE(board.reason() == StopReason::kGapLimit);
+    REQUIRE(pool.publish(1, at(95.0)) == PublishResult::kNewBest);
+    std::vector<WorkerResult> workers;
+    workers.push_back(worker(WorkerStatus::kStopped, 90.0, 90.0));
+    workers.back().exchange.publish_refused = 1;
+    workers.push_back(worker(WorkerStatus::kStopped, 95.0, 80.0, at(95.0)));
+    const RaceResult result =
+        mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
+    CHECK(result.status == RaceStatus::kInterrupted);
+    CHECK(result.objective == 95.0);
+    CHECK(result.dual_bound == 90.0);
 }
 
 TEST_CASE("a gap stop on a solution failing the check is not claimed", "[board][summary]") {

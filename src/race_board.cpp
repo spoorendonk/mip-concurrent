@@ -36,9 +36,16 @@ double consistency_slack(double primal_key, const GapLimits& gaps) {
     return std::max(gaps.absolute, gaps.relative * std::max(1.0, std::abs(primal_key)));
 }
 
+// Whether `dual_key` can stand beside `primal_key`: contradicted only by an
+// objective that beats it by more than the gaps' slack and by more than the
+// margin under which the pool and the imports take two objectives for the
+// same one (`tightened`).  A solution feasible only at the tolerance can lie
+// past a valid bound by more than a small absolute gap (#128); one past it by
+// more than the margin as well is not told apart from a wrong bound, so the
+// bound is dropped.
 bool consistent(double dual_key, double primal_key, const GapLimits& gaps) {
     return std::isfinite(dual_key) &&
-           (!std::isfinite(primal_key) ||
+           (!std::isfinite(primal_key) || tightened(dual_key) <= primal_key ||
             dual_key <= primal_key + consistency_slack(primal_key, gaps));
 }
 
@@ -352,13 +359,6 @@ double decide_dual(const RaceResult& result, const RaceBoard& board, double sens
         if (within_gap(objective_key, proved_key, board.gaps())) {
             dual_key = std::max(dual_key, std::min(proved_key, objective_key));
         }
-    }
-    if (result.reason == StopReason::kGapLimit && !result.solution.empty()) {
-        // The bound the race stopped on, consistent with the pool's best then.
-        // A solution a worker found before it saw the stop may beat that bound
-        // by what the feasibility tolerance allows, more than the gaps' slack,
-        // which says nothing against the proof (#128).
-        dual_key = std::max(dual_key, std::min(sense * board.best_dual(), objective_key));
     }
     return dual_key;
 }

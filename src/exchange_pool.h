@@ -29,7 +29,8 @@ class IncumbentTrace;
 // the same solution comes back an ulp or so off.  Every comparison of a new
 // objective with a shared one takes it: a worker importing a pooled
 // solution, a heuristic or LNS worker publishing, the pool counting a new
-// best and the incumbent trace.  1e-9 is the margin
+// best, the board checking a dual bound against one and the incumbent trace.
+// 1e-9 is the margin
 // mip-heuristics' `SolutionPool` itself counts an improvement by
 // (`kImprovementObjMargin`), far below any gap tolerance.  Relative, so it
 // hides an improvement smaller than 1e-9 of the objective, offset included:

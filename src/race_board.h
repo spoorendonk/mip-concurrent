@@ -70,11 +70,12 @@ bool within_gap(double primal_key, double dual_key, const GapLimits& gaps);
 //   anyone.  Release on a successful update, acquire on load; the value
 //   guards nothing else, and a stale read only delays a gap stop to the next
 //   check.  Raise-only, so a bound taken too high (consistent when it
-//   arrived, but past a solution found later) stays: `check_gap` then
-//   refuses to stop on it, and the race loses gap stops until the pool's
-//   best rises above it again, which it never does.  A cost in speed, not in
-//   correctness, and only for a dual bound that is not a bound, which HiGHS
-//   does not report.
+//   arrived, but past a solution found later by more than the gaps' slack
+//   and `kImportMargin`) stays: `check_gap` then refuses to stop on it, the
+//   race loses gap stops, and `summarize` drops it.  A bound contradicted by
+//   less, or by nothing, counts, so the result rests on the workers' bounds
+//   being valid.  A solution feasible only at the tolerance can contradict a
+//   valid one.
 // - `reason_`: kNone until the first stop, set once by compare-exchange
 //   (acq_rel), so concurrent stops cannot overwrite each other; read after
 //   the join.
@@ -100,7 +101,7 @@ public:
     // from a worker at the race's (loosest) feasibility tolerance, whose
     // bound holds at the race's tolerance, and only if finite and
     // consistent: not beyond the pool's best objective by more than the gap
-    // tolerance.  Thread-safe.
+    // tolerance and `kImportMargin`.  Thread-safe.
     void report_dual(double dual_bound, bool at_race_tolerance = true);
 
     // Stops the race with kGapLimit when the pool's best objective and the
@@ -195,8 +196,9 @@ enum class RaceStatus {
     kUnbounded,
     kUnboundedOrInfeasible,
     kTimeLimit,
-    // Stopped without a proof or the time limit: from outside, or every MIP
-    // worker ended on a limit of its own.
+    // Stopped without a proof or the time limit: from outside, every MIP
+    // worker ended on a limit of its own, or the solution reported
+    // contradicted the proof.
     kInterrupted,
     // Every MIP worker ended in an error.
     kError,
@@ -280,10 +282,11 @@ struct RaceResult {
 // raised to the proved objective, as SCIP sets the dual bound to the primal:
 // the proving worker's own when it ended optimal (one the board counts, so
 // none whose incumbent the pool refused), the objective reported when it
-// ended infeasible under an imported cutoff.  When it stopped on the gap, the
-// board's bound counts, capped at the objective, even where a solution found
-// before its worker saw the stop beats it by more than the gaps' slack, as
-// the feasibility tolerance lets it.
+// ended infeasible under an imported cutoff.  Consistent: the objective beats
+// the bound by no more than the larger of the gaps' slack and `kImportMargin`,
+// below which the race calls two objectives the same.  A gap stop gets no
+// exception: a bound beaten by more is dropped, and the race not called
+// optimal on it.
 //
 // Status, read off the board's stop reason, which holds the race's proofs:
 // - optimal on kOptimal or kGapLimit when there is a solution within the
