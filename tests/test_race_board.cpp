@@ -614,15 +614,16 @@ namespace {
 // far off.  Worker 1 publishes `later` (`pooled`) or only returns it.
 RaceResult after_gap_stop(const OriginalModel& model, double stopped_on, double later, double open,
                           bool pooled = true) {
-    const std::optional<double> stop_objective = model.checked_objective(at(stopped_on));
-    const std::optional<double> later_objective = model.checked_objective(at(later));
-    REQUIRE(stop_objective);
-    REQUIRE(later_objective);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double stop_objective = model.checked_objective(at(stopped_on)).value_or(nan);
+    const double later_objective = model.checked_objective(at(later)).value_or(nan);
+    REQUIRE(std::isfinite(stop_objective));
+    REQUIRE(std::isfinite(later_objective));
     ExchangePool pool(model, kCapacity);
     REQUIRE(pool.publish(0, at(stopped_on)) == PublishResult::kNewBest);
     std::stop_source stop;
     RaceBoard board(&pool, model.sense, stop, GapLimits{.relative = 0.0}, 2);
-    board.report_dual(*stop_objective);
+    board.report_dual(stop_objective);
     board.check_gap();
     REQUIRE(board.reason() == StopReason::kGapLimit);
     if (pooled) {
@@ -630,11 +631,11 @@ RaceResult after_gap_stop(const OriginalModel& model, double stopped_on, double 
     }
     std::vector<WorkerResult> workers;
     workers.push_back(
-        worker(WorkerStatus::kStopped, *stop_objective, *stop_objective, at(stopped_on)));
-    workers.push_back(worker(WorkerStatus::kStopped, *later_objective, open, at(later)));
+        worker(WorkerStatus::kStopped, stop_objective, stop_objective, at(stopped_on)));
+    workers.push_back(worker(WorkerStatus::kStopped, later_objective, open, at(later)));
     const RaceResult result =
         mip_concurrent::summarize(std::move(workers), &pool, model, board, false);
-    CHECK(result.objective == *later_objective);
+    CHECK(result.objective == later_objective);
     CHECK(result.solution == at(later));
     return result;
 }
@@ -758,7 +759,9 @@ TEST_CASE("the dual bound of a seat with a refused incumbent holds after a gap s
 
 TEST_CASE("a gap stop on a solution failing the check is not claimed", "[board][summary]") {
     // The race stopped on 1 - 5e-5, admitted at a loose tolerance; the final
-    // check refuses it and leaves 2, which the bound does not cover.
+    // check refuses it and leaves 2, which the bound does not cover.  2 is
+    // worse than the bound, so this guards the status's gap test, not what
+    // counts as contradicting a bound.
     const OriginalModel loose = line(Sense::kMinimize, 1e-4);
     const OriginalModel strict = line(Sense::kMinimize, 1e-6);
     const double stopped_on = 1.0 - 5e-5;

@@ -197,8 +197,9 @@ enum class RaceStatus {
     kUnboundedOrInfeasible,
     kTimeLimit,
     // Stopped without a proof or the time limit: from outside, every MIP
-    // worker ended on a limit of its own, or the solution reported
-    // contradicted the proof.
+    // worker ended on a limit of its own, or a proof that does not stand for
+    // the solution reported: one it contradicts, or one whose own solution
+    // failed the check.
     kInterrupted,
     // Every MIP worker ended in an error.
     kError,

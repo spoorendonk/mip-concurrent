@@ -32,9 +32,11 @@ class IncumbentTrace;
 // best, the board checking a dual bound against one and the incumbent trace.
 // 1e-9 is the margin
 // mip-heuristics' `SolutionPool` itself counts an improvement by
-// (`kImprovementObjMargin`), far below any gap tolerance.  Relative, so it
-// hides an improvement smaller than 1e-9 of the objective, offset included:
-// at an objective of 1e10, one of 10.
+// (`kImprovementObjMargin`), far below any usual relative gap.  Relative, so
+// it hides an improvement smaller than 1e-9 of the objective, offset
+// included: at an objective of 1e10, one of 10.  That can exceed an absolute
+// gap (9e-3 against 1e-6 on bell5), so the board's check of a dual bound
+// needs the margin beside the gaps' slack.
 inline constexpr double kImportMargin = 1e-9;
 
 // `key`, an objective in minimisation form, less the margin: what another

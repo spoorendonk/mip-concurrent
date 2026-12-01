@@ -29,9 +29,9 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // zero.
 constexpr double kZeroTolerance = 1e-9;
 
-// How far a dual bound in minimisation form may sit above the primal one and
-// still count as consistent: the gap tolerance, which is what the two are
-// compared under anyway.
+// The gap tolerance, which a dual bound in minimisation form and the primal
+// one are compared under anyway, as a distance: what `consistent` lets the
+// first sit above the second, unless the margin is larger.
 double consistency_slack(double primal_key, const GapLimits& gaps) {
     return std::max(gaps.absolute, gaps.relative * std::max(1.0, std::abs(primal_key)));
 }
@@ -150,8 +150,8 @@ double RaceBoard::best_dual() const {
 
 void RaceBoard::check_gap() {
     // A dual bound taken before the pool had a solution was checked against
-    // nothing; one past the pool's best is not a proof of anything, so it
-    // stops nothing either.
+    // nothing; one the pool's best contradicts (`consistent`) is not a proof
+    // of anything, so it stops nothing either.
     const double dual_key = -dual_key_.load(std::memory_order_acquire);
     const double primal_key = pool_key();
     if (consistent(dual_key, primal_key, gaps_) && within_gap(primal_key, dual_key, gaps_)) {
