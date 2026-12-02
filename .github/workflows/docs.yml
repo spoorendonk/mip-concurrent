@@ -1,11 +1,11 @@
 # Builds the Sphinx site (docs/) and deploys it to GitHub Pages, served at
-# https://spoorendonk.dk/mip-concurrent/. It runs by hand or on a release tag.
-# It only builds and deploys the site, never runs tests, and never runs on a
-# branch push or a pull request: the local gate is the CI (shared rule 18's
-# Pages exception). A push trigger on main waits for spoorendonk/wcp#1231.
+# https://spoorendonk.dk/mip-concurrent/. It runs by hand, on a release tag, or
+# on a push to main that changes what the site is built from. It only builds
+# and deploys the site, never runs tests, and never runs on another branch or
+# a pull request: the local gate is the CI (shared rule 18's Pages exception).
 #
 # A Pages site is public whatever the repository is, so both jobs are skipped
-# while the repository is private: a tag pushed then deploys nothing.
+# while the repository is private: a push then deploys nothing.
 #
 # Once public, Pages' source must be GitHub Actions, and its `github-pages`
 # environment needs a deployment rule for `v*` tags beside main (as cptp's
@@ -16,8 +16,20 @@ name: docs
 on:
   workflow_dispatch:
   push:
-    # Release tags, the ones docs/conf.py names the version from.
+    branches: [main]
+    # Release tags, the ones docs/conf.py names the version from. GitHub does
+    # not apply the path filter below to tag pushes.
     tags: ["v[0-9]*"]
+    # What the site is built from: the pages, the two READMEs they include,
+    # the Python package autoapi reads, pyproject.toml (the docs group's tools
+    # and conf.py's fallback version), and this file.
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "bench/README.md"
+      - "python/mip_concurrent/**"
+      - "pyproject.toml"
+      - ".github/workflows/docs.yml"
 
 permissions:
   contents: read
