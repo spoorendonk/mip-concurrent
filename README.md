@@ -21,8 +21,16 @@ Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-i
 A mixed-integer program in HiGHS's form:
 
 $$
-\min_x \; c^\top x \quad \text{s.t.} \quad L \le Ax \le U, \quad l \le x \le u, \quad x_j \in \mathbb{Z} \ (j \in I)
+\begin{aligned}
+\min \quad & c^\top x \\
+\text{s.t.} \quad
+& L_i \le a_i^\top x \le U_i && \forall i \in \{1, \dots, m\} \\
+& l_j \le x_j \le u_j && \forall j \in \{1, \dots, n\} \\
+& x_j \in \mathbb{Z} && \forall j \in I
+\end{aligned}
 $$
+
+- `x`: the `n` columns; `a_i`: row `i` of the `m × n` matrix `A`; `L_i`, `U_i`: its row bounds; `l_j`, `u_j`: column bounds (any of them may be infinite); `I`: the integer columns.
 
 The race returns the best solution any worker found, the best dual bound any worker proved and their gap. It is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the race's incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\{0,\ (z - z^*) / \max(|z|, |z^*|, 1)\}$ against the reference objective $z^*$, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
 
