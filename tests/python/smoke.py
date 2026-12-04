@@ -15,8 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Exact, as the stub generator's output depends on its version.
-TEST_REQUIREMENTS = ["pytest==9.2.0", "pybind11-stubgen==3.0.0"]
+# Exact, as the stub generator's output depends on its version; highspy is
+# the caller's modelling layer that test_highspy.py hands to solve().
+TEST_REQUIREMENTS = ["pytest==9.2.0", "pybind11-stubgen==3.0.0", "highspy==1.16.1"]
 
 
 def main() -> int:

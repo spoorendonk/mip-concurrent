@@ -1,0 +1,64 @@
+"""solve() on a highspy Highs object (run by smoke.py, highspy pinned there)."""
+
+from __future__ import annotations
+
+import highspy
+import mip_concurrent
+import pytest
+from common import FLUGPL
+
+
+def quiet_highs() -> highspy.Highs:
+    h = highspy.Highs()
+    h.setOptionValue("output_flag", False)
+    return h
+
+
+def test_built_model_races_and_takes_the_solution_back() -> None:
+    # A maximization with an offset, a continuous column with a cost that is
+    # not a short binary fraction, and a column in no row and no objective:
+    # what the MPS round trip has to carry over.
+    h = quiet_highs()
+    x = h.addIntegral(lb=0, ub=10, name="x")
+    y = h.addIntegral(lb=0, ub=10, name="y")
+    z = h.addVariable(lb=0, ub=highspy.kHighsInf, name="z")
+    h.addIntegral(lb=0, ub=1, name="unused")
+    h.addConstr(3 * x + 2 * y + z <= 17.5)
+    h.addConstr(x - y >= -2)
+    h.maximize(5 * x + 4 * y + 0.1 * z + 0.3)  # highspy's own solve
+    assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal
+    reference = h.getInfo().objective_function_value
+
+    result = mip_concurrent.solve(h, threads=2, time_limit=10, mip_rel_gap=0)
+    assert result.status == "optimal"
+    assert result.objective == pytest.approx(reference, rel=1e-9)
+    assert len(result.solution) == h.getNumCol()
+
+    n = len(result.solution)
+    assert h.setSolution(n, range(n), result.solution) == highspy.HighsStatus.kOk
+    assert list(h.getSolution().col_value) == result.solution
+
+
+def test_read_model_matches_the_file_path() -> None:
+    h = quiet_highs()
+    assert h.readModel(str(FLUGPL)) == highspy.HighsStatus.kOk
+    from_object = mip_concurrent.solve(h, threads=2, time_limit=10, mip_rel_gap=0)
+    from_path = mip_concurrent.solve(FLUGPL, threads=2, time_limit=10, mip_rel_gap=0)
+    assert from_object.status == from_path.status == "optimal"
+    assert from_object.objective == pytest.approx(from_path.objective, rel=1e-9)
+    assert len(from_object.solution) == len(from_path.solution)
+
+
+def test_object_without_write_model_is_a_type_error() -> None:
+    for model in (object(), 42, b"model.mps"):
+        with pytest.raises(TypeError, match="writeModel"):
+            mip_concurrent.solve(model, threads=2)
+
+
+def test_failing_write_model_is_a_runtime_error() -> None:
+    class Failing:
+        def writeModel(self, path: str) -> int:
+            return -1  # HiGHS's kError
+
+    with pytest.raises(RuntimeError, match="writeModel"):
+        mip_concurrent.solve(Failing(), threads=2)

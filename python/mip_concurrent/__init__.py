@@ -1,12 +1,14 @@
 """Concurrent MIP solving: the race of the ``mip-concurrent`` executable.
 
-One call, :func:`solve`, runs the race on a model file with the
-executable's options and returns its :class:`Result`.
+One call, :func:`solve`, runs the race on a model file, or on a highspy
+``Highs`` object's model, with the executable's options and returns its
+:class:`Result`.
 """
 
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import dataclass
 
 from . import _core
@@ -73,7 +75,8 @@ def _flag(name: str) -> str:
 
 
 def solve(
-    model_path: str | os.PathLike[str],
+    model: str | os.PathLike[str] | object,
+    /,
     *,
     time_limit: float | None = None,
     threads: int | None = None,
@@ -83,7 +86,18 @@ def solve(
     mip_abs_gap: float = 1e-6,
     **switches: object,
 ) -> Result:
-    """Run the race on the model at ``model_path``, as ``mip-concurrent`` does.
+    """Run the race on ``model``, as ``mip-concurrent`` does.
+
+    ``model`` is a model file's path (``.mps``, ``.lp``, gzipped too) or a
+    highspy ``Highs`` object, or any object with HiGHS's ``writeModel``: its
+    model is written to a temporary MPS file, raced, and the file deleted.
+    HiGHS writes MPS numbers at 17 significant digits, so the race reads the
+    model exactly.  The race runs mip-concurrent's own HiGHS, not the
+    object's, and leaves the object as it was; to hand the race's solution
+    back to it::
+
+        n = len(result.solution)
+        h.setSolution(n, range(n), result.solution)
 
     The keywords are the executable's options with their defaults:
     ``time_limit`` is ``--time-limit`` (``None``: no limit), ``threads`` is
@@ -99,13 +113,13 @@ def solve(
     :class:`KeyboardInterrupt` (during the model's read, once the read ends).
 
     Raises:
+        TypeError: a ``model`` that is neither a path nor has ``writeModel``.
         ValueError: an option the executable refuses (its exit status 2).
-        RuntimeError: a model, config or log directory that cannot be used,
-            or a race whose every HiGHS worker failed (its exit status 1).
+        RuntimeError: a model, config or log directory that cannot be used
+            (a ``writeModel`` that fails included), or a race whose every
+            HiGHS worker failed (its exit status 1).
     """
-    path = os.fspath(model_path)
-    # A leading dash would read as a flag.
-    args = ["./" + path if path.startswith("-") else path, "--seed", str(seed)]
+    args = ["--seed", str(seed)]
     args += ["--mip-rel-gap", repr(float(mip_rel_gap))]
     args += ["--mip-abs-gap", repr(float(mip_abs_gap))]
     if time_limit is not None:
@@ -122,6 +136,25 @@ def solve(
             args.append(
                 os.fspath(value) if isinstance(value, os.PathLike) else str(value)
             )
+    if isinstance(model, (str, os.PathLike)):
+        path = os.fspath(model)
+        # A leading dash would read as a flag.
+        return _race(["./" + path if path.startswith("-") else path, *args])
+    write_model = getattr(model, "writeModel", None)
+    if not callable(write_model):
+        raise TypeError(
+            "solve() takes a model file's path or an object with writeModel "
+            f"(a highspy Highs), not {type(model).__name__}"
+        )
+    with tempfile.TemporaryDirectory(prefix="mip_concurrent_") as directory:
+        path = os.path.join(directory, "model.mps")
+        # HiGHS's kError is -1; a warning (1) still writes the file.
+        if int(write_model(path)) < 0 or not os.path.isfile(path):
+            raise RuntimeError(f"writeModel could not write the model to {path}")
+        return _race([path, *args])
+
+
+def _race(args: list[str]) -> Result:
     raw = _core.solve(args)
     workers = [WorkerRow(**row) for row in raw.pop("workers")]
     winner = raw["winner"]
