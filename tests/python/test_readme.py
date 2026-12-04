@@ -34,6 +34,7 @@ def test_readme_has_one_example_of_each() -> None:
 def test_readme_python_example_runs_and_prints() -> None:
     (code,) = _blocks("python")
     assert '"model.mps"' in code
+    assert "time_limit=60" in code
     code = code.replace('"model.mps"', repr(str(FLUGPL))).replace(
         "time_limit=60", "time_limit=10"
     )
@@ -45,7 +46,7 @@ def test_readme_python_example_runs_and_prints() -> None:
         check=False,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.split()[0] == "optimal", run.stdout
+    assert run.stdout.split()[:1] == ["optimal"], run.stdout
 
 
 def test_readme_command_prints_the_lines_shown() -> None:

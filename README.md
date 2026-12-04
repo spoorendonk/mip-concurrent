@@ -30,11 +30,11 @@ The race returns the best solution any worker found, the best dual bound any wor
 
 The race follows Mexi and Rehfeldt's design, with four more HiGHS seats taken from SCIP's concurrent solver. New here is HiGHS as the engine, patched to read and write the pools during its search.
 
-1. **Race.** `--threads t` takes the first `t` entries of one priority list: eight HiGHS seats with diversified options, a LocalMIP and an LNS worker (the paper's ten), then SCIP's four further seats, more LNS and LocalMIP workers and reseeded copies. Each HiGHS seat sees the rows in its own random order.
+1. **Race.** `--threads t` takes the first `t` entries of one priority list: eight HiGHS seats with diversified options, a LocalMIP and an LNS worker (the paper's ten), then SCIP's four further seats, more LNS and LocalMIP workers and reseeded copies. Each HiGHS seat but the first sees the rows in its own random order.
 2. **Exchange solutions.** Every worker publishes the solutions it finds to one shared pool, checked against the original model. HiGHS polls it after every node, imports the best solution it did not find and takes the pool's best objective as its cutoff.
 3. **Exchange bounds.** The HiGHS seats share globally valid variable bounds, mapped through each seat's presolve into the original model's columns. The strong dual reductions and symmetry handling, which keep only some optimal solutions, stay with one seat.
 4. **Improve.** LocalMIP workers search all race long and restart from the pool's best when they stall; LNS workers fix part of a pooled solution and solve the rest as a sub-MIP below the pool's best.
-5. **Stop.** The race ends when a worker proves the model optimal or infeasible, when the pool's best and the best dual bound are within the gap, when every HiGHS seat has returned, or at the time limit.
+5. **Stop.** The race ends when a worker proves the model optimal, infeasible or unbounded, when the pool's best and the best dual bound are within the gap, when every HiGHS seat has returned, or at the time limit.
 
 Details, the portfolio and pseudocode: [Method](docs/method.md).
 

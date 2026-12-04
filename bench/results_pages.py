@@ -42,6 +42,8 @@ def load_harness(bench: Path) -> ModuleType:
     if not (bench / "analyze_results.py").is_file():
         sys.exit(f"results_pages: no analyze_results.py in {bench} (pass --harness)")
     sys.path.insert(0, str(bench))
+    # No __pycache__ in the fetched tree, as stages.py keeps it clean.
+    sys.dont_write_bytecode = True
     return importlib.import_module("analyze_results")
 
 

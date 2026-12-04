@@ -1845,15 +1845,16 @@ def print_busy(
     process CPU time over its run time, and the lowest worker's CPU share of
     its wall time; a HiGHS run's process CPU time over its wall time."""
 
-    def measure(a: str, seed_dir: str, i: str):
-        return measure_busy(output, a, seed_dir, i)
-
     rows, unmeasured = [], []
     for a in arms:
         for seed_dir in sorted(os.listdir(os.path.join(output, a))):
             if not seed_dir.startswith("seed"):
                 continue
-            found = [m for i in instances if (m := measure(a, seed_dir, i)) is not None]
+            found = [
+                m
+                for i in instances
+                if (m := measure_busy(output, a, seed_dir, i)) is not None
+            ]
             if found:
                 rows.append((a, seed_dir, found))
             # In a tree `run` made, a HiGHS run with a log and no CPU record:
