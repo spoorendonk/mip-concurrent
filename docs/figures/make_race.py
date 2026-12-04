@@ -1,10 +1,10 @@
 """Draw the docs site's race figure, logo and favicon from a short race.
 
-Run it from the repository root, with INSTANCE downloaded from MIPLIB 2017,
-the wheel the test build builds (`build/python/dist`) and the `figures` group:
+Run it from the repository root, with INSTANCE downloaded from MIPLIB 2017
+and the wheel the test build builds (`build/python/dist`):
 
     curl -fLO https://miplib.zib.de/WebData/instances/nexp-150-20-8-5.mps.gz
-    uv run --only-group figures --with build/python/dist/mip_concurrent-*.whl \\
+    uv run --no-project --with build/python/dist/mip_concurrent-*.whl \\
         python docs/figures/make_race.py nexp-150-20-8-5.mps.gz
 
 It races the built-in portfolio's first THREADS entries (all HiGHS seats) on
@@ -14,11 +14,10 @@ from the race's pool. It writes, next to itself, `race-light.svg` and
 `race-dark.svg` (the landing page's figure, one per Furo colour mode: each
 seat's best objective over time, imports marked, the race's best drawn
 thick), `logo-light.svg` and `logo-dark.svg` (the sidebar logo: the figure's
-race's best, stylised as the fixed LOGO_STEPS, so not drawn from the run),
-`favicon.svg`, and `race-card.png` (the light
-figure on a white card, the image a link to the site shows on LinkedIn and
-elsewhere, which do not render SVG). The docs build uses the committed files
-and never runs this script; the captions in docs/index.md describe them.
+race's best, stylised as the fixed LOGO_STEPS, so not drawn from the run)
+and `favicon.svg`; make_card.py then draws the link cards from the light
+figure. The docs build uses the committed files and never runs this script;
+the captions in docs/index.md describe them.
 
 A race is not deterministic, so every run draws a slightly different figure.
 It assumes what INSTANCE gives: a minimisation, and display lines whose node
@@ -35,7 +34,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import mip_concurrent
-from PIL import Image, ImageColor, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 # A MIPLIB 2017 network design instance on the smoke list: every seat finds
@@ -50,12 +48,6 @@ TIME_LIMIT = 10.0
 FIGURE_SIZE = (640.0, 360.0)
 # Plot area insets: left, right, top, bottom (room for the tick labels).
 INSETS = (56.0, 16.0, 12.0, 40.0)
-# The link-preview card: LinkedIn's 1.91:1 image, drawn SUPERSAMPLE times
-# larger and scaled down, so that its edges are smooth.
-CARD_SIZE = (1200, 627)
-CARD_MARGIN = 48.0
-CARD_BACKGROUND = "#ffffff"
-SUPERSAMPLE = 4
 
 
 @dataclass(frozen=True)
@@ -199,7 +191,7 @@ def svg(size: tuple[float, float], title: str, body: list[str]) -> str:
     )
 
 
-# The figure's marks, on its FIGURE_SIZE canvas; the card scales them.
+# The figure's marks, on its FIGURE_SIZE canvas.
 SEAT_WIDTH = 1.25
 SEAT_OPACITY = 0.7
 BEST_WIDTH = 5.0
@@ -281,55 +273,6 @@ def draw_figure(seats: list[list[Event]], pal: Palette) -> str:
     return svg(FIGURE_SIZE, f"A race of {len(seats)} HiGHS seats on {INSTANCE}", body)
 
 
-def draw_card(seats: list[list[Event]], pal: Palette) -> Image.Image:
-    """The figure's lines and marks as a CARD_SIZE PNG on CARD_BACKGROUND, without text."""
-    width, height = (side * SUPERSAMPLE for side in CARD_SIZE)
-    margin = CARD_MARGIN * SUPERSAMPLE
-    axes = fit(seats, (width, height), (margin, margin, margin, margin))
-    unit = axes.width / (FIGURE_SIZE[0] - INSETS[0] - INSETS[1])
-
-    image = Image.new("RGB", (width, height), CARD_BACKGROUND)
-    # RGBA drawing on an RGB image blends, as the SVG's opacities do.
-    draw = ImageDraw.Draw(image, "RGBA")
-
-    def rgba(color: str, opacity: float = 1.0) -> tuple[int, int, int, int]:
-        return (*ImageColor.getrgb(color)[:3], round(255 * opacity))
-
-    x0, y0 = axes.left, axes.top + axes.height
-    draw.line(
-        [(x0, axes.top), (x0, y0), (x0 + axes.width, y0)],
-        fill=rgba(pal.faded),
-        width=round(unit),
-    )
-    best = steps(axes, race_best(seats))
-    draw.line(
-        best,
-        fill=rgba(pal.accent, BEST_OPACITY),
-        width=round(BEST_WIDTH * unit),
-        joint="curve",
-    )
-    for seat in seats:
-        if seat:
-            draw.line(
-                steps(axes, seat),
-                fill=rgba(pal.faded, SEAT_OPACITY),
-                width=round(SEAT_WIDTH * unit),
-            )
-    for seat in seats:
-        for e in seat:
-            x, y = axes(e.time, e.objective)
-            r = (IMPORT_RADIUS if e.imported else FOUND_RADIUS) * unit
-            if e.imported:
-                draw.ellipse(
-                    (x - r, y - r, x + r, y + r),
-                    outline=rgba(pal.accent),
-                    width=round(IMPORT_STROKE * unit),
-                )
-            else:
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=rgba(pal.faded))
-    return image.resize(CARD_SIZE, Image.Resampling.LANCZOS)
-
-
 # The race's best as the figure draws it, in a unit square: falling in ever
 # smaller steps, each held longer, as a primal bound does.
 LOGO_STEPS = [(0.0, 0.0), (0.12, 0.0), (0.12, 0.6), (0.4, 0.6), (0.4, 1.0), (0.7, 1.0)]
@@ -380,7 +323,6 @@ def main() -> None:
         (HERE / f"race-{mode}.svg").write_text(draw_figure(seats, pal))
         (HERE / f"logo-{mode}.svg").write_text(draw_logo(pal.accent, 128.0, icon=False))
     (HERE / "favicon.svg").write_text(draw_logo(FAVICON_ACCENT, 64.0, icon=True))
-    draw_card(seats, LIGHT).save(HERE / "race-card.png", optimize=True)
     axes = fit(seats, FIGURE_SIZE, INSETS)
     print(
         f"{INSTANCE}: {result.status}, objective {result.objective:g}, "

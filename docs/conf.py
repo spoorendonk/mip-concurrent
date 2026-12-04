@@ -73,7 +73,8 @@ html_baseurl = "https://spoorendonk.dk/mip-concurrent/"
 # The site's identity: an accent colour, and a logo and favicon cut from the
 # landing page's figure. figures/make_race.py draws the figure and the logos
 # in these colours, and the favicon in FAVICON_ACCENT, an orange between them;
-# change them there too.
+# figures/make_card.py paints the link cards' panel in ACCENT_LIGHT. Change
+# them there too.
 ACCENT_LIGHT = "#c2410c"
 ACCENT_DARK = "#fb923c"
 html_theme_options = {
@@ -106,15 +107,17 @@ SUMMARY = (
 )
 
 # Open Graph tags, so that a link to the site shows a card on LinkedIn and
-# elsewhere. The image is a PNG, as they render no SVG; figures/make_race.py
+# elsewhere. The image is a PNG, as they render no SVG; figures/make_card.py
 # draws it, and its size is read from its PNG header.
 CARD = ROOT / "docs" / "figures" / "race-card.png"
 CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "mip-concurrent"
 ogp_image = "_static/race-card.png"
+# The card is the name, the subtitle and the links beside the landing figure.
 ogp_image_alt = (
-    "A race of eight HiGHS seats on one MIP: each seat's best objective over time, "
+    "mip-concurrent: concurrent mixed-integer programming solver, beside a race "
+    "of eight HiGHS seats on one MIP: each seat's best objective over time, "
     "falling in steps as the seats import each other's solutions."
 )
 # The card is the committed PNG; no generated social cards (they need matplotlib).
