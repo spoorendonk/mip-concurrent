@@ -10,7 +10,7 @@ conf.py's Open Graph image, for links to the docs site) and `github-card.png`
 (1280×640: the repository's social preview, which GitHub takes only as an
 upload in the repository's settings). Each card is the name, a line about the
 project and the two links on a panel in the site's accent colour, beside the
-landing page's figure. The docs card lists the docs link first, the GitHub
+landing page's figure with one word on it, its lanes' title. The docs card lists the docs link first, the GitHub
 card the repository. The text is set in Inter, which must be installed where fontconfig's
 `fc-match` finds it, and the PNGs come from cairosvg, which `uvx` fetches and
 which needs the cairo library (`brew install cairo` on macOS).
@@ -38,10 +38,20 @@ ACCENT = "#c2410c"
 TINT = "#ffedd5"
 FIGURE = HERE / "race-light.svg"
 # The part of the figure to show, in its own coordinates: the lanes and the
-# time axis (x 112 to 624, y 8 to 320, make_race.py's INSETS; the seat names
+# time axis (x 128 to 624, y 8 to 320, make_race.py's INSETS; the seat names
 # to their left are text, which the cards drop) with room for the lead's
 # stroke and the marks.
-FIGURE_VIEW = "104 2 528 322"
+FIGURE_VIEW = "120 2 512 322"
+# The lanes' title, the card's one word on the figure: it makes the lanes
+# the concurrent solvers the blurb names. Turned up the left, centred on the
+# lanes' mid-height in the figure's coordinates ((8 + 320) / 2). Time along
+# the bottom needs no word, and the tick labels are too small for a card.
+LANES_MID = 164.0
+LANES_TITLE = "workers"
+LABEL_SIZE = 24
+LABEL_ROOM = 32
+# conf.py's light-mode text colour, as the figure's ink.
+INK = "#374151"
 
 # Type sizes, set by eye so that the longest line fills the panel's width.
 NAME_SIZE = 68
@@ -90,8 +100,9 @@ DOCS: Link = (DOCS_ICON, f"spoorendonk.dk/{NAME}")
 def figure_body() -> str:
     """The figure's axes, ticks and lines: no root element, title or text.
 
-    A card's figure carries no words, which would be too small to read, so
-    the tick labels go; the ticks themselves (short paths) stay.
+    The figure's words would be too small to read on a card, so they go
+    (card() sets the lanes' title again, in the card's type); the ticks
+    themselves (short paths) stay.
     """
     svg = FIGURE.read_text()
     svg = re.sub(r"<title>.*?</title>", "", svg, flags=re.DOTALL)
@@ -151,8 +162,21 @@ def card(height: float, links: list[Link]) -> str:
             f'<text x="{PAD + 48}" y="{row:.1f}" {white} font-family="{FONT_SEMIBOLD}" '
             f'font-size="{LINK_SIZE}">{label}</text>'
         )
+    # The figure, with room on its left for the lanes' title, set in the
+    # card's type at a size a card shows and centred on the lanes where
+    # `meet` puts them.
+    left, width = PANEL + 40 + LABEL_ROOM, WIDTH - PANEL - 80 - LABEL_ROOM
+    _, vy, vw, vh = map(float, FIGURE_VIEW.split())
+    scale = min(width / vw, (height - 80) / vh)
+    lanes_mid = 40 + (height - 80 - vh * scale) / 2 + (LANES_MID - vy) * scale
+    label_x = PANEL + 40 + LABEL_SIZE * 0.75
     out.append(
-        f'<svg x="{PANEL + 40}" y="40" width="{WIDTH - PANEL - 80}" height="{height - 80:g}" '
+        f'<text x="{label_x:.1f}" y="{lanes_mid:.1f}" fill="{INK}" font-family="{FONT_MEDIUM}" '
+        f'font-size="{LABEL_SIZE}" text-anchor="middle" '
+        f'transform="rotate(-90 {label_x:.1f} {lanes_mid:.1f})">{LANES_TITLE}</text>'
+    )
+    out.append(
+        f'<svg x="{left}" y="40" width="{width}" height="{height - 80:g}" '
         f'viewBox="{FIGURE_VIEW}" preserveAspectRatio="xMidYMid meet">{figure_body()}</svg>'
     )
     out.append("</svg>")

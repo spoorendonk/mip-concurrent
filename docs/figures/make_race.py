@@ -1,20 +1,20 @@
 """Draw the docs site's race figure, logo and favicon.
 
-The figure is one race as its workers ran it: a lane per worker, a grey dot
-for each new incumbent a HiGHS seat found itself, a ring for each it
-imported from the pool, an orange dot wherever a worker found a new best
-for the whole race, and the race's lead as a thick band passing from lane
-to lane. The lead comes from what `mip-concurrent` prints (the worker
-table and the incumbent trace, `incumbent <s> <objective> <worker>`, one
-line per new best of the pool), the seats' own incumbents and imports from
-their logs (`--log-dir`): each display line with a source letter is a new
-incumbent, `X` (HiGHS's user solution) one imported. LocalMIP and LNS
-workers write no log, so their lanes show their leads alone. The committed
-figure is one race on INSTANCE, from the repository root:
+The figure is one race as its workers ran it: a lane per worker, faint for
+one that never led, the race's lead as a thick band passing from lane to
+lane, and an orange dot wherever a worker found a new best for the whole
+race, sized by how much it improved on the one before, so that a real
+overtake stands out from a last-digit polish. Time runs on a log scale,
+which gives the opening seconds, where a first solution is shared and
+improved, room beside the long end of the race. All of it comes from what
+`mip-concurrent` prints: the worker table and the incumbent trace
+(`incumbent <s> <objective> <worker>`, one line per new best of the pool).
+Every HiGHS seat imports every new best, so the seats' logs would add
+nothing the trace does not say. The committed figure is one race on
+INSTANCE, from the repository root:
 
-    build/mip-concurrent momentum1.mps.gz --threads 16 --time-limit 600 \\
-        --log-dir logs > race.log
-    python3 docs/figures/make_race.py race.log logs
+    build/mip-concurrent momentum1.mps.gz --threads 16 --time-limit 600 > race.log
+    python3 docs/figures/make_race.py race.log
 
 It writes, next to itself, `race-light.svg` and `race-dark.svg` (one per
 Furo colour mode), `logo-light.svg` and `logo-dark.svg` (the sidebar logo:
@@ -27,9 +27,10 @@ describe them.
 """
 
 import argparse
+import itertools
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,9 +40,9 @@ HERE = Path(__file__).resolve().parent
 INSTANCE = "momentum1"
 
 FIGURE_SIZE = (640.0, 360.0)
-# Plot area insets: left, right, top, bottom (room for the worker names and
-# the time axis).
-INSETS = (112.0, 16.0, 8.0, 40.0)
+# Plot area insets: left, right, top, bottom (room for the lanes' title and
+# the worker names, and for the time axis).
+INSETS = (128.0, 16.0, 8.0, 40.0)
 
 
 @dataclass(frozen=True)
@@ -62,44 +63,16 @@ FAVICON_FADED = "#8b919b"
 
 @dataclass(frozen=True)
 class Lead:
-    """A new best of the race: when, and which worker found it."""
+    """A new best of the race: when, its objective, and which worker found it."""
 
     time: float
+    objective: float
     worker: int
-
-
-@dataclass(frozen=True)
-class Seat:
-    """One worker: its seat's name and, for a HiGHS seat, its own new
-    incumbents and imports (seconds), from its log."""
-
-    name: str
-    found: list[float] = field(default_factory=list)
-    imported: list[float] = field(default_factory=list)
-
-
-# A display line with a source letter: `Src Proc InQueue Leaves Expl% BestBound
-# BestSol Gap Cuts InLp Confl LpIters Time`.
-DISPLAY = re.compile(r"^ ([A-Za-z]) +\d+ +\d+ +\d+ +[\d.]+% +\S+ +\S+ +.* ([\d.]+)s$")
-
-
-def read_seat(name: str, log: Path | None) -> Seat:
-    """A worker's seat and, where it wrote a log, its incumbents and imports.
-    The log's times run from the seat's own HiGHS start, a fraction of a
-    second after the race's, which the figure's scale does not show."""
-    seat = Seat(name)
-    if log is not None and log.is_file():
-        for line in log.read_text().splitlines():
-            if match := DISPLAY.match(line):
-                (seat.imported if match[1] == "X" else seat.found).append(
-                    float(match[2])
-                )
-    return seat
 
 
 WORKER_ROW = re.compile(r"^ +(\d+)  (\S+) ")
 RUN_TIME = re.compile(r"^time +([\d.]+)$")
-INCUMBENT = re.compile(r"^incumbent +([\d.]+) +\S+ +(\d+)$")
+INCUMBENT = re.compile(r"^incumbent +([\d.]+) +(\S+) +(\d+)$")
 
 
 def read_race(text: str) -> tuple[list[str], list[Lead], float]:
@@ -114,7 +87,7 @@ def read_race(text: str) -> tuple[list[str], list[Lead], float]:
         elif match := RUN_TIME.match(line):
             run_time = float(match[1])
         elif match := INCUMBENT.match(line):
-            leads.append(Lead(float(match[1]), int(match[2])))
+            leads.append(Lead(float(match[1]), float(match[2]), int(match[3])))
     if sorted(seats) != list(range(len(seats))):
         raise SystemExit("no worker table in the race's output")
     if not leads:
@@ -135,30 +108,50 @@ def nice_step(span: float, most: int) -> float:
 
 @dataclass(frozen=True)
 class Lanes:
-    """Maps (seconds, worker) onto a canvas: one lane per worker, top to bottom."""
+    """Maps (seconds, worker) onto a canvas: one lane per worker, top to
+    bottom, and time on a log scale from t_start to t_end."""
 
     left: float
     top: float
     width: float
     height: float
+    t_start: float
     t_end: float
     workers: int
 
     def x(self, t: float) -> float:
-        return self.left + t / self.t_end * self.width
+        span = math.log(self.t_end / self.t_start)
+        return (
+            self.left
+            + math.log(max(t, self.t_start) / self.t_start) / span * self.width
+        )
 
     def y(self, worker: int) -> float:
         return self.top + (worker + 0.5) * self.height / self.workers
 
+    def ticks(self) -> list[float]:
+        """1, 3, 10, 30, ... times t_start below t_end, and t_end itself
+        unless it would crowd the last of those (500 and 600)."""
+        ticks = []
+        decade = self.t_start
+        while decade < self.t_end:
+            ticks += [t for t in (decade, 3 * decade) if t < self.t_end]
+            decade *= 10
+        if self.t_end / ticks[-1] >= 1.5:
+            ticks.append(self.t_end)
+        return ticks
 
-def fit(workers: int, run_time: float) -> Lanes:
-    """The lanes on FIGURE_SIZE, the time axis to the race's run time, cut
-    to a whole tick (600 for a 600 s limit's 600.2)."""
+
+def fit(workers: int, leads: list[Lead], run_time: float) -> Lanes:
+    """The lanes on FIGURE_SIZE: time from the power of ten below the first
+    lead, which the log scale needs above zero (10 s for a first lead at
+    30 s), to the race's run time cut to a whole step (600 for 600.2)."""
     step = nice_step(run_time, 6)
     t_end = step * max(1, round(run_time / step))
+    t_start = 10.0 ** math.floor(math.log10(leads[0].time))
     left, right, top, bottom = INSETS
     width, height = FIGURE_SIZE[0] - left - right, FIGURE_SIZE[1] - top - bottom
-    return Lanes(left, top, width, height, t_end, workers)
+    return Lanes(left, top, width, height, t_start, t_end, workers)
 
 
 def polyline(
@@ -189,16 +182,31 @@ def svg(size: tuple[float, float], title: str, body: list[str]) -> str:
     )
 
 
-# The figure's marks, on its FIGURE_SIZE canvas.
+# The figure's marks, on its FIGURE_SIZE canvas. A lane whose worker never
+# led is drawn fainter: still a racer, but not part of the story.
 LANE_WIDTH = 1.25
 LANE_OPACITY = 0.7
+IDLE_LANE_OPACITY = 0.25
 LEAD_WIDTH = 6.0
 LEAD_OPACITY = 0.3
-LEAD_RADIUS = 3.5
-FOUND_RADIUS = 2.5
-IMPORT_RADIUS = 3.75
-IMPORT_STROKE = 1.5
+# A lead's dot grows with its improvement on the previous best, relative to
+# the objective, on a log scale from GAIN_MIN (or less: a last-digit polish)
+# to GAIN_MAX (or more); the first lead, with nothing before it, is drawn
+# at the largest.
+LEAD_RADIUS = (1.5, 7.0)
+GAIN_MIN = 1e-9
+GAIN_MAX = 1e-1
 FONT = 'font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11"'
+
+
+def lead_radius(gain: float | None) -> float:
+    """A lead dot's radius for its relative improvement (None: the first)."""
+    small, large = LEAD_RADIUS
+    if gain is None:
+        return large
+    span = math.log10(GAIN_MAX / GAIN_MIN)
+    share = math.log10(max(gain, GAIN_MIN) / GAIN_MIN) / span
+    return small + (large - small) * min(share, 1.0)
 
 
 def axis_marks(lanes: Lanes, seats: list[str], pal: Palette) -> list[str]:
@@ -210,20 +218,24 @@ def axis_marks(lanes: Lanes, seats: list[str], pal: Palette) -> list[str]:
             f'fill="none" stroke="{pal.faded}" stroke-width="1"/>'
         )
     ]
-    t_step = nice_step(lanes.t_end, 6)
-    # Ticks up to the axis's end, which need not fall on one (350 s, steps of 100).
-    for i in range(math.floor(lanes.t_end / t_step + 1e-9) + 1):
-        x = lanes.x(i * t_step)
+    for t in lanes.ticks():
+        x = lanes.x(t)
         body.append(
             f'<path d="M{x:.1f},{y0:.1f} v4" stroke="{pal.faded}" stroke-width="1"/>'
         )
         body.append(
             f'<text x="{x:.1f}" y="{y0 + 16:.1f}" fill="{pal.ink}" {FONT} '
-            f'text-anchor="middle">{i * t_step:g}</text>'
+            f'text-anchor="middle">{t:g}</text>'
         )
     body.append(
         f'<text x="{lanes.left + lanes.width / 2:.1f}" y="{y0 + 34:.1f}" fill="{pal.ink}" '
-        f'{FONT} text-anchor="middle">seconds</text>'
+        f'{FONT} text-anchor="middle">seconds (log scale)</text>'
+    )
+    # The lanes' title, turned to run up the left edge beside the seat names.
+    mid = lanes.top + lanes.height / 2
+    body.append(
+        f'<text x="12" y="{mid:.1f}" fill="{pal.ink}" {FONT} text-anchor="middle" '
+        f'transform="rotate(-90 12 {mid:.1f})">workers</text>'
     )
     body += [
         f'<text x="{lanes.left - 10:.1f}" y="{lanes.y(w) + 4:.1f}" fill="{pal.ink}" {FONT} '
@@ -234,19 +246,20 @@ def axis_marks(lanes: Lanes, seats: list[str], pal: Palette) -> list[str]:
 
 
 def draw_figure(
-    seats: list[Seat], leads: list[Lead], run_time: float, pal: Palette
+    seats: list[str], leads: list[Lead], run_time: float, pal: Palette
 ) -> str:
-    """A lane per worker with a HiGHS seat's own incumbents (grey dots) and
-    imports (rings), an orange dot per new best of the race on its finder's
-    lane, and the lead along the leader's lane until another finds better."""
-    lanes = fit(len(seats), run_time)
-    body = axis_marks(lanes, [seat.name for seat in seats], pal)
+    """A lane per worker, the race's lead along the leader's lane until
+    another finds better, and a dot where each new best was found, sized by
+    how much it improved on the one before."""
+    lanes = fit(len(seats), leads, run_time)
+    leaders = {lead.worker for lead in leads}
+    body = axis_marks(lanes, seats, pal)
     body += [
         polyline(
-            [(lanes.x(0), lanes.y(w)), (lanes.x(lanes.t_end), lanes.y(w))],
+            [(lanes.x(lanes.t_start), lanes.y(w)), (lanes.x(lanes.t_end), lanes.y(w))],
             pal.faded,
             LANE_WIDTH,
-            LANE_OPACITY,
+            LANE_OPACITY if w in leaders else IDLE_LANE_OPACITY,
         )
         for w in range(len(seats))
     ]
@@ -257,21 +270,14 @@ def draw_figure(
         band.append((lanes.x(lead.time), lanes.y(lead.worker)))
     band.append((lanes.x(lanes.t_end), band[-1][1]))
     body.append(polyline(band, pal.accent, LEAD_WIDTH, LEAD_OPACITY))
-    for w, seat in enumerate(seats):
-        y = lanes.y(w)
-        body += [
-            f'<circle cx="{lanes.x(t):.1f}" cy="{y:.1f}" r="{FOUND_RADIUS}" fill="{pal.faded}"/>'
-            for t in seat.found
-        ]
-        body += [
-            f'<circle cx="{lanes.x(t):.1f}" cy="{y:.1f}" r="{IMPORT_RADIUS}" fill="none" '
-            f'stroke="{pal.accent}" stroke-width="{IMPORT_STROKE}"/>'
-            for t in seat.imported
-        ]
+    gains = [None] + [
+        abs(prev.objective - lead.objective) / max(1.0, abs(lead.objective))
+        for prev, lead in itertools.pairwise(leads)
+    ]
     body += [
         f'<circle cx="{lanes.x(lead.time):.1f}" cy="{lanes.y(lead.worker):.1f}" '
-        f'r="{LEAD_RADIUS}" fill="{pal.accent}"/>'
-        for lead in leads
+        f'r="{lead_radius(gain):.2f}" fill="{pal.accent}"/>'
+        for lead, gain in zip(leads, gains)
     ]
     title = f"A race of {len(seats)} workers on {INSTANCE}: who held the lead, and when"
     return svg(FIGURE_SIZE, title, body)
@@ -326,30 +332,19 @@ def main() -> None:
         nargs="?",
         help="a race's output (mip-concurrent's stdout); without it, the logos alone",
     )
-    parser.add_argument(
-        "logs",
-        type=Path,
-        nargs="?",
-        help="the race's --log-dir, for the seats' own marks",
-    )
     args = parser.parse_args()
     write_logos()
     if args.race is None:
         return
     names, leads, run_time = read_race(args.race.read_text())
-    seats = [
-        read_seat(name, args.logs / f"worker_{w}.log" if args.logs else None)
-        for w, name in enumerate(names)
-    ]
     for mode, pal in (("light", LIGHT), ("dark", DARK)):
-        (HERE / f"race-{mode}.svg").write_text(draw_figure(seats, leads, run_time, pal))
+        (HERE / f"race-{mode}.svg").write_text(draw_figure(names, leads, run_time, pal))
     leaders = sorted({lead.worker for lead in leads})
+    lanes = fit(len(names), leads, run_time)
     print(
-        f"{len(leads)} leads over {len(seats)} workers, held by "
-        f"{', '.join(names[w] for w in leaders)}; "
-        f"{sum(len(s.found) for s in seats)} own incumbents, "
-        f"{sum(len(s.imported) for s in seats)} imports; time axis to "
-        f"{fit(len(seats), run_time).t_end:g} s"
+        f"{len(leads)} leads over {len(names)} workers, held by "
+        f"{', '.join(names[w] for w in leaders)}; time axis "
+        f"{lanes.t_start:g} to {lanes.t_end:g} s"
     )
 
 

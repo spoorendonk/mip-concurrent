@@ -233,8 +233,8 @@ ogp_image = "_static/race-card.png"
 ogp_image_alt = (
     "mip-concurrent: concurrent mixed-integer programming solver, beside a race "
     "of 16 workers on one MIP, one lane each: the race's lead passing between "
-    "HiGHS seats, LocalMIP and LNS workers over ten minutes, and the seats "
-    "importing each new best."
+    "HiGHS seats, LocalMIP and LNS workers over ten minutes, the largest "
+    "improvements in its first seconds."
 )
 # The card is the committed PNG; no generated social cards (they need matplotlib).
 ogp_social_cards = {"enable": False}
