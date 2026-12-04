@@ -86,8 +86,8 @@ result = mip_concurrent.solve("model.mps", time_limit=60, threads=10)
 print(result.status, result.objective, result.gap, result.winner_seat)
 ```
 
-`solve` also takes a [highspy](https://pypi.org/project/highspy/) `Highs` object: it writes the object's model to a temporary MPS file, exact since HiGHS writes every number at 17 significant digits, and races that file on mip-concurrent's own HiGHS, not the object's.
-`h.setSolution(n, range(n), result.solution)`, with `n = len(result.solution)`, hands the race's solution back to the object.
+`solve` also takes a [highspy](https://pypi.org/project/highspy/) `Highs` object: it writes the object's model to a temporary MPS file, every number at 17 significant digits, and races that file on mip-concurrent's own HiGHS, not the object's, leaving the object as it was.
+When the race found a solution, `h.setSolution(n, range(n), result.solution)`, with `n = len(result.solution)`, hands it back to the object.
 
 More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md).
 

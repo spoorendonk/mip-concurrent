@@ -1,7 +1,7 @@
 """The Python module's smoke, as ctest runs it (`python_smoke`).
 
-Installs the wheel the build made into a clean venv, with pytest and the stub
-generator, and runs this directory's pytest suite in it.  Standard library
+Installs the wheel the build made into a clean venv, with pytest, the stub
+generator and highspy, and runs this directory's pytest suite in it.  Standard library
 only: it runs under the interpreter CMake found, which the wheel was built
 for.
 """
@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 # Exact, as the stub generator's output depends on its version; highspy is
-# the caller's modelling layer that test_highspy.py hands to solve().
+# the caller's modelling layer that test_highspy.py hands to solve(), its
+# numpy left to the resolver.
 TEST_REQUIREMENTS = ["pytest==9.2.0", "pybind11-stubgen==3.0.0", "highspy==1.16.1"]
 
 

@@ -46,15 +46,17 @@ print(result.winner_seat, len(result.solution))
 for row in result.workers:
     print(row.worker, row.seat, row.status, row.primal_bound, row.dual_bound)
 
-# A highspy Highs object's model, raced by mip-concurrent's own HiGHS (written
-# to a temporary MPS file and read back exactly), its solution handed back.
+# A highspy Highs object's model (pip install highspy), raced by
+# mip-concurrent's own HiGHS: written to a temporary MPS file at 17
+# significant digits, the object left as it was, the solution handed back.
 import highspy
 
 h = highspy.Highs()
 h.readModel("model.mps")  # or build it with highspy's modelling calls
 result = mip_concurrent.solve(h, time_limit=60, threads=10)
-n = len(result.solution)
-h.setSolution(n, range(n), result.solution)
+if result.solution:
+    n = len(result.solution)
+    h.setSolution(n, range(n), result.solution)
 ```
 
 ## C++

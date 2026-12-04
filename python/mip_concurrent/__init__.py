@@ -70,6 +70,10 @@ class Result:
     """One row per worker."""
 
 
+# What solve() calls on a model object, as highspy's Highs has them.
+_HIGHS_CALLS = ("getModel", "passModel", "setOptionValue", "writeModel")
+
+
 def _flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
@@ -89,15 +93,18 @@ def solve(
     """Run the race on ``model``, as ``mip-concurrent`` does.
 
     ``model`` is a model file's path (``.mps``, ``.lp``, gzipped too) or a
-    highspy ``Highs`` object, or any object with HiGHS's ``writeModel``: its
-    model is written to a temporary MPS file, raced, and the file deleted.
-    HiGHS writes MPS numbers at 17 significant digits, so the race reads the
-    model exactly.  The race runs mip-concurrent's own HiGHS, not the
-    object's, and leaves the object as it was; to hand the race's solution
-    back to it::
+    highspy ``Highs`` object (or any object with HiGHS's ``getModel``,
+    ``passModel``, ``setOptionValue`` and ``writeModel`` and a constructor
+    without arguments).  Its model goes to a fresh, silent object of its
+    type, which writes it to a temporary MPS file that is raced and deleted:
+    HiGHS writes every number at 17 significant digits, so the race reads
+    the same numbers.  The race runs mip-concurrent's own HiGHS, not the
+    object's, and leaves the object, its names included, as it was.  To hand
+    the race's solution back to it::
 
-        n = len(result.solution)
-        h.setSolution(n, range(n), result.solution)
+        if result.solution:
+            n = len(result.solution)
+            h.setSolution(n, range(n), result.solution)
 
     The keywords are the executable's options with their defaults:
     ``time_limit`` is ``--time-limit`` (``None``: no limit), ``threads`` is
@@ -113,10 +120,10 @@ def solve(
     :class:`KeyboardInterrupt` (during the model's read, once the read ends).
 
     Raises:
-        TypeError: a ``model`` that is neither a path nor has ``writeModel``.
+        TypeError: a ``model`` that is neither a path nor such an object.
         ValueError: an option the executable refuses (its exit status 2).
         RuntimeError: a model, config or log directory that cannot be used
-            (a ``writeModel`` that fails included), or a race whose every
+            (a model the object cannot write included), or a race whose every
             HiGHS worker failed (its exit status 1).
     """
     args = ["--seed", str(seed)]
@@ -140,17 +147,25 @@ def solve(
         path = os.fspath(model)
         # A leading dash would read as a flag.
         return _race(["./" + path if path.startswith("-") else path, *args])
-    write_model = getattr(model, "writeModel", None)
-    if not callable(write_model):
+    if not all(callable(getattr(model, name, None)) for name in _HIGHS_CALLS):
         raise TypeError(
-            "solve() takes a model file's path or an object with writeModel "
-            f"(a highspy Highs), not {type(model).__name__}"
+            "solve() takes a model file's path or a highspy Highs (an object "
+            f"with {', '.join(_HIGHS_CALLS)}), not {type(model).__name__}"
         )
     with tempfile.TemporaryDirectory(prefix="mip_concurrent_") as directory:
         path = os.path.join(directory, "model.mps")
-        # HiGHS's kError is -1; a warning (1) still writes the file.
-        if int(write_model(path)) < 0 or not os.path.isfile(path):
-            raise RuntimeError(f"writeModel could not write the model to {path}")
+        # A copy writes the file: writeModel renames blank, spaced or
+        # duplicate names in the model it writes, and the copy's log is off.
+        copy = type(model)()
+        copy.setOptionValue("output_flag", False)
+        # HiGHS's kError is -1; a warning (1), e.g. for names it made up,
+        # still writes the file.
+        if (
+            int(copy.passModel(model.getModel())) < 0
+            or int(copy.writeModel(path)) < 0
+            or not os.path.isfile(path)
+        ):
+            raise RuntimeError("solve() could not write the object's model as MPS")
         return _race([path, *args])
 
 
