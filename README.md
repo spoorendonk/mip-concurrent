@@ -11,9 +11,9 @@ Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-i
 <!-- figure:start -->
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/race-dark.svg">
-  <img src="docs/figures/race-light.svg" alt="Eight step lines, one per HiGHS seat, falling from about 650 to under 300 within three seconds; 27 of their steps are marked as imports from another seat." width="640">
+  <img src="docs/figures/race-light.svg" alt="Sixteen horizontal lanes, one per worker, over 600 seconds: from 30 s on, a thick band passes from lane to lane through 14 orange dots, held in turn by five HiGHS seats, two LocalMIP and two LNS workers; after each change of lead, a column of rings shows the HiGHS seats importing the new best." width="640">
 </picture></p>
-<p align="center"><em>Eight HiGHS seats racing <code>nexp-150-20-8-5</code> (MIPLIB 2017), the first three and a half seconds: each seat's best objective over time; a hollow mark is a solution imported from the pool, the thick line the race's best.</em></p>
+<p align="center"><em>One race on <code>momentum1</code> (MIPLIB 2017), 16 threads for 600 s, a lane per worker: an orange dot is a new best for the whole race, on the lane of the worker that found it, and the thick band the lead; a grey dot is a HiGHS seat's own solution that did not lead, a ring one it imported from the pool.</em></p>
 <!-- figure:end -->
 
 ## Problem

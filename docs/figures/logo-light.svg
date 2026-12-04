@@ -1,5 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
 <title>mip-concurrent</title>
-<polyline points="18.4,12.8 28.9,12.8 28.9,65.2 53.3,65.2 53.3,100.1 79.5,100.1" fill="none" stroke="#c2410c" stroke-width="12.80" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="94.6" cy="100.1" r="15.1" fill="none" stroke="#c2410c" stroke-width="10.2"/>
+<polyline points="12.0,32.0 96.0,32.0" fill="none" stroke="#6b7280" stroke-width="8.00" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="12.0,64.0 112.0,64.0" fill="none" stroke="#6b7280" stroke-width="8.00" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="12.0,96.0 80.0,96.0" fill="none" stroke="#6b7280" stroke-width="8.00" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="40.0,32.0 40.0,64.0" fill="none" stroke="#c2410c" stroke-width="7.00" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="64.0,64.0 64.0,96.0" fill="none" stroke="#c2410c" stroke-width="7.00" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="84.0,32.0 84.0,64.0" fill="none" stroke="#c2410c" stroke-width="7.00" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="96.0" cy="32.0" r="12.0" fill="#c2410c"/>
+<circle cx="112.0" cy="64.0" r="12.0" fill="#c2410c"/>
+<circle cx="80.0" cy="96.0" r="12.0" fill="#c2410c"/>
 </svg>

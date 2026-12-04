@@ -37,10 +37,11 @@ BLURB = ("Concurrent mixed-integer", "programming solver")
 ACCENT = "#c2410c"
 TINT = "#ffedd5"
 FIGURE = HERE / "race-light.svg"
-# The part of the figure to show, in its own coordinates: the plot, from its
-# axes (x 56 to 624, y 12 to 320, make_race.py's INSETS) with room for the
-# lines' stroke and the marks.
-FIGURE_VIEW = "50 6 580 320"
+# The part of the figure to show, in its own coordinates: the lanes and the
+# time axis (x 112 to 624, y 8 to 320, make_race.py's INSETS; the seat names
+# to their left are text, which the cards drop) with room for the lead's
+# stroke and the marks.
+FIGURE_VIEW = "104 2 528 322"
 
 # Type sizes, set by eye so that the longest line fills the panel's width.
 NAME_SIZE = 68

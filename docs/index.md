@@ -13,24 +13,26 @@
 :figclass: only-light
 :align: center
 :width: 640px
-:alt: Eight step lines, one per HiGHS seat, falling from about 650 to under 300 within three seconds; 27 of their steps are marked as imports from another seat.
+:alt: Sixteen horizontal lanes, one per worker, over 600 seconds: from 30 s on, a thick band passes from lane to lane through 14 orange dots, held in turn by five HiGHS seats, two LocalMIP and two LNS workers; after each change of lead, a column of rings shows the HiGHS seats importing the new best.
 
-Eight HiGHS seats racing `nexp-150-20-8-5` (MIPLIB 2017), the first three and
-a half seconds: each seat's best objective over time. A hollow mark is a
-solution the seat imported from the pool, a filled one a solution it found;
-the thick line is the race's best.
+One race on `momentum1` (MIPLIB 2017), 16 threads for 600 s, a lane per
+worker. An orange dot is a new best solution for the whole race, on the lane
+of the worker that found it, and the thick band is the lead, passing between
+HiGHS seats, LocalMIP and LNS workers; a grey dot is a solution a HiGHS seat
+found that did not lead, a ring one it imported from the pool.
 ```
 
 ```{figure} figures/race-dark.svg
 :figclass: only-dark
 :align: center
 :width: 640px
-:alt: Eight step lines, one per HiGHS seat, falling from about 650 to under 300 within three seconds; 27 of their steps are marked as imports from another seat.
+:alt: Sixteen horizontal lanes, one per worker, over 600 seconds: from 30 s on, a thick band passes from lane to lane through 14 orange dots, held in turn by five HiGHS seats, two LocalMIP and two LNS workers; after each change of lead, a column of rings shows the HiGHS seats importing the new best.
 
-Eight HiGHS seats racing `nexp-150-20-8-5` (MIPLIB 2017), the first three and
-a half seconds: each seat's best objective over time. A hollow mark is a
-solution the seat imported from the pool, a filled one a solution it found;
-the thick line is the race's best.
+One race on `momentum1` (MIPLIB 2017), 16 threads for 600 s, a lane per
+worker. An orange dot is a new best solution for the whole race, on the lane
+of the worker that found it, and the thick band is the lead, passing between
+HiGHS seats, LocalMIP and LNS workers; a grey dot is a solution a HiGHS seat
+found that did not lead, a ring one it imported from the pool.
 ```
 
 ```{include} ../README.md

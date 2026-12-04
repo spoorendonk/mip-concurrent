@@ -1,53 +1,47 @@
-"""Draw the docs site's race figure, logo and favicon from a short race.
+"""Draw the docs site's race figure, logo and favicon.
 
-Run it from the repository root, with INSTANCE downloaded from MIPLIB 2017
-and the wheel the test build builds (`build/python/dist`):
+The figure is one race as its workers ran it: a lane per worker, a grey dot
+for each new incumbent a HiGHS seat found itself, a ring for each it
+imported from the pool, an orange dot wherever a worker found a new best
+for the whole race, and the race's lead as a thick band passing from lane
+to lane. The lead comes from what `mip-concurrent` prints (the worker
+table and the incumbent trace, `incumbent <s> <objective> <worker>`, one
+line per new best of the pool), the seats' own incumbents and imports from
+their logs (`--log-dir`): each display line with a source letter is a new
+incumbent, `X` (HiGHS's user solution) one imported. LocalMIP and LNS
+workers write no log, so their lanes show their leads alone. The committed
+figure is one race on INSTANCE, from the repository root:
 
-    curl -fLO https://miplib.zib.de/WebData/instances/nexp-150-20-8-5.mps.gz
-    uv run --no-project --with build/python/dist/mip_concurrent-*.whl \\
-        python docs/figures/make_race.py nexp-150-20-8-5.mps.gz
+    build/mip-concurrent momentum1.mps.gz --threads 16 --time-limit 600 \\
+        --log-dir logs > race.log
+    python3 docs/figures/make_race.py race.log logs
 
-It races the built-in portfolio's first THREADS entries (all HiGHS seats) on
-it through `mip_concurrent.solve`, and reads each seat's log (`log_dir`): every display line with a source letter is
-a new incumbent of that seat, `X` (HiGHS's user solution) one it imported
-from the race's pool. It writes, next to itself, `race-light.svg` and
-`race-dark.svg` (the landing page's figure, one per Furo colour mode: each
-seat's best objective over time, imports marked, the race's best drawn
-thick), `logo-light.svg` and `logo-dark.svg` (the sidebar logo: the figure's
-race's best, stylised as the fixed LOGO_STEPS, so not drawn from the run)
-and `favicon.svg`; make_card.py then draws the link cards from the light
-figure. The docs build uses the committed files and never runs this script;
-the captions in docs/index.md describe them.
-
-A race is not deterministic, so every run draws a slightly different figure.
-It assumes what INSTANCE gives: a minimisation, and display lines whose node
-and queue counts HiGHS prints as plain numbers.
-Each seat's log times run from its own start, and the seats start together
-to within milliseconds, so the figure puts them on one clock.
+It writes, next to itself, `race-light.svg` and `race-dark.svg` (one per
+Furo colour mode), `logo-light.svg` and `logo-dark.svg` (the sidebar logo:
+racers in their lanes passing on what they find, fixed by LOGO_LANES and
+LOGO_RUNGS, not drawn from the race) and `favicon.svg`; without a race log
+it writes the logos and favicon alone. make_card.py then draws the link
+cards from the light figure. The docs build uses the committed files and
+never runs this script; the captions in docs/index.md and the README
+describe them.
 """
 
 import argparse
 import math
 import re
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-import mip_concurrent
-
 HERE = Path(__file__).resolve().parent
-# A MIPLIB 2017 network design instance on the smoke list: every seat finds
-# a first solution within a fraction of a second, and the pool carries the
-# better ones from seat to seat for the next few seconds.
-INSTANCE = "nexp-150-20-8-5"
-# The built-in portfolio's first eight entries are HiGHS seats, each with a
-# log; the ninth and tenth are a LocalMIP and an LNS worker, which write none.
-THREADS = 8
-TIME_LIMIT = 10.0
+# The race the captions describe: MIPLIB 2017's momentum1 at 16 threads and
+# 600 s, from the hard run, where the lead passes between HiGHS seats, LNS
+# and LocalMIP workers for eight minutes.
+INSTANCE = "momentum1"
 
 FIGURE_SIZE = (640.0, 360.0)
-# Plot area insets: left, right, top, bottom (room for the tick labels).
-INSETS = (56.0, 16.0, 12.0, 40.0)
+# Plot area insets: left, right, top, bottom (room for the worker names and
+# the time axis).
+INSETS = (112.0, 16.0, 8.0, 40.0)
 
 
 @dataclass(frozen=True)
@@ -63,48 +57,71 @@ LIGHT = Palette(accent="#c2410c", faded="#6b7280", ink="#374151")
 DARK = Palette(accent="#fb923c", faded="#9ca3af", ink="#d1d5db")
 # A browser tab may be light or dark: an orange between the two modes'.
 FAVICON_ACCENT = "#ea580c"
+FAVICON_FADED = "#8b919b"
 
 
 @dataclass(frozen=True)
-class Event:
-    """A new incumbent of one seat: when, its objective, and whether imported."""
+class Lead:
+    """A new best of the race: when, and which worker found it."""
 
     time: float
-    objective: float
-    imported: bool
+    worker: int
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One worker: its seat's name and, for a HiGHS seat, its own new
+    incumbents and imports (seconds), from its log."""
+
+    name: str
+    found: list[float] = field(default_factory=list)
+    imported: list[float] = field(default_factory=list)
 
 
 # A display line with a source letter: `Src Proc InQueue Leaves Expl% BestBound
 # BestSol Gap Cuts InLp Confl LpIters Time`.
-DISPLAY = re.compile(r"^ ([A-Za-z]) +\d+ +\d+ +\d+ +[\d.]+% +\S+ +(\S+) +.* ([\d.]+)s$")
+DISPLAY = re.compile(r"^ ([A-Za-z]) +\d+ +\d+ +\d+ +[\d.]+% +\S+ +\S+ +.* ([\d.]+)s$")
 
 
-def read_events(log: Path) -> list[Event]:
-    """Every new incumbent one seat's HiGHS log reports, in order."""
-    events = []
-    for line in log.read_text().splitlines():
-        if match := DISPLAY.match(line):
-            events.append(Event(float(match[3]), float(match[2]), match[1] == "X"))
-    return events
+def read_seat(name: str, log: Path | None) -> Seat:
+    """A worker's seat and, where it wrote a log, its incumbents and imports.
+    The log's times run from the seat's own HiGHS start, a fraction of a
+    second after the race's, which the figure's scale does not show."""
+    seat = Seat(name)
+    if log is not None and log.is_file():
+        for line in log.read_text().splitlines():
+            if match := DISPLAY.match(line):
+                (seat.imported if match[1] == "X" else seat.found).append(
+                    float(match[2])
+                )
+    return seat
 
 
-def race(model: Path, log_dir: Path) -> tuple[mip_concurrent.Result, list[list[Event]]]:
-    result = mip_concurrent.solve(
-        model, time_limit=TIME_LIMIT, threads=THREADS, log_dir=str(log_dir)
-    )
-    seats = [read_events(log_dir / f"worker_{w.worker}.log") for w in result.workers]
-    return result, seats
+WORKER_ROW = re.compile(r"^ +(\d+)  (\S+) ")
+RUN_TIME = re.compile(r"^time +([\d.]+)$")
+INCUMBENT = re.compile(r"^incumbent +([\d.]+) +\S+ +(\d+)$")
 
 
-def race_best(seats: list[list[Event]]) -> list[Event]:
-    """The race's best objective over time: each seat's own finds that beat it."""
-    best: list[Event] = []
-    for event in sorted(
-        (e for s in seats for e in s if not e.imported), key=lambda e: e.time
-    ):
-        if not best or event.objective < best[-1].objective:
-            best.append(event)
-    return best
+def read_race(text: str) -> tuple[list[str], list[Lead], float]:
+    """The workers' seats, in worker order, the race's leads, in order, and
+    its run time."""
+    seats: dict[int, str] = {}
+    leads = []
+    run_time = 0.0
+    for line in text.splitlines():
+        if match := WORKER_ROW.match(line):
+            seats[int(match[1])] = match[2]
+        elif match := RUN_TIME.match(line):
+            run_time = float(match[1])
+        elif match := INCUMBENT.match(line):
+            leads.append(Lead(float(match[1]), int(match[2])))
+    if sorted(seats) != list(range(len(seats))):
+        raise SystemExit("no worker table in the race's output")
+    if not leads:
+        raise SystemExit("no incumbent lines in the race's output: nothing to draw")
+    if run_time <= 0:
+        raise SystemExit("no `time` line in the race's output")
+    return [seats[w] for w in range(len(seats))], leads, run_time
 
 
 def nice_step(span: float, most: int) -> float:
@@ -117,50 +134,31 @@ def nice_step(span: float, most: int) -> float:
 
 
 @dataclass(frozen=True)
-class Axes:
-    """Maps (seconds, objective) onto a canvas: the plot area and its ranges."""
+class Lanes:
+    """Maps (seconds, worker) onto a canvas: one lane per worker, top to bottom."""
 
     left: float
     top: float
     width: float
     height: float
     t_end: float
-    low: float
-    high: float
+    workers: int
 
-    def __call__(self, t: float, v: float) -> tuple[float, float]:
-        return (
-            self.left + t / self.t_end * self.width,
-            self.top + (self.high - v) / (self.high - self.low) * self.height,
-        )
+    def x(self, t: float) -> float:
+        return self.left + t / self.t_end * self.width
 
-
-def fit(
-    seats: list[list[Event]], size: tuple[float, float], insets: tuple[float, ...]
-) -> Axes:
-    """The axes holding every event, with a little room above and below."""
-    events = [e for s in seats for e in s]
-    last = max(e.time for e in events)
-    t_end = nice_step(last, 6) * math.ceil(last / nice_step(last, 6) + 0.5)
-    low = min(e.objective for e in events)
-    high = max(e.objective for e in events)
-    pad = 0.04 * (high - low)
-    left, right, top, bottom = insets
-    width, height = size[0] - left - right, size[1] - top - bottom
-    return Axes(left, top, width, height, t_end, low - pad, high + pad)
+    def y(self, worker: int) -> float:
+        return self.top + (worker + 0.5) * self.height / self.workers
 
 
-def steps(axes: Axes, events: list[Event]) -> list[tuple[float, float]]:
-    """A step line through the events, held to the end of the time axis."""
-    points: list[tuple[float, float]] = []
-    previous = events[0].objective
-    for event in events:
-        if points:
-            points.append(axes(event.time, previous))
-        points.append(axes(event.time, event.objective))
-        previous = event.objective
-    points.append(axes(axes.t_end, previous))
-    return points
+def fit(workers: int, run_time: float) -> Lanes:
+    """The lanes on FIGURE_SIZE, the time axis to the race's run time, cut
+    to a whole tick (600 for a 600 s limit's 600.2)."""
+    step = nice_step(run_time, 6)
+    t_end = step * max(1, round(run_time / step))
+    left, right, top, bottom = INSETS
+    width, height = FIGURE_SIZE[0] - left - right, FIGURE_SIZE[1] - top - bottom
+    return Lanes(left, top, width, height, t_end, workers)
 
 
 def polyline(
@@ -192,29 +190,30 @@ def svg(size: tuple[float, float], title: str, body: list[str]) -> str:
 
 
 # The figure's marks, on its FIGURE_SIZE canvas.
-SEAT_WIDTH = 1.25
-SEAT_OPACITY = 0.7
-BEST_WIDTH = 5.0
-BEST_OPACITY = 0.35
-FOUND_RADIUS = 2.25
+LANE_WIDTH = 1.25
+LANE_OPACITY = 0.7
+LEAD_WIDTH = 6.0
+LEAD_OPACITY = 0.3
+LEAD_RADIUS = 3.5
+FOUND_RADIUS = 2.5
 IMPORT_RADIUS = 3.75
 IMPORT_STROKE = 1.5
 FONT = 'font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11"'
 
 
-def axis_marks(axes: Axes, pal: Palette) -> list[str]:
-    """The two axes, their ticks and labels, in the faded colour."""
-    x0, y0 = axes.left, axes.top + axes.height
+def axis_marks(lanes: Lanes, seats: list[str], pal: Palette) -> list[str]:
+    """The time axis, its ticks and labels, and each lane's seat name."""
+    y0 = lanes.top + lanes.height
     body = [
         (
-            f'<path d="M{x0:.1f},{axes.top:.1f} V{y0:.1f} H{x0 + axes.width:.1f}" '
+            f'<path d="M{lanes.left:.1f},{y0:.1f} H{lanes.left + lanes.width:.1f}" '
             f'fill="none" stroke="{pal.faded}" stroke-width="1"/>'
         )
     ]
-    t_step = nice_step(axes.t_end, 6)
-    # Ticks up to the axis's end, which need not fall on one (3.5 s, steps of 1).
-    for i in range(math.floor(axes.t_end / t_step + 1e-9) + 1):
-        x, _ = axes(i * t_step, axes.low)
+    t_step = nice_step(lanes.t_end, 6)
+    # Ticks up to the axis's end, which need not fall on one (350 s, steps of 100).
+    for i in range(math.floor(lanes.t_end / t_step + 1e-9) + 1):
+        x = lanes.x(i * t_step)
         body.append(
             f'<path d="M{x:.1f},{y0:.1f} v4" stroke="{pal.faded}" stroke-width="1"/>'
         )
@@ -222,112 +221,135 @@ def axis_marks(axes: Axes, pal: Palette) -> list[str]:
             f'<text x="{x:.1f}" y="{y0 + 16:.1f}" fill="{pal.ink}" {FONT} '
             f'text-anchor="middle">{i * t_step:g}</text>'
         )
-    v_step = nice_step(axes.high - axes.low, 5)
-    v = math.ceil(axes.low / v_step) * v_step
-    while v <= axes.high:
-        _, y = axes(0.0, v)
-        body.append(
-            f'<path d="M{x0:.1f},{y:.1f} h-4" stroke="{pal.faded}" stroke-width="1"/>'
-        )
-        body.append(
-            f'<text x="{x0 - 7:.1f}" y="{y + 4:.1f}" fill="{pal.ink}" {FONT} '
-            f'text-anchor="end">{v:g}</text>'
-        )
-        v += v_step
     body.append(
-        f'<text x="{x0 + axes.width / 2:.1f}" y="{y0 + 34:.1f}" fill="{pal.ink}" {FONT} '
-        f'text-anchor="middle">seconds</text>'
+        f'<text x="{lanes.left + lanes.width / 2:.1f}" y="{y0 + 34:.1f}" fill="{pal.ink}" '
+        f'{FONT} text-anchor="middle">seconds</text>'
     )
-    mid = axes.top + axes.height / 2
-    body.append(
-        f'<text x="14" y="{mid:.1f}" fill="{pal.ink}" {FONT} text-anchor="middle" '
-        f'transform="rotate(-90 14 {mid:.1f})">best objective</text>'
-    )
+    body += [
+        f'<text x="{lanes.left - 10:.1f}" y="{lanes.y(w) + 4:.1f}" fill="{pal.ink}" {FONT} '
+        f'text-anchor="end">{seat}</text>'
+        for w, seat in enumerate(seats)
+    ]
     return body
 
 
-def draw_figure(seats: list[list[Event]], pal: Palette) -> str:
-    """Each seat's step line and incumbents, over the race's best."""
-    axes = fit(seats, FIGURE_SIZE, INSETS)
-    body = axis_marks(axes, pal)
-    body.append(
-        polyline(steps(axes, race_best(seats)), pal.accent, BEST_WIDTH, BEST_OPACITY)
-    )
+def draw_figure(
+    seats: list[Seat], leads: list[Lead], run_time: float, pal: Palette
+) -> str:
+    """A lane per worker with a HiGHS seat's own incumbents (grey dots) and
+    imports (rings), an orange dot per new best of the race on its finder's
+    lane, and the lead along the leader's lane until another finds better."""
+    lanes = fit(len(seats), run_time)
+    body = axis_marks(lanes, [seat.name for seat in seats], pal)
     body += [
-        polyline(steps(axes, s), pal.faded, SEAT_WIDTH, SEAT_OPACITY)
-        for s in seats
-        if s
+        polyline(
+            [(lanes.x(0), lanes.y(w)), (lanes.x(lanes.t_end), lanes.y(w))],
+            pal.faded,
+            LANE_WIDTH,
+            LANE_OPACITY,
+        )
+        for w in range(len(seats))
     ]
-    for seat in seats:
-        for e in seat:
-            x, y = axes(e.time, e.objective)
-            if e.imported:
-                body.append(
-                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{IMPORT_RADIUS}" fill="none" '
-                    f'stroke="{pal.accent}" stroke-width="{IMPORT_STROKE}"/>'
-                )
-            else:
-                body.append(
-                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{FOUND_RADIUS}" fill="{pal.faded}"/>'
-                )
-    return svg(FIGURE_SIZE, f"A race of {len(seats)} HiGHS seats on {INSTANCE}", body)
+    band: list[tuple[float, float]] = []
+    for lead in leads:
+        if band:
+            band.append((lanes.x(lead.time), band[-1][1]))
+        band.append((lanes.x(lead.time), lanes.y(lead.worker)))
+    band.append((lanes.x(lanes.t_end), band[-1][1]))
+    body.append(polyline(band, pal.accent, LEAD_WIDTH, LEAD_OPACITY))
+    for w, seat in enumerate(seats):
+        y = lanes.y(w)
+        body += [
+            f'<circle cx="{lanes.x(t):.1f}" cy="{y:.1f}" r="{FOUND_RADIUS}" fill="{pal.faded}"/>'
+            for t in seat.found
+        ]
+        body += [
+            f'<circle cx="{lanes.x(t):.1f}" cy="{y:.1f}" r="{IMPORT_RADIUS}" fill="none" '
+            f'stroke="{pal.accent}" stroke-width="{IMPORT_STROKE}"/>'
+            for t in seat.imported
+        ]
+    body += [
+        f'<circle cx="{lanes.x(lead.time):.1f}" cy="{lanes.y(lead.worker):.1f}" '
+        f'r="{LEAD_RADIUS}" fill="{pal.accent}"/>'
+        for lead in leads
+    ]
+    title = f"A race of {len(seats)} workers on {INSTANCE}: who held the lead, and when"
+    return svg(FIGURE_SIZE, title, body)
 
 
-# The race's best as the figure draws it, in a unit square: falling in ever
-# smaller steps, each held longer, as a primal bound does.
-LOGO_STEPS = [(0.0, 0.0), (0.12, 0.0), (0.12, 0.6), (0.4, 0.6), (0.4, 1.0), (0.7, 1.0)]
+# The logo on a 64-unit grid: three lanes (racers), each ending in its racer
+# at its own point of the race, and the rungs between lanes where they pass
+# solutions and bounds on: (y, end of the lane) and (x, upper lane's y).
+LOGO_LANES = [(16.0, 48.0), (32.0, 56.0), (48.0, 40.0)]
+LOGO_RUNGS = [(20.0, 16.0), (32.0, 32.0), (42.0, 16.0)]
+LOGO_START = 6.0
 
 
-def draw_logo(color: str, size: float, icon: bool) -> str:
-    """The race's best, from LOGO_STEPS, ending in the figure's import mark.
+def draw_logo(accent: str, faded: str, size: float, icon: bool) -> str:
+    """Racers in their lanes passing on what they find: the race as an
+    algorithm, lanes in `faded`, rungs and racers in `accent`.
 
-    The drawing is centred on a square canvas. An `icon` has strokes heavy
-    enough to read at 16 pixels.
+    An `icon` has strokes heavy enough to read at 16 pixels.
     """
-    line = size / (7 if icon else 10)
-    ring = size / (7 if icon else 8.5)
-    # The drawing's extent, strokes included, for a step span of `span`: the
-    # steps, then the ring to the right of their end, centred on it.
-    room = size - 2 * line
-    span = (room - 2 * ring) / LOGO_STEPS[-1][0]
-    span = min(span, room - ring)
-    width = LOGO_STEPS[-1][0] * span + 2 * ring
-    height = span + ring
-    left = (size - width) / 2
-    top = (size - height) / 2
-    points = [(left + x * span, top + y * span) for x, y in LOGO_STEPS]
-    x, y = points[-1]
+    k = size / 64
+    lane, rung, head = (5.0, 4.5, 6.5) if icon else (4.0, 3.5, 6.0)
     body = [
-        polyline(points, color, line, 1.0),
-        (
-            f'<circle cx="{x + ring:.1f}" cy="{y:.1f}" r="{ring:.1f}" fill="none" '
-            f'stroke="{color}" stroke-width="{line * 0.8:.1f}"/>'
-        ),
+        polyline([(LOGO_START * k, y * k), (end * k, y * k)], faded, lane * k, 1.0)
+        for y, end in LOGO_LANES
+    ]
+    body += [
+        polyline([(x * k, top * k), (x * k, (top + 16) * k)], accent, rung * k, 1.0)
+        for x, top in LOGO_RUNGS
+    ]
+    body += [
+        f'<circle cx="{end * k:.1f}" cy="{y * k:.1f}" r="{head * k:.1f}" fill="{accent}"/>'
+        for y, end in LOGO_LANES
     ]
     return svg((size, size), "mip-concurrent", body)
 
 
+def write_logos() -> None:
+    for mode, pal in (("light", LIGHT), ("dark", DARK)):
+        (HERE / f"logo-{mode}.svg").write_text(
+            draw_logo(pal.accent, pal.faded, 128.0, icon=False)
+        )
+    (HERE / "favicon.svg").write_text(
+        draw_logo(FAVICON_ACCENT, FAVICON_FADED, 64.0, icon=True)
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("model", type=Path, help=f"MIPLIB 2017's {INSTANCE}.mps.gz")
-    model = parser.parse_args().model
-    # docs/index.md's captions name the instance.
-    if not model.name.startswith(f"{INSTANCE}.mps"):
-        raise SystemExit(f"{model}: the figure is drawn from {INSTANCE}")
-    with tempfile.TemporaryDirectory() as tmp:
-        result, seats = race(model, Path(tmp))
-    if sum(e.imported for s in seats for e in s) == 0:
-        raise SystemExit(f"{INSTANCE}: no seat imported a solution, nothing to draw")
-
+    parser.add_argument(
+        "race",
+        type=Path,
+        nargs="?",
+        help="a race's output (mip-concurrent's stdout); without it, the logos alone",
+    )
+    parser.add_argument(
+        "logs",
+        type=Path,
+        nargs="?",
+        help="the race's --log-dir, for the seats' own marks",
+    )
+    args = parser.parse_args()
+    write_logos()
+    if args.race is None:
+        return
+    names, leads, run_time = read_race(args.race.read_text())
+    seats = [
+        read_seat(name, args.logs / f"worker_{w}.log" if args.logs else None)
+        for w, name in enumerate(names)
+    ]
     for mode, pal in (("light", LIGHT), ("dark", DARK)):
-        (HERE / f"race-{mode}.svg").write_text(draw_figure(seats, pal))
-        (HERE / f"logo-{mode}.svg").write_text(draw_logo(pal.accent, 128.0, icon=False))
-    (HERE / "favicon.svg").write_text(draw_logo(FAVICON_ACCENT, 64.0, icon=True))
-    axes = fit(seats, FIGURE_SIZE, INSETS)
+        (HERE / f"race-{mode}.svg").write_text(draw_figure(seats, leads, run_time, pal))
+    leaders = sorted({lead.worker for lead in leads})
     print(
-        f"{INSTANCE}: {result.status}, objective {result.objective:g}, "
-        f"{sum(e.imported for s in seats for e in s)} imports over {len(seats)} seats, "
-        f"time axis to {axes.t_end:g} s"
+        f"{len(leads)} leads over {len(seats)} workers, held by "
+        f"{', '.join(names[w] for w in leaders)}; "
+        f"{sum(len(s.found) for s in seats)} own incumbents, "
+        f"{sum(len(s.imported) for s in seats)} imports; time axis to "
+        f"{fit(len(seats), run_time).t_end:g} s"
     )
 
 
