@@ -30,7 +30,7 @@ $$
 \end{aligned}
 $$
 
-- `x`: the `n` columns; `c`: their objective coefficients; `a_i`: row `i` of the `m × n` matrix `A`; `L_i`, `U_i`: its row bounds; `l_j`, `u_j`: column bounds (any of them may be infinite); `I`: the integer columns.
+- `x`: the values of the `n` columns; `c`: their objective coefficients; `a_i`: row `i` of the `m × n` matrix `A`; `L_i`, `U_i`: its row bounds; `l_j`, `u_j`: column bounds; `I`: the integer columns. Any bound may be infinite.
 
 The race returns the best solution any worker found, the best dual bound any worker proved and their gap. It is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the race's incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\{0,\ (z - z^*) / \max(|z|, |z^*|, 1)\}$ against the reference objective $z^*$, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
 
