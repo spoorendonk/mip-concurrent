@@ -24,6 +24,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The figure's script, beside this one (a script's directory is on its path).
+import make_race
+
 HERE = Path(__file__).resolve().parent
 CAIROSVG = ["uvx", "--from", "cairosvg==2.9.1", "cairosvg"]
 # cairosvg picks a face by family and only knows normal and bold, so the
@@ -38,21 +41,28 @@ BLURB = ("Concurrent mixed-integer", "programming solver")
 ACCENT = "#c2410c"
 TINT = "#ffedd5"
 FIGURE = HERE / "race-light.svg"
-# The part of the figure to show, in its own coordinates: the lanes and the
-# time axis (x 128 to 624, y 8 to 320, make_race.py's INSETS; the seat names
-# to their left are text, which the cards drop) with room for the lead's
-# stroke and the marks.
-FIGURE_VIEW = "120 2 512 322"
+# The part of the figure to show, in its own coordinates (x, y, width,
+# height): the lanes and the time axis inside make_race.py's INSETS (the
+# seat names to their left are text, which the cards drop), with room for
+# the lead's stroke and the marks (8 either side, 6 above) and the ticks
+# (4 below).
+_LEFT, _RIGHT, _TOP, _BOTTOM = make_race.INSETS
+_WIDTH, _HEIGHT = make_race.FIGURE_SIZE
+FIGURE_VIEW = (
+    _LEFT - 8,
+    _TOP - 6,
+    _WIDTH - _RIGHT - _LEFT + 16,
+    _HEIGHT - _BOTTOM - _TOP + 10,
+)
 # The lanes' title, the card's one word on the figure: it makes the lanes
 # the concurrent solvers the blurb names. Turned up the left, centred on the
-# lanes' mid-height in the figure's coordinates ((8 + 320) / 2). Time along
-# the bottom needs no word, and the tick labels are too small for a card.
-LANES_MID = 164.0
+# lanes' mid-height in the figure's coordinates. Time along the bottom needs
+# no word, and the tick labels are too small for a card.
+LANES_MID = (_TOP + _HEIGHT - _BOTTOM) / 2
 LANES_TITLE = "workers"
 LABEL_SIZE = 24
 LABEL_ROOM = 32
-# make_race.py's LIGHT.ink, the light figure's text colour.
-INK = "#374151"
+INK = make_race.LIGHT.ink
 
 # Type sizes, set by eye so that the longest line fills the panel's width.
 NAME_SIZE = 68
@@ -164,13 +174,14 @@ def card(height: float, links: list[Link]) -> str:
             f'font-size="{LINK_SIZE}">{label}</text>'
         )
     # The figure, with room on its left for the lanes' title, set in the
-    # card's type at a size a card shows and centred on the lanes where
-    # `meet` puts them.
+    # card's type at a size a card shows, beside the lanes and centred on
+    # them where `meet` puts them.
     left, width = PANEL + 40 + LABEL_ROOM, WIDTH - PANEL - 80 - LABEL_ROOM
-    _, vy, vw, vh = map(float, FIGURE_VIEW.split())
+    _, vy, vw, vh = FIGURE_VIEW
     scale = min(width / vw, (height - 80) / vh)
     lanes_mid = 40 + (height - 80 - vh * scale) / 2 + (LANES_MID - vy) * scale
-    label_x = PANEL + 40 + LABEL_SIZE * 0.75
+    label_x = left + (width - vw * scale) / 2 - LABEL_ROOM + LABEL_SIZE * 0.75
+    view = " ".join(f"{v:g}" for v in FIGURE_VIEW)
     out.append(
         f'<text x="{label_x:.1f}" y="{lanes_mid:.1f}" fill="{INK}" font-family="{FONT_MEDIUM}" '
         f'font-size="{LABEL_SIZE}" text-anchor="middle" '
@@ -178,7 +189,7 @@ def card(height: float, links: list[Link]) -> str:
     )
     out.append(
         f'<svg x="{left}" y="40" width="{width}" height="{height - 80:g}" '
-        f'viewBox="{FIGURE_VIEW}" preserveAspectRatio="xMidYMid meet">{figure_body()}</svg>'
+        f'viewBox="{view}" preserveAspectRatio="xMidYMid meet">{figure_body()}</svg>'
     )
     out.append("</svg>")
     return "\n".join(out)

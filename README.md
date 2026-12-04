@@ -11,9 +11,9 @@ Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-i
 <!-- figure:start -->
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/race-dark.svg">
-  <img src="docs/figures/race-light.svg" alt="Sixteen horizontal lanes, one per worker, on a log time axis from 10 to 600 seconds: a thick band passes from lane to lane through 14 orange dots, held in turn by five HiGHS seats, two LocalMIP and two LNS workers; the three largest dots fall around 30 s, a HiGHS seat's first solution and the two LNS workers' improvements on it, and the later dots are smaller, some only specks." width="640">
+  <img src="docs/figures/race-light.svg" alt="Sixteen horizontal lanes, one per worker, on a log time axis from 10 to 600 seconds: a thick band passes from lane to lane through 14 orange dots, held in turn by five HiGHS seats, two LocalMIP and two LNS workers; the three largest dots fall around 30 s, a HiGHS seat's first solution and the two LNS workers' (lns and lns-2) improvements on it, and the later dots are smaller, some only specks." width="640">
 </picture></p>
-<p align="center"><em>One race on <code>momentum1</code> (MIPLIB 2017), 16 threads for 600 s, a lane per worker, time on a log scale: an orange dot is a new best for the whole race, on the lane of the worker that found it, sized by how much it improved on the one before, and the thick band the lead. A HiGHS seat finds the first solution at 30 s, the two LNS workers improve it by a tenth within seconds, and the lead then passes in steps hundreds of times smaller.</em></p>
+<p align="center"><em>One race on <code>momentum1</code> (MIPLIB 2017), 16 threads for 600 s, a lane per worker, time on a log scale: an orange dot is a new best for the whole race, on the lane of the worker that found it, sized by how much it improved on the one before, and the thick band the lead. A HiGHS seat finds the first solution at 30 s, the two LNS workers (<code>lns</code> and <code>lns-2</code>) improve it by a tenth within seconds, and the lead then passes between HiGHS seats and LocalMIP workers in steps hundreds of times smaller.</em></p>
 <!-- figure:end -->
 
 ## Problem

@@ -10,7 +10,7 @@ improved, room beside the long end of the race. All of it comes from what
 `mip-concurrent` prints: the worker table and the incumbent trace
 (`incumbent <s> <objective> <worker>`, one line per new best of the pool).
 The seats' logs would add their own finds that never led and their imports
-of each new best, which say little and are left out. The committed figure
+of the race's bests, which say little and are left out. The committed figure
 is one race on INSTANCE, downloaded from MIPLIB 2017, from the repository
 root:
 
@@ -86,7 +86,7 @@ def read_race(text: str) -> tuple[list[str], list[Lead], float]:
     its run time."""
     seats: dict[int, str] = {}
     leads = []
-    run_time = 0.0
+    run_time: float | None = None
     for line in text.splitlines():
         if match := WORKER_ROW.match(line):
             seats[int(match[1])] = match[2]
@@ -100,7 +100,7 @@ def read_race(text: str) -> tuple[list[str], list[Lead], float]:
         raise SystemExit("no incumbent lines in the race's output: nothing to draw")
     if any(lead.worker >= len(seats) for lead in leads):
         raise SystemExit("an incumbent line names a worker the table does not list")
-    if run_time <= 0:
+    if run_time is None:
         raise SystemExit("no `time` line in the race's output")
     return [seats[w] for w in range(len(seats))], leads, run_time
 
@@ -144,13 +144,13 @@ def fit(workers: int, leads: list[Lead], run_time: float) -> Lanes:
     """The lanes on FIGURE_SIZE: time from the power of ten below the first
     lead, which the log scale needs above zero (10 s for a first lead at
     30 s; a lead the trace prints at 0.000 s counts as 1 ms), to the race's
-    run time rounded up to two significant digits, past a twentieth of the
-    last one (600 for 600.2, 3600 for 3600, 45 for 44.9). x() holds a lead
-    in that twentieth at the end."""
-    unit = 10.0 ** (math.floor(math.log10(run_time)) - 1)
-    t_end = unit * math.ceil(run_time / unit - 0.05)
+    run time rounded up to two significant digits, past a fifth of the last
+    one, which a stop under load can overrun (600 for 600.2 or 601.9, 3600
+    for 3600, 45 for 44.9). x() holds a lead in that fifth at the end."""
+    unit = 10.0 ** (math.floor(math.log10(max(run_time, 1e-3))) - 1)
+    t_end = unit * max(1, math.ceil(run_time / unit - 0.2))
     t_start = 10.0 ** math.floor(math.log10(max(leads[0].time, 1e-3)))
-    if t_start >= t_end:
+    while t_start >= t_end:
         t_start /= 10
     left, right, top, bottom = INSETS
     width, height = FIGURE_SIZE[0] - left - right, FIGURE_SIZE[1] - top - bottom
