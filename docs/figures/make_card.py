@@ -87,16 +87,14 @@ DOCS: Link = (DOCS_ICON, f"spoorendonk.dk/{NAME}")
 
 
 def figure_body() -> str:
-    """The figure's axes and curves: no root element, title or text.
+    """The figure's axes, ticks and lines: no root element, title or text.
 
     A card's figure carries no words, which would be too small to read, so
-    the labels and legend go, and with them the ticks and the legend's
-    swatches, the figure's only top-level <line>s.
+    the tick labels go; the ticks themselves (short paths) stay.
     """
     svg = FIGURE.read_text()
     svg = re.sub(r"<title>.*?</title>", "", svg, flags=re.DOTALL)
     svg = re.sub(r"<text[^>]*>.*?</text>", "", svg, flags=re.DOTALL)
-    svg = re.sub(r"^<line [^>]*/>\n", "", svg, flags=re.MULTILINE)
     return re.sub(r"</?svg[^>]*>", "", svg)
 
 
