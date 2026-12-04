@@ -1,136 +1,112 @@
 # mip-concurrent
 
-Concurrent MIP solving: diversified MIP solvers race one model, exchange solutions and variable bounds through shared pools with no coordinator thread, and dedicated heuristic workers (local search, large neighbourhood search) keep improving the shared solutions.
+<!-- docs:start -->
+*Concurrent mixed-integer programming solver*
 
-The design follows *Race, Exchange, Improve: Finding high-quality MIP solutions quickly* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). The branch-and-bound engine is [HiGHS](https://github.com/ERGO-Code/HiGHS) with the heuristics of [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) compiled in.
+[![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fmip--concurrent-c2410c.svg)](https://spoorendonk.dk/mip-concurrent/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-concurrent/blob/main/LICENSE)
 
-<!-- docs/index.md puts the docs site's race figure here. -->
+Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-integer program, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers keep improving the pooled solutions. It follows *Race, Exchange, Improve* (Mexi and Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). Use it as a command-line solver or from Python.
 
-Status: Stage 4, the last build stage. The driver races single-threaded HiGHS workers that share their solutions through one pool: each worker publishes every new incumbent and imports the best one it did not find; HiGHS, patched, polls the pool after every node, importing its best solution and applying its best objective as a cutoff. The HiGHS workers also share variable bounds through a bound pool, and an LNS worker and LocalMIP and FJ workers improve the pooled solutions. The build stages are tracked as epics in the issue tracker.
+<!-- figure:start -->
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/race-dark.svg">
+  <img src="docs/figures/race-light.svg" alt="Eight step lines, one per HiGHS seat, falling from about 650 to under 300 within three seconds; 27 of their steps are marked as imports from another seat." width="640">
+</picture></p>
+<p align="center"><em>Eight HiGHS seats racing <code>nexp-150-20-8-5</code> (MIPLIB 2017), the first three and a half seconds: each seat's best objective over time; a hollow mark is a solution imported from the pool, the thick line the race's best.</em></p>
+<!-- figure:end -->
 
-## Build
+## Problem
 
-Requires CMake 3.25+, a C++23 compiler (GCC 13+ or Clang 17+), [uv](https://docs.astral.sh/uv/) and Python 3.10.12 or later.
+A mixed-integer program in HiGHS's form:
 
-```bash
-uv venv --python '>=3.10.12' .venv
-uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
-uv pip install --python .venv/bin/python --group docs
-export PATH="$PWD/.venv/bin:$PATH"
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure -j"$(nproc)"
-```
+$$
+\min_x \; c^\top x \quad \text{s.t.} \quad L \le Ax \le U, \quad l \le x \le u, \quad x_j \in \mathbb{Z} \ (j \in I)
+$$
 
-**macOS** (arm64) builds and passes the same gate with Apple clang from the Xcode Command Line Tools (`xcode-select --install`) and these from Homebrew: `brew install cmake uv ccache coreutils`. coreutils is for `nproc`, which macOS lacks and the commands above and the push gate call. The system's `/usr/bin/python3` is 3.9, too old for configure: `.venv/bin` first on PATH, as above, supplies one (uv downloads a 3.10.12 or later if none is installed). OpenMP is not needed, and HiGHS's GPU solver is off by default. Benchmarks, CPU pinning and the ThreadSanitizer build are Linux-only.
+The race returns the best solution any worker found, the best dual bound any worker proved and their gap. It is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the race's incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\{0,\ (z - z^*) / \max(|z|, |z^*|, 1)\}$ against the reference objective $z^*$, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
 
-The build fetches [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics) at a pinned commit, which in turn fetches and patches HiGHS v1.16.0; this repository's own HiGHS patch (`cmake/highs_patch/apply_patch.cmake`) runs after mip-heuristics' in the same step, and a patched binary's log header says `mip-concurrent patch version N active`. The first configure clones both (plus Catch2), and the first build compiles all of HiGHS: about a minute and a half on 32 threads. Install [ccache](https://ccache.dev): the build uses it for every target, HiGHS's included, when it is on PATH (`-DMIP_CONCURRENT_CCACHE=OFF` turns it off for all of them), and a clean rebuild with a warm cache takes about 15 s. The cache hits only for the same absolute checkout path; for a second worktree or clone, set ccache's `base_dir` to a directory above both. The tests read HiGHS's bundled instances from the fetched tree. The build also builds the Python wheel (below) with [uv](https://docs.astral.sh/uv/), a second, position-independent compile of HiGHS in `build/python`, which the `python_smoke` test installs in a clean venv; `-DMIP_CONCURRENT_BUILD_TESTS=OFF` builds the executable alone.
+## Method
 
-mip-heuristics is fetched shallowly through a tag (`MIP_HEURISTICS_TAG` in `CMakeLists.txt`), and configure checks that it is the pinned commit (`MIP_HEURISTICS_SHA`). To move to a newer mip-heuristics, tag a commit on its main, set both to that tag and its full commit SHA, and rebuild from a clean tree.
+The race follows Mexi and Rehfeldt's design; the seats beyond their ten come from SCIP's concurrent solver. New here is HiGHS as the engine, patched to read and write the pools during its search.
+
+1. **Race.** `--threads t` takes the first `t` entries of one priority list: eight HiGHS seats with diversified options, a LocalMIP and an LNS worker (the paper's ten), then SCIP's further seats. Each worker sees the rows in its own random order.
+2. **Exchange solutions.** Every worker publishes each improvement to one shared pool, checked against the original model. HiGHS polls it after every node, imports the best solution it did not find and takes the pool's best objective as its cutoff.
+3. **Exchange bounds.** The HiGHS seats share globally valid variable bounds, mapped through each seat's presolve into the original model's columns. The strong dual reductions and symmetry handling, which keep only some optimal solutions, stay with one seat.
+4. **Improve.** LocalMIP workers search all race long and restart from the pool's best when they stall; LNS workers fix part of a pooled solution and solve the rest as a sub-MIP below the pool's best.
+5. **Stop.** The race ends when a worker proves the model optimal or infeasible, when the pool's best and the best dual bound are within the gap, or at the time limit.
+
+Details, the portfolio and pseudocode: [Method](docs/method.md).
+
+## Results
+
+The paired primal integral of the race over stock HiGHS at equal threads (below 1: the race ahead):
+
+<!-- results:start -->
+| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS |
+|---|---|---|---|---|---|
+| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 |
+<!-- results:end -->
+
+Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores): the race's first 16 entries against HiGHS v1.16.0's parallel tree search.
+The race finds a first solution on seven instances where HiGHS finds none.
+The list was picked for HiGHS's poor showing, so the ratio leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
 
 ## Usage
 
-```
-mip-concurrent <model> [--time-limit s] [--threads t] [--seed s] [--memory-limit mb]
-               [--config file] [--log-dir dir] [--mip-rel-gap g] [--mip-abs-gap g]
-               [--no-heuristics] [--early-fj] [--no-exchange]
-               [--no-bound-sharing] [--integer-bounds-only] [--bound-import-any]
-```
-
-Races `t` single-threaded workers on the model, the first `t` entries of a portfolio's priority list (below): HiGHS seats, LNS workers and LocalMIP workers. `t` defaults to the machine's physical cores, and a `t` above them draws a warning. A memory guard then drops trailing entries until the threads fit (below). The race stops when a worker proves the model optimal, infeasible or unbounded, when the best shared solution and the best proven dual bound are within the race's gap (`--mip-rel-gap`, default 1e-4, and `--mip-abs-gap`, default 1e-6, HiGHS's own options and defaults, held race-wide), at the wall-clock limit, or when every HiGHS worker has returned (LNS, LocalMIP and FJ workers, below, run until the race stops). It prints each worker's seat, status, primal and dual bound, run time and exchange counts (solutions published, imported, and imported but rejected), then the race's status and why it stopped, the objective of the best solution (re-checked against the model), the best dual bound, the gap, whether the exchange was on, and the worker whose solution it is. `--no-solution-exchange` is the paper's ablation without solution exchange (Table 2, #68): every worker still publishes to the pool, which stays the race's record (its best is the result, its gap check stops the race, and bounds shared rest on its incumbents), but none reads it: HiGHS imports no solution and no cutoff, LocalMIP and FJ restart from their own best, FJ turning to LocalMIP once it found a solution itself. Each LNS entry becomes a seat with the first HiGHS seat's (`default`) settings, so `--threads 10` still races ten threads. `--no-bound-sharing` (alias `--no-bound-exchange`) is the ablation without bound exchange, below, and `--no-exchange` is both at once. `--no-heuristics` drops the LocalMIP and FJ entries among the `t`, so fewer threads run; the LNS workers stay. A worker that ends infeasible after importing a solution has proved that solution optimal, as in SCIP's concurrent mode. Proofs and dual bounds count only from workers at the race's feasibility tolerance, the loosest any seat runs with: a seat configured tighter can call infeasible, or prove optimal, what the race's tolerance improves on. `--log-dir` gives each worker its own log file; without it the workers log nothing. The exit status is 0 when at least one HiGHS worker ended without an error, 1 when every HiGHS worker failed or the model or config could not be used, and 2 for a usage error.
-
-### Use from Python
-
 ```bash
-pip install git+https://github.com/spoorendonk/mip-concurrent
+pip install git+https://github.com/spoorendonk/mip-concurrent    # the Python module; compiles HiGHS
 ```
 
-This builds the module from source, HiGHS included (CMake 3.25+ and a C++23 compiler, as above; a few minutes). It is the executable's race, one call:
+In a clone, with `./build/mip-concurrent` built as in the [quick reference](docs/quickref.md), on one of HiGHS's bundled models:
+
+```console
+$ ./build/mip-concurrent build/_deps/highs-src/check/instances/flugpl.mps --threads 4 --mip-rel-gap 0
+...
+objective   1201500
+...
+gap         0%
+...
+exchange    on
+...
+```
 
 ```python
 import mip_concurrent
 
-result = mip_concurrent.solve(
-    "model.mps", time_limit=60, threads=10, no_heuristics=True
-)
+result = mip_concurrent.solve("model.mps", time_limit=60, threads=10)
 print(result.status, result.objective, result.gap, result.winner_seat)
-for row in result.workers:
-    print(row.worker, row.seat, row.status, row.primal_bound, row.dual_bound)
 ```
 
-`solve` takes the model's path and the executable's options with its defaults: `time_limit`, `threads`, `seed`, `config`, `mip_rel_gap` and `mip_abs_gap` by name, and every other flag as a keyword with underscores (`True` passes a flag, `lns_time_limit=3` passes `--lns-time-limit 3`, `log_dir=` writes the worker logs). It returns a `Result`: the race's status and why it stopped, the objective, best dual bound and gap, the solution vector (one value per column) and the worker that found it, and one `WorkerRow` per worker (seat, status, primal and dual bound, run time, exchange counts, and a failed worker's error). An option the executable refuses (its exit status 2) raises `ValueError`; a model, config or log directory it cannot use, or a race whose every HiGHS worker failed (exit status 1), `RuntimeError`. The race runs with the GIL released, and Ctrl-C stops it and raises `KeyboardInterrupt`.
+More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md).
 
-### Portfolio
+## Citing
 
-A seat is a worker kind (HiGHS, LNS, LocalMIP or FJ), for a HiGHS seat an option set, plus a seed offset. Thread `i` of `t` takes seat `i mod S` of the portfolio's `S` seats: fewer threads take the first seats, so seats are listed in priority order, and more threads cycle through them again. Its random seed is `s` + the seat's offset + one stride per completed cycle, where the stride is the larger of `S` and the largest offset + 1, wrapped to [0, 2^31). So a cycled copy differs from its seat by the seed alone, and with offsets below 2^20 (the parser's limit) no two of up to 2048 workers share a seed as long as no two seats share an offset. As SCIP's concurrent solver does, worker `i` also sees the model's rows in an order drawn from seed `i`, whatever `--seed`, so worker 0 solves the model as read and its solutions, in the model's columns, need no mapping (#70); `--no-permute-rows` gives every worker the model's order. Whenever the pool changes, a HiGHS worker is offered every pooled solution that beats its incumbent, best first, until it imports one, as the paper and SCIP's sync heuristic try them; `--import-tries n` offers at most `n`, the cap of 3 it had before #70.
+Cite the paper for the design and this repository for the code. GitHub's *Cite this repository* reads [`CITATION.cff`](https://github.com/spoorendonk/mip-concurrent/blob/main/CITATION.cff).
 
-The built-in portfolio is one priority list of 24 entries (#67), so `--threads 10`, `16` and `24` each race a sensible portfolio, and every shorter prefix too. Entries 1-10 are the ten threads of *Race, Exchange, Improve* (§2.1, Fig. 1): eight branch-and-bound seats, the perpetual local search ReXiLS (a LocalMIP worker) and ReXiLNS (an LNS worker). Entries 11-16 add the seats of SCIP's concurrent portfolio the paper does not run (`concsolver_scip.c`, `applyParamPortfolioSettings`), then a second LNS and LocalMIP worker, since the paper finds solution exchange and LNS matter most. Entries 17-24 copy the paper's seats under new seeds and row orders, and add a third LNS worker. The headline results stay at 10 threads, comparable with the paper; 16 and 24 are a scaling result. The seats are rebuilt from the switches HiGHS v1.16.0 has: HiGHS has no emphasis settings, and its node and child selection are fixed upstream. This repository's HiGHS patch adds `mip_best_bound_interval` (leaves between best-bound node selections, HiGHS's 10; 0 never, so the search plunges and then takes the best-estimate node) and `mip_child_selection` (-1 HiGHS's choice, 0-8 one of its child rules), both for the top-level search, not its sub-MIPs; `--dfs-seats` makes the `fast-branching` and `heuristic-heavy` seats search depth-first-like with them, each with its own child rule, approximating the paper's two depth-first seats until a measurement decides (#53). [`src/highs_portfolio.h`](https://github.com/spoorendonk/mip-concurrent/blob/main/src/highs_portfolio.h) holds the list as a portfolio file, with the reasoning for each entry.
+```bibtex
+@misc{mexi2026race,
+  title         = {Race, Exchange, Improve: Finding high-quality {MIP} solutions quickly},
+  author        = {Mexi, Gioni and Rehfeldt, Daniel},
+  year          = {2026},
+  eprint        = {2609.05954},
+  archivePrefix = {arXiv},
+  primaryClass  = {math.OC},
+  url           = {https://arxiv.org/abs/2609.05954}
+}
+```
 
-As SCIP 11's concurrent seats run feasjump and localsearch before every run's root node, and its feasibility seats every 20 depth levels, every HiGHS seat runs FJ and LocalMIP (mip-heuristics', through a hook this repository's HiGHS patch adds) at each of its roots, a restart's included. The feasibility and periodic seats also run them at every node whose depth is a multiple of 20. This is the option `mip_local_search_freq` (-1 never, 0 roots only, k > 0 also every k levels), shared by the built-in seats at 0 and kept by a `--config` portfolio's seats unless they set it (#66). Below the root a periodic seat runs one heuristic only: FJ (`periodic-fj`) or LocalMIP (`periodic-ls`), set by the portfolio key `tree_local_search`. LocalMIP stops at its first better solution or after SCIP's effort without progress; FJ, from a fresh start, runs to HiGHS's own FJ limits (256 x nnz of effort without progress, 1024 x nnz in all; #72) and then offers its best solution, as HiGHS's FJ does (#73); `--no-seat-local-search` turns it off in every seat. The mip-heuristics presolve chain (FJ, FPR, LocalMIP before the root) runs only in the default and feasibility seats and their copies.
+```bibtex
+@software{spoorendonk2026mipconcurrent,
+  title  = {mip-concurrent},
+  author = {Spoorendonk, Simon},
+  year   = {2026},
+  url    = {https://github.com/spoorendonk/mip-concurrent}
+}
+```
 
-| # | entry | runs | source |
-|---|---|---|---|
-| 1 | `default` | HiGHS's defaults, chain on | paper: default; SCIP config 0 |
-| 2 | `light-separation` | no cut separation below the root; presolve without sparsify, probing and enumeration; no restart | paper: no separation, fast presolve; SCIP config 4 |
-| 3 | `feasibility` | `mip_heuristic_effort = 0.2`, no cut separation below the root, no strong branching, FJ and LocalMIP every 20 levels, chain on | paper: feasibility emphasis; SCIP config 2 |
-| 4 | `feasibility-2` | `feasibility`, another seed | paper: second feasibility emphasis, seed only; SCIP config 3 |
-| 5 | `no-presolve` | `presolve = off` | paper: no presolve; SCIP config 7 |
-| 6 | `periodic-fj` | defaults, FJ alone every 20 levels | paper: periodic feasibility jump (no frequency given; 20 is SCIP's periodic one) |
-| 7 | `periodic-ls` | defaults, LocalMIP alone every 20 levels | paper: periodic local search |
-| 8 | `heuristic-heavy` | `mip_heuristic_effort = 0.5`, ZI round and shifting on | paper: DFS with aggressive restarts and heuristics, without the DFS |
-| 9 | `local-mip` | LocalMIP worker | paper: ReXiLS, perpetual local search |
-| 10 | `lns` | LNS worker | paper: ReXiLNS, in place of the SAT-like DFS seat |
-| 11 | `fast-branching` | no strong branching, no symmetry detection | paper: SAT-like DFS without LP; SCIP configs 5, 8 |
-| 12 | `default-2` | defaults, another seed, chain off | SCIP config 1 |
-| 13 | `lns-improver` | `mip_heuristic_effort = 0.25` (RINS and RENS fired hard), no cut separation below the root | SCIP config 6 |
-| 14 | `heavy-separation` | `mip_pscost_minreliable = 16`, cuts kept twice as long in the LP and pool, twice the pool's soft limit | SCIP config 9 |
-| 15 | `lns-2` | LNS worker | more LNS (paper: exchange and LNS matter most) |
-| 16 | `local-mip-2` | LocalMIP worker | more ReXiLS |
-| 17-23 | `default-3`, `feasibility-3`, `no-presolve-2`, `light-separation-2`, `periodic-fj-2`, `periodic-ls-2`, `heuristic-heavy-2` | copies of entries 1, 3, 5, 2, 6, 7, 8 | new seeds and row orders |
-| 24 | `lns-3` | LNS worker | more LNS |
+The heuristics are mip-heuristics' ([spoorendonk/mip-heuristics](https://github.com/spoorendonk/mip-heuristics)); the `mipfeas` benchmark and its metric are Bussieck and Dirkse's ([*Expanding the Focus*](https://www.gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/), GAMS, 2026).
 
-The plan's deviations from the paper and from SCIP are these:
-- The SAT-like LP-free depth-first search seat gives way to the LNS worker at 10 threads; HiGHS can only approximate it (`fast-branching`, entry 11).
-- There is no FJ thread (#51); the periodic-FJ seat covers FJ.
-- SCIP's cut-round counts in configs 6 and 9 have no HiGHS counterpart; the HiGHS switches nearest in intent stand in, and each seat's comment says which.
+## License
 
-**Memory guard.** SCIP caps a concurrent solve's threads at its memory limit over four estimates of a copy's memory each (`scip_solve.c`, `SCIPsolveConcurrent`; the estimate is `externmemestim` = max(1, 8.5e-4 rows + 7.6e-4 columns + 3.5e-5 nonzeros) MB). Here the cap is at one estimate per thread, not four: a HiGHS seat is about one, as supportcase12 shows (estimate 834 MB, a peak near 7.8 GB at 10 threads). The budget is `--memory-limit mb`, by default the machine's available memory at the start (Linux's MemAvailable). The guard drops trailing entries until the threads fit, keeps at least one, and says on stderr how many it dropped. The side root LP race (`--root-lp-race`) counts as two more threads, one copy of the LP each: when they do not fit beside the threads kept, it is off and says so on stderr, and no entry is dropped for it.
-
-`--config` reads a portfolio file: HiGHS options-file lines (`name = value`, `#` comments), with `[seat]` headers starting seats. A few keys inside a seat are the portfolio's own, each at most once per seat:
-- `seed = n` sets a seat's offset, from 0 to 2^20 - 1 (default: its index).
-- `worker = highs | lns | local-mip | fj` sets what the seat runs (default `highs`). Only a `highs` seat takes engine options.
-- `tree_local_search = both | fj | local-mip` sets what a `highs` seat runs below the root.
-- `like = s`, as the seat's first line, starts it from earlier seat `s`: its worker, options and `tree_local_search`.
-
-Seat names are unique. Seats in the file replace the built-in list, so a file sets any split of the threads (`bench/configs/split7.txt` is the split before #67), and options before its first header are shared by its HiGHS seats, each of which may set them again. A file with no headers at all (a plain HiGHS options file) overrides every built-in HiGHS seat instead: its options win where a seat sets the same option. The driver sets `threads`, `parallel`, `random_seed`, `time_limit`, the logging options and the gaps `mip_rel_gap` and `mip_abs_gap` itself and refuses them in a config. It also refuses the options that would change what a worker's result means to the race (`objective_bound`, `solve_relaxation`, `user_objective_scale`, `user_bound_scale`), those that change the model HiGHS solves (`infinite_cost`, `infinite_bound`, `small_matrix_value`, `large_matrix_value`, and `presolve_fm_obj_reformulation`, whose added column has no original one for the exchange to map), and every option that makes HiGHS write a file.
-
-### Heuristic workers
-
-A `local-mip` entry (and an `fj` entry, which only a `--config` list has) is a heuristic worker thread, as the paper's perpetual local search (ReXiLS, §2.3). Each runs [mip-heuristics](https://github.com/Spoorendonk/mip-heuristics)' continuous runner for the whole race:
-- it publishes every solution it finds that beats the pool's best, as the paper's worker does, and the pool checks it against the original model;
-- when its search stalls, it restarts from the pool's best solution, as the paper's local search does (§2.3, #52); `--crossover-restarts` restarts it from a crossover of pooled solutions or a pooled copy drawn towards the better ones instead; `--local-mip-restart` (`default`, `best`, `hybrid`; mip-heuristics' restart point, #83) says what LocalMIP makes of that point: it perturbs it by default, `best` takes it as is, and `hybrid` gives each column with both bounds finite, on an even coin, a random value within them (Local-MIP v2's hybrid restart). FJ has no such option: a stalled FJ has no point to restart from until the pool holds one, and then hands over to LocalMIP within two attempts. `--local-mip-restart-weights` starts a restarted LocalMIP search's weights, with probability one half, at draws from {1, 2} (CP-SAT's restart weight draw);
-- an FJ worker runs FJ until the pool holds a solution and then LocalMIP, our reading of "FJ early on".
-
-They search at the tightest HiGHS worker's feasibility tolerance, so every HiGHS worker can import what they publish. They prove nothing: their dual bound is always the worst one. They end only at the race's stop, which comes at the latest when the last HiGHS worker returns. Their publishes that lower the pool's best check the race's gap, as a HiGHS worker's do. `--no-heuristics` drops them, wherever it stands on the command line. `--early-fj` makes the first LocalMIP entry an FJ worker, so FJ searches the heuristic workers' model (the original, minimally presolved, below) from the race's start, while the HiGHS seats presolve, and turns to LocalMIP once the pool holds a solution from any worker, or without solution exchange once FJ found one (#92, after cuOpt's FJ during presolve); the thread count stays. The LocalMIP after FJ starts perturbed, as every FJ worker's does, and FJ keeps no point of smallest violation, so with the built-in list's single LocalMIP entry the LNS worker waits while the pool is empty, as under `--no-lns-least-violated-start`. With no LocalMIP entry among the `t` (a small `--threads`, the memory guard, `--no-heuristics`, a `--config` without one) it changes nothing and says so on stderr. If mip-heuristics cannot search the model, the heuristic workers end at once with an error and the HiGHS workers race alone.
-
-### LNS workers
-
-An `lns` entry is an LNS worker, as the paper runs its LNS worker on a thread of its own (§2.3); the first `t` entries must hold at least one HiGHS seat. It repeatedly fixes part of a pooled solution (mutation, or crossover of two pooled solutions) and solves the rest as a sub-MIP with a separate HiGHS, the pool's best objective as its cutoff, publishing each improvement as the sub-solve finds it. While the pool is empty it mutates the latest point of smallest constraint violation a LocalMIP worker has passed through, as the paper's LNS does (#52), and waits only while there is none (no LocalMIP worker, or none has searched yet); `--no-lns-least-violated-start` makes it wait for the pool's first solution. As SCIP's ALNS does (#50), the sub-solve searches below the pool's best by a share of the gap to the race's dual bound (`--lns-min-improve r`, default 0.01; 0 searches below the pool's best itself), and with bound sharing each neighbourhood is clamped to the bound pool, a fixing outside it dropped (`--no-lns-pool-bounds` turns that off). `--lns-live-cutoff`, off by default and not SCIP's, lets the sub-solve follow the pool's best as its cutoff while it runs. A one-seed laptop smoke check found no lost solve with SCIP's settings; the workstation run decides whether they stay the default. Like the heuristic workers it proves nothing and runs until the race's stop. After the `overhead` lines the race prints, per LNS worker and operator, `lns <worker> <operator> <tried> <improved> <no-better> <limit>`. `--no-heuristics` leaves the LNS workers in place.
-
-The LocalMIP and FJ workers search the model minimally presolved (fixed columns removed, empty and singleton rows dropped), as the paper's local search does (#69); `--no-heuristic-presolve` gives them the original model as it is.
-
-### Bound sharing
-
-With the exchange on, the HiGHS workers share globally valid variable bounds through a bound pool over the original model's columns (§3.2 of the paper): 32 shards of contiguous columns, each with a lock and a version, behind one global version counter, so a worker whose pool has not changed pays one atomic load per poll. HiGHS, patched, exports the integer bounds its presolve and its global domain propagation tighten (after setup, at each of its root node's five solution-exchange points and on every change to its global domain in the main loop), and imports the pool's after setup, on restart, at those root points (propagating at once) and after each sync of its global domain, where no node is installed. Every column presolve keeps shares its bounds through the affine map presolve replaced it by (a shift, a negation, a scaling, an integer substitution x = d z + b), a negative scale swapping lower and upper and a bound rounded inward wherever the column is integral; only a column presolve merged with a duplicate does not. Continuous columns' bounds are shared too, exactly, as SCIP shares them (#63); `--integer-bounds-only` shares the integer columns' alone, Stage 4's default. HiGHS propagates continuous bounds with feasibility-tolerance slack, compounding along a chain, so an exact one could in principle cut off a solution the race accepts; #43's relaxation by 10 × feastol × max(1, |b|) comes back only if a race is caught doing so. A worker applies a pooled bound only if it moves the column's sign or tightens its own bound b by more than 0.05 × max(min(upper − lower, |b|), 10⁻³), SCIP's filter (`numerics/boundstreps`); `--bound-import-any` applies every tightening. That option is off by default until measured.
-
-Two workers' dual reductions or symmetry handling could together cut off every optimal solution, so only the first HiGHS seat (`default`), the dual worker, keeps all of them; every other seat runs without the strong dual presolve reductions (below) and with `mip_detect_symmetry = false`. Cutoff-based reductions stay on everywhere: they hold for every solution better than the incumbent, which the pool holds. For the same reason a worker stops exporting once the pool refuses one of its solutions, and a worker that imported a bound counts, like one that imported a solution, as having searched under the pool's best, so its infeasibility proves the pool's best optimal. By default only HiGHS's strong dual reductions, those that keep only some optimal solutions, are confined, as SCIP's concurrent solver confines them: every seat keeps the weak ones, which keep every optimum (strictly signed reduced costs and row duals), through the patch's `presolve_strong_dual_reductions` option, so a confined seat's bounds hold for every optimal solution of its domain rather than only for solutions better than the pool's best; the classification of each HiGHS rule is in the patch script. `--confine-dual-reductions` confines every dual presolve reduction instead, Stage 4's original choice. A one-seed laptop smoke check found no lost solve or wrong answer either way (#46); the workstation run decides whether the default stays. The dual worker exports its bounds like every other seat, as SCIP's first concurrent solver does (#44): its reductions keep at least one optimum of its domain and every other seat's keep every optimum of theirs, so every optimum the pool excludes the dual worker's own reductions exclude too, and the pool always keeps one (the argument is in the exchange adapter's header; it needs exactly one such seat, and a race with bound sharing refuses a second dual worker that exports). `--dual-worker-import-only` makes it import only, as before #44. `--no-bound-sharing` is the ablation: no bounds shared, every seat keeping its dual reductions and symmetry handling. With bound sharing the race prints, after the `overhead` lines, per HiGHS worker `bounds <worker> <exported> <imported> <infeasible> <export s> <import s>` and `rootbounds <worker> <exported> <imported>`, those its root node handed over and took (the root's exports counted as handed over, so once the pool has refused one of the worker's solutions they can exceed the line before), and the pool's `boundpool <publishes> <tightenings> <pulls> <locks> <waits> <blocked s>`.
-
-## HiGHS changes
-
-This repository's HiGHS patch changes the engine beyond mip-heuristics' heuristics:
-- **Switchable dual presolve reductions** ([#26](https://github.com/spoorendonk/mip-concurrent/issues/26)). HiGHS honours every `presolve_rule_off` bit, but the pairwise dominated-column pass runs regardless of it; the patch gates that pass on the dominated-column bit (32), and puts the implied row-dual arguments (an inequality taken as an equation, dual-implied free columns, dual implied integrality) under the dual-fixing bit (131072). No rule changes its value.
-- **Strong dual reductions off on request** ([#46](https://github.com/spoorendonk/mip-concurrent/issues/46)). The option `presolve_strong_dual_reductions` (default true); set false, every dual presolve argument that keeps only some optimal solutions returns before acting, while the weak ones, which keep every optimum, run. The race sets it false on every confined seat by default; the classification of each rule is in the patch script.
-
-## Benchmarks
-
-`bench/stages.py` runs and scores every stage's arms the way the MIPFEAS benchmark scores them: Stage 0's vanilla and patched HiGHS single-threaded, then the race (`stage1`) and its ablations, all in one results tree. Each stage is measured on a smoke benchmark, 10 MIPFEAS instances at 60 s, as a preliminary signal of progress; the final run, every stage on 50 instances at the same limit, runs once, at the last stage. It uses mip-heuristics' benchmark harness from the pinned dependency and needs Python 3.10.12 or later with nothing installed beyond the standard library. See [`bench/README.md`](bench/README.md) for the commands.
+MIT. See [LICENSE](https://github.com/spoorendonk/mip-concurrent/blob/main/LICENSE).

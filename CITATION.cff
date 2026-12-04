@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+title: "mip-concurrent"
+type: software
+message: "If you use this software, please cite it as below, and the paper whose design it follows."
+authors:
+  - family-names: Spoorendonk
+    given-names: Simon
+    orcid: "https://orcid.org/0009-0007-4304-6956"
+abstract: "A concurrent mixed-integer programming solver: diversified HiGHS solvers race one model, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers improve the pooled solutions, after Mexi and Rehfeldt's Race, Exchange, Improve."
+repository-code: "https://github.com/spoorendonk/mip-concurrent"
+url: "https://spoorendonk.dk/mip-concurrent/"
+license: MIT
+keywords:
+  - mixed-integer programming
+  - parallel portfolio
+  - primal heuristics
+  - large neighbourhood search
+  - HiGHS
+references:
+  - type: article
+    title: "Race, Exchange, Improve: Finding high-quality MIP solutions quickly"
+    authors:
+      - family-names: Mexi
+        given-names: Gioni
+      - family-names: Rehfeldt
+        given-names: Daniel
+    journal: "arXiv preprint"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2609.05954"
+    url: "https://arxiv.org/abs/2609.05954"
+  - type: software
+    title: "mip-heuristics"
+    authors:
+      - family-names: Spoorendonk
+        given-names: Simon
+    doi: 10.5281/zenodo.22837481
+    url: "https://github.com/spoorendonk/mip-heuristics"

@@ -18,6 +18,28 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Navigation: LSP → narrow Grep → sliced Read.
 
+## Quick reference
+
+```bash
+# Lint and docs tools, once per checkout (Build & Test has why).
+uv venv --python '>=3.10.12' .venv
+uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
+uv pip install --python .venv/bin/python --group docs
+# Configure and build (executable, tests, wheel), then the whole local gate.
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON && cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure -j"$(nproc)"
+# Fast loop without the lint gates.
+ctest --test-dir build -LE lint --output-on-failure -j"$(nproc)"
+# A solve of a bundled model: objective 1201500.
+build/mip-concurrent build/_deps/highs-src/check/instances/flugpl.mps --threads 4 --mip-rel-gap 0
+# Python: the wheel the build made, a one-line smoke (ctest -L python runs the suite).
+uv run --no-project --with build/python/dist/mip_concurrent-*.whl python -c 'import mip_concurrent; print(mip_concurrent.solve("build/_deps/highs-src/check/instances/flugpl.mps", threads=2).objective)'
+# The docs site, warning-free (ctest -L docs also checks options.md against --help).
+uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+# The benchmark harness's tests (dry runs); results trees go to bench/results/.
+ctest --test-dir build -L bench --output-on-failure
+```
+
 # Standards
 
 ## Communication Style
@@ -82,7 +104,7 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 
 - **Sphinx over `docs/`** (MyST, Furo with its defaults, sphinx-autoapi, sphinx-llms-txt, sphinxext-opengraph), on cptp's template; `docs/conf.py` says how. The `docs` dependency group holds the tools: `uv run --only-group docs sphinx-build -W -b html docs build/docs/html`. It serves at https://spoorendonk.dk/mip-concurrent/.
 - **Warning-free is gated**: ctest `docs_build` (label `docs`) runs the build with `-W -E` through `.venv`'s Python, and a Python without the group fails configure under `MIP_CONCURRENT_REQUIRE_LINT` (a warning otherwise, the test unregistered). `pre-push` never skips a push touching `docs/`, `README.md` or `bench/README.md` as documentation-only, since they are the site's sources. `options_doc` (label `docs`) fails when `docs/options.md`'s help block differs from `mip-concurrent --help`; a new or changed flag refreshes it with `cmake --build build --target mip_concurrent_options_doc_update`.
-- **Pages only include**: `docs/index.md` is the README around the figure marker, `docs/bench/README.md` is `bench/README.md`, the Python reference is autoapi over `python/mip_concurrent`'s public `__init__.py` (the private `_core` and its `.pyi` left out). A link from either README to a repository file that is not a page is an absolute GitHub URL.
+- **The pages follow the group's README standard** (brain `areas/spoorendonk/readme-guide.md`): `docs/index.md` is the README from `<!-- docs:start -->`, its own light and dark figures put between the `<!-- figure:start -->`/`<!-- figure:end -->` markers; then `quickref`, `options`, `results`, `method` and the Python reference (autoapi over `python/mip_concurrent`'s public `__init__.py`, the private `_core` and its `.pyi` left out), in that sidebar order. User-facing pages only: `bench/README.md` and development material stay off the site, linked by absolute GitHub URL, as is every repository file that is not a page. No issue numbers, commit hashes or development status on the README, a page or `--help`. The README's examples run in `python_smoke` (`tests/python/test_readme.py`).
 - **The landing figure** is drawn by `docs/figures/make_race.py` from one short race (its docstring has the command: the test build's wheel, a downloaded MIPLIB instance), the logos and favicon by the same script from fixed steps in the accent colours; **the link cards** by `docs/figures/make_card.py` from the committed light figure (Inter, cairosvg through `uvx`): `race-card.png` (1200×627, the site's Open Graph image) and `github-card.png` (1280×640, the repository's social preview, uploaded by hand in its settings; redraw means re-upload). All committed; the docs build runs neither script. Redrawing changes the figure, so update `docs/index.md`'s captions with it and redraw the cards.
 - **Deploying**: `.github/workflows/docs.yml` runs by hand, on a `v*` tag, or on a push to main that touches what the site is built from (its `paths` list; a new source of the site goes there too), and both jobs are skipped while the repository is private, since a Pages site is public whatever the repository is. A tag deploys only once the `github-pages` environment allows `v*` tags (a repository setting, made when it goes public; the workflow's header says how).
 

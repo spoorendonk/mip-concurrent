@@ -1,9 +1,10 @@
 # Options
 
-`mip-concurrent --help`, verbatim. [Usage](index.md#usage) explains the race
-these options steer, and [Portfolio](index.md#portfolio) the keys of a
-`--config` portfolio file. In Python, `mip_concurrent.solve` takes each option
-as a keyword ([Use from Python](index.md#use-from-python)).
+`mip-concurrent --help`, verbatim. [Method](method.md) explains the race these
+options steer and the keys of a `--config` portfolio file. In Python,
+`mip_concurrent.solve` takes each option as a keyword with underscores
+(`lns_time_limit=3` for `--lns-time-limit 3`, `True` for a flag), with the same
+defaults. A model is read as HiGHS reads it: `.mps` or `.lp`, gzipped or not.
 
 <!-- mip-concurrent --help: begin -->
 ```text
@@ -30,9 +31,9 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
   --time-limit s  wall-clock limit for the whole race, in seconds (default: none)
   --threads t     the portfolio's first t entries, a thread each: HiGHS seats,
                   LocalMIP and LNS workers in one priority list, cycling with new
-                  seeds past its end (the built-in list's 24 entries are in the
-                  README); warns above the physical cores (default: the physical
-                  cores)
+                  seeds past its end (the built-in list has 24 entries, on the
+                  Method page); warns above the physical cores (default: the
+                  physical cores)
   --seat-threads k
                   HiGHS seats search on k threads each (HiGHS's parallel tree
                   search), in the same t threads: the other entries among the t
@@ -83,9 +84,9 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                   a usage error without bound sharing
   --confine-dual-reductions
                   every dual presolve reduction stays with the first HiGHS
-                  seat (Stage 4's confinement; default: only the strong ones,
-                  which keep only some optimal solutions, as SCIP confines
-                  them, every seat keeping the weak ones); a usage error
+                  seat (default: only the strong ones, which keep only some
+                  optimal solutions, as SCIP confines them, every seat
+                  keeping the weak ones); a usage error
                   without bound sharing
   --dual-worker-import-only
                   the first HiGHS seat, which keeps the confined reductions,
@@ -139,10 +140,9 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
 
 The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen
 on the smoke list, the efforts' and patiences' are mip-heuristics' presolve
-defaults; none is tuned on held-out instances yet (bench/README.md).  Efforts
-are above 0, patiences at least 0, both at most 1e6; a LocalMIP or FJ worker
-whose effort comes to no work on the model (below 1 / (nnz << 10)) ends at once
-with an error:
+defaults.  Efforts are above 0, patiences at least 0, both at most 1e6; a
+LocalMIP or FJ worker whose effort comes to no work on the model (below
+1 / (nnz << 10)) ends at once with an error:
   --lns-time-limit s
                   one LNS neighbourhood's sub-solve time limit in seconds, 'inf'
                   for its node limit alone (default: 5)
@@ -188,7 +188,7 @@ with an error:
                   model has --root-lp-race-min-nonzeros nonzeros; off when its two
                   threads do not fit the memory guard (default: off)
   --root-lp-race-min-nonzeros n
-                  the nonzeros 'auto' needs (default: 100000, provisional)
+                  the nonzeros 'auto' needs (default: 100000)
 
 LNS, LocalMIP and FJ workers run until the race ends, which it does when its
 last HiGHS worker returns if nothing ends it before.

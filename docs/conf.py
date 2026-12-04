@@ -12,9 +12,23 @@ import html
 import re
 import struct
 import subprocess
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+from pygments.lexers.shell import BashLexer
+from pygments.token import (
+    Comment,
+    Keyword,
+    Name,
+    Operator,
+    Punctuation,
+    String,
+    Text,
+    Whitespace,
+    _TokenType,
+    is_token_subtype,
+)
 from sphinx.application import Sphinx
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,14 +37,22 @@ ROOT = Path(__file__).resolve().parent.parent
 def _describe() -> str:
     """The version the site is built from, for the sidebar and llms.txt.
 
-    A tag deploy names its tag (v0.3.0); a build from main names the tag it
-    follows and its commit: main (after v0.2.0, abc1234). The docs workflow
-    checks out the full history, without which git knows no tags. With no git,
-    pyproject.toml's version.
+    On a release tag, the tag (v0.2.0); after one, the last tag, a "+" and
+    git's 7-character short commit: v0.2.0+ (ef3532a); with no tag yet, main
+    and the commit. The docs workflow checks out the full history, without
+    which git knows no tags. With no git, pyproject.toml's version.
     """
     try:
         described = subprocess.run(
-            ["git", "describe", "--tags", "--match", "v[0-9]*", "--always"],
+            [
+                "git",
+                "describe",
+                "--tags",
+                "--match",
+                "v[0-9]*",
+                "--always",
+                "--abbrev=7",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -39,7 +61,7 @@ def _describe() -> str:
     except (OSError, subprocess.CalledProcessError):
         described = ""
     if after := re.fullmatch(r"(.+)-\d+-g([0-9a-f]+)", described):
-        return f"main (after {after[1]}, {after[2]})"
+        return f"{after[1]}+ ({after[2]})"
     if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
         return f"main ({described})"
     if described:
@@ -77,7 +99,60 @@ html_baseurl = "https://spoorendonk.dk/mip-concurrent/"
 # them there too.
 ACCENT_LIGHT = "#c2410c"
 ACCENT_DARK = "#fb923c"
+# The GitHub mark (Octicons' mark-github).
+GITHUB_ICON = (
+    '<svg stroke="currentColor" fill="currentColor" stroke-width="0" '
+    'viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 0C3.58 0 0 '
+    "3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 "
+    "0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13"
+    "-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 "
+    "2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 "
+    "0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 "
+    "2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 "
+    "2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 "
+    "0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 "
+    "1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42"
+    '-3.58-8-8-8z"></path></svg>'
+)
+GITHUB_URL = "https://github.com/spoorendonk/mip-concurrent"
+# The author's other projects, the Code page of spoorendonk.dk, behind an
+# outward arrow: the link leaves this site.
+RELATED_URL = "https://spoorendonk.dk/code/"
+RELATED_ICON = (
+    '<svg fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"'
+    ' stroke-linejoin="round" viewBox="0 0 16 16"><path d="M5 3h8v8M13 3 3 13"></path></svg>'
+)
+# The links to the repository and to the other projects, at the top of the
+# sidebar on every page. The list is Furo's own (`sidebars` in its
+# theme.conf), with sidebar/github.html and sidebar/related-work.html added
+# under the logo and version.
+templates_path = ["_templates"]
+html_context = {
+    "github_url": GITHUB_URL,
+    "github_icon": GITHUB_ICON,
+    "related_url": RELATED_URL,
+    "related_icon": RELATED_ICON,
+}
+html_sidebars = {
+    "**": [
+        "sidebar/brand.html",
+        "sidebar/github.html",
+        "sidebar/related-work.html",
+        "sidebar/search.html",
+        "sidebar/scroll-start.html",
+        "sidebar/navigation.html",
+        "sidebar/ethical-ads.html",
+        "sidebar/scroll-end.html",
+        "sidebar/variant-selector.html",
+    ]
+}
 html_theme_options = {
+    # The same links in the footer: a phone shows the sidebar only once it is
+    # opened.
+    "footer_icons": [
+        {"name": "GitHub", "url": GITHUB_URL, "html": GITHUB_ICON, "class": ""},
+        {"name": "Related work", "url": RELATED_URL, "html": RELATED_ICON, "class": ""},
+    ],
     "light_css_variables": {
         "color-brand-primary": ACCENT_LIGHT,
         "color-brand-content": ACCENT_LIGHT,
@@ -151,8 +226,85 @@ def _describe_landing_page(
     )
 
 
+# cptp's (docs/conf.py), shared by the public repos' sites.
+class _CommandState:
+    """Where CommandBashLexer is in a command line, token by token."""
+
+    STARTS: ClassVar[frozenset[str]] = frozenset(
+        {"&&", "||", ";", "|", "&", "(", "{", "do", "then", "else", "elif"}
+        | {"if", "while", "until", "!"}
+    )
+    FLAG = re.compile(r"--?[A-Za-z][\w.-]*")
+    NAME = re.compile(r"[A-Za-z_]\w*")
+
+    def __init__(self) -> None:
+        self.start = True  # the next word is a command
+        self.assigning = False  # in a leading VAR=value, the command after it
+        self.outer: list[bool] = []  # `assigning` outside each open $( or backtick
+        self.backtick = False
+
+    def mark(self, token: _TokenType, value: str) -> _TokenType:
+        """The token to show for BashLexer's `token`."""
+        if is_token_subtype(token, Whitespace) or is_token_subtype(token, Comment):
+            self.start = self.start or "\n" in value
+            self.assigning = False  # a blank ends VAR=value; `start` is still set
+        elif self._nest(token, value):
+            pass
+        elif value in self.STARTS and token in (Operator, Punctuation, Keyword):
+            self.start, self.assigning = True, False
+        elif self.assigning:
+            pass
+        elif self.start and token is Name.Variable and self.NAME.fullmatch(value):
+            self.assigning = True  # VAR=value: still before the command
+        elif self.start:
+            self.start = False
+            return Name.Function if token is Text else token
+        elif token is Text and self.FLAG.fullmatch(value):
+            return Name.Attribute
+        return token
+
+    def _nest(self, token: _TokenType, value: str) -> bool:
+        """Open or close a `$(...)` or backtick substitution, else False."""
+        opens = (token is Keyword and value == "$(") or (
+            token is String.Backtick and not self.backtick
+        )
+        closes = (token is Keyword and value == ")" and bool(self.outer)) or (
+            token is String.Backtick and self.backtick
+        )
+        if token is String.Backtick:
+            self.backtick = not self.backtick
+        if opens:
+            self.outer.append(self.assigning)
+            self.start, self.assigning = True, False
+        elif closes:
+            # A command follows only a substitution inside an assignment.
+            self.start = self.assigning = self.outer.pop() if self.outer else False
+        return opens or closes
+
+
+class CommandBashLexer(BashLexer):
+    """Pygments' bash lexer, also marking command names and options.
+
+    The command at the start of each command (after a newline, `;`, `|`,
+    `&&`, `||`, `do`, `then` ..., after leading `VAR=value` assignments, and
+    inside `$(...)` and backticks) becomes Name.Function, and a word such as
+    `--flag` or `-f` Name.Attribute; everything else, text and offsets
+    included, is BashLexer's. Registered as `bash` in setup().
+    """
+
+    name = "Bash (commands)"
+
+    def get_tokens_unprocessed(
+        self, text: str, stack: Iterable[str] = ("root",)
+    ) -> Iterator[tuple[int, _TokenType, str]]:
+        state = _CommandState()
+        for index, token, value in super().get_tokens_unprocessed(text, stack):
+            yield index, state.mark(token, value), value
+
+
 def setup(app: Sphinx) -> None:
     app.connect("html-page-context", _describe_landing_page, priority=400)
+    app.add_lexer("bash", CommandBashLexer)
 
 
 myst_enable_extensions = ["dollarmath", "amsmath"]
@@ -171,8 +323,8 @@ autoapi_options = [
 autoapi_add_toctree_entry = False
 
 llms_txt_summary = f"{SUMMARY} This is the documentation of mip-concurrent {release}."
-# llms-full.txt concatenates the page sources, where the MyST includes stay
-# unexpanded: append what they render.
-llms_txt_code_files = ["+:../README.md", "+:../bench/README.md"]
+# llms-full.txt concatenates the page sources, where the README's MyST include
+# stays unexpanded: append it.
+llms_txt_code_files = ["+:../README.md"]
 # For the same reason llms.txt links the rendered pages, not their sources.
 llms_txt_uri_template = "{base_url}{docname}.html"

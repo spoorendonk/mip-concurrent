@@ -1,0 +1,56 @@
+# Quick reference
+
+## Terminal
+
+```bash
+# Build the command-line solver (fetches mip-heuristics and HiGHS; a C++23 compiler and CMake 3.25+).
+git clone https://github.com/spoorendonk/mip-concurrent && cd mip-concurrent
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_BUILD_TESTS=OFF
+cmake --build build -j"$(nproc)"
+
+# Install the Python module instead (compiles HiGHS).
+pip install git+https://github.com/spoorendonk/mip-concurrent
+
+# Race a model (.mps, .lp, gzipped too) on 10 threads for at most 60 s.
+./build/mip-concurrent model.mps --threads 10 --time-limit 60
+
+# Every option and its default.
+./build/mip-concurrent --help
+
+# Write each worker's HiGHS log.
+./build/mip-concurrent model.mps --log-dir logs
+
+# A portfolio of your own: [seat] sections of HiGHS options.
+./build/mip-concurrent model.mps --config portfolio.txt
+
+# The paper's ablations: no solution exchange, no bound sharing, neither.
+./build/mip-concurrent model.mps --no-solution-exchange
+./build/mip-concurrent model.mps --no-bound-sharing
+./build/mip-concurrent model.mps --no-exchange
+```
+
+## Python
+
+```python
+import mip_concurrent
+
+# The executable's options as keywords, its defaults when left out.
+result = mip_concurrent.solve(
+    "model.mps", time_limit=60, threads=10, lns_time_limit=3, no_heuristics=True
+)
+print(result.status, result.reason, result.objective, result.dual_bound, result.gap)
+print(result.winner_seat, len(result.solution))
+for row in result.workers:
+    print(row.worker, row.seat, row.status, row.primal_bound, row.dual_bound)
+```
+
+## C++
+
+The race is an executable, not a library; use it from the terminal or Python.
+
+## Output and exit codes
+
+- stdout: a line per worker, then `status`, `objective`, `dual bound`, `gap`, `winner`, per-worker statistics and the `incumbent` trace ([Options](options.md) has every line).
+- Exit status 0 when a HiGHS worker ended without an error, 1 when every one failed or the model or config could not be used, 2 for a usage error; in Python, `ValueError` and `RuntimeError`.
+
+[Options](options.md) · [Python reference](autoapi/mip_concurrent/index) · [llms.txt](https://spoorendonk.dk/mip-concurrent/llms.txt) / [llms-full.txt](https://spoorendonk.dk/mip-concurrent/llms-full.txt)
