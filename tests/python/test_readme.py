@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from common import EXECUTABLE, FLUGPL
 
 README = Path(__file__).resolve().parents[2] / "README.md"
@@ -62,7 +63,25 @@ def test_readme_command_prints_the_lines_shown() -> None:
         check=False,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    printed = run.stdout.splitlines()
+    # Bounds print at full precision, so a value shown rounded matches within
+    # a relative 1e-9 (the race's import margin); words match exactly.
+    printed = {
+        key.strip(): value
+        for key, value in (
+            line.rsplit(maxsplit=1)
+            for line in run.stdout.splitlines()
+            if " " in line.strip()
+        )
+    }
     for line in shown:
-        if line != "...":
-            assert line in printed, (line, run.stdout)
+        if line == "...":
+            continue
+        key, value = line.rsplit(maxsplit=1)
+        assert key.strip() in printed, (line, run.stdout)
+        got = printed[key.strip()]
+        try:
+            assert float(got.rstrip("%")) == pytest.approx(
+                float(value.rstrip("%")), rel=1e-9, abs=1e-9
+            ), (line, got)
+        except ValueError:
+            assert got == value, (line, got)
