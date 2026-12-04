@@ -1,8 +1,8 @@
 # Method
 
 The race follows *Race, Exchange, Improve* (Mexi and Rehfeldt,
-[arXiv:2609.05954](https://arxiv.org/abs/2609.05954)); the seats beyond its ten
-and several details come from SCIP's concurrent solver. Every exchanged object
+[arXiv:2609.05954](https://arxiv.org/abs/2609.05954)); four further HiGHS
+seats and several details come from SCIP's concurrent solver. Every exchanged object
 (solution, objective, bound) lives in the original model's space; each HiGHS
 seat maps it through its own presolve. There is no coordinator thread: each
 worker reads and writes the pools itself. The algorithms show each
@@ -12,7 +12,7 @@ source.
 | Feature | Default | Options |
 |---|---|---|
 | [Portfolio](#portfolio) | the built-in 24 entries, one per thread | `--threads`, `--config`, `--seed`, `--seat-threads` |
-| Row permutation per worker | on | `--no-permute-rows` |
+| Row permutation per HiGHS seat | on | `--no-permute-rows` |
 | [Solution exchange](#solution-exchange) | on | `--no-solution-exchange`, `--import-tries`, `--repair-imports` |
 | [Bound exchange](#bound-exchange) | on, every column | `--no-bound-sharing`, `--integer-bounds-only`, `--bound-import-any` |
 | Dual reductions confined to one seat | the strong ones | `--confine-dual-reductions`, `--dual-worker-import-only` |
@@ -34,9 +34,10 @@ portfolio's `S` seats; more threads cycle through them again.
 - **Seeds.** A worker's seed is `--seed` + its seat's offset + one stride per
   completed cycle (the larger of `S` and the largest offset + 1), wrapped to
   $[0, 2^{31})$: a cycled copy differs from its seat by the seed alone.
-- **Row order.** Worker `i` sees the rows in an order drawn from seed `i`, as
-  SCIP's concurrent solver does; worker 0 keeps the model's order, so its
-  solutions need no mapping. `--no-permute-rows` keeps it for every worker.
+- **Row order.** The HiGHS seat of worker `i` sees the rows in an order drawn
+  from seed `i`, as SCIP's concurrent solver does; worker 0 keeps the model's
+  order. The columns keep theirs, so a solution needs no mapping.
+  `--no-permute-rows` keeps the model's order for every seat.
 - **Imports.** Whenever the pool changes, a HiGHS seat is offered every pooled
   solution that beats its incumbent, best first, until it imports one, as the
   paper and SCIP's sync heuristic try them (`--import-tries n` caps it).
@@ -46,11 +47,11 @@ portfolio's `S` seats; more threads cycle through them again.
   multiple of 20 (`mip_local_search_freq`). The mip-heuristics presolve chain
   (FJ, FPR, LocalMIP before the root) runs in the default and feasibility seats
   and their copies.
-- **Memory guard.** As SCIP caps a concurrent solve's threads by an estimate of
-  a copy's memory (`externmemestim` = max(1, 8.5e-4 rows + 7.6e-4 columns +
-  3.5e-5 nonzeros) MB), the race drops trailing entries until one estimate per
-  thread fits `--memory-limit` (default: the memory available at the start),
-  keeping at least one.
+- **Memory guard.** SCIP caps a concurrent solve's threads by its estimate of
+  the LP solver's memory (`externmemestim` = max(1, 8.5e-4 rows + 7.6e-4
+  columns + 3.5e-5 nonzeros) MB), four of them per copy; the race drops
+  trailing entries until one estimate per thread fits `--memory-limit`
+  (default: the memory available at the start), keeping at least one.
 
 The built-in list has 24 entries, so `--threads 10`, `16` and `24` each race a
 sensible portfolio. HiGHS has no emphasis settings and fixes its node and child
@@ -134,8 +135,9 @@ pays one atomic load per poll.
 \end{algorithm}
 ```
 
-- Every worker publishes each solution that beats the pool's best; the pool
-  checks it against the original model.
+- A HiGHS seat publishes every incumbent it finds, a heuristic or LNS worker
+  each solution that beats the pool's best; the pool checks each against the
+  original model and keeps the best few, not only a new best.
 - HiGHS, patched, polls the pool after every node: it imports the best solution
   it did not find and applies the pool's best objective as a cutoff. A poll that
   finds the pool unchanged costs one atomic load.
@@ -160,7 +162,7 @@ version, behind one global version counter.
   \If{$\mathcal{P}$ has refused a solution of $s$}
     \State \Return
   \EndIf
-  \For{$j \in J$ that presolve kept, $x_j = d\,z + b$}
+  \For{$j \in J$ that presolve kept, $x_j = d\,z + c$}
     \State map the bounds of $z$ to $x_j$ (swap if $d < 0$, round inward if integral)
     \State tighten $[l_j, u_j]$ in the shard of $j$ under its lock; bump the versions
   \EndFor
@@ -186,7 +188,7 @@ version, behind one global version counter.
 - **Import.** After setup, on restart, at those root points (propagating at
   once) and after each sync of its global domain.
 - **Mapping.** Every column presolve keeps shares its bounds through the affine
-  map presolve replaced it by ($x = d z + b$; a negative $d$ swaps lower and
+  map presolve replaced it by ($x = d z + c$; a negative $d$ swaps lower and
   upper, an integral column rounds inward); a column merged with a duplicate
   does not.
 - **Filter.** A worker applies a pooled bound only if it moves the column's sign

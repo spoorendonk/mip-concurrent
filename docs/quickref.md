@@ -8,6 +8,10 @@ git clone https://github.com/spoorendonk/mip-concurrent && cd mip-concurrent
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_BUILD_TESTS=OFF
 cmake --build build -j"$(nproc)"
 
+# macOS (arm64): Apple clang from the Xcode Command Line Tools, and from
+# Homebrew (coreutils for nproc; uv for the Python module):
+brew install cmake uv ccache coreutils
+
 # Install the Python module instead (compiles HiGHS).
 pip install git+https://github.com/spoorendonk/mip-concurrent
 

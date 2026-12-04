@@ -1576,6 +1576,9 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(got["stage1", "neos-911970"]["killed"], "True")
         # The harness's word for a killed run, as for a killed HiGHS log.
         self.assertEqual(got["stage1", "neos-911970"]["status"], "Killed (timeout)")
+        # Busy threads are a column of every row, empty where a run has no
+        # CPU record (these hand-made logs carry no `cpu` lines).
+        self.assertTrue(all(r["busy_threads"] == "" for r in got.values()))
 
         rows = arm_rows(proc.stdout)
         self.assertEqual(list(rows), ["all", "stage1"])

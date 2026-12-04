@@ -1821,6 +1821,19 @@ def print_bounds(output: str, arms: list[str], instances: list[str]) -> None:
         )
 
 
+def measure_busy(
+    output: str, a: str, seed_dir: str, i: str
+) -> tuple[float, float | None] | None:
+    """One run's measured busy threads (`race_cpu` or `highs_cpu`), None
+    without a log or a CPU record."""
+    log = os.path.join(output, a, seed_dir, f"{i}.log")
+    if not os.path.isfile(log):
+        return None
+    if a in RACE_ARMS:
+        return race_cpu(log)
+    return highs_cpu(cpu_path(output, a, seed_dir, i))
+
+
 def print_busy(
     output: str,
     arms: list[str],
@@ -1833,12 +1846,7 @@ def print_busy(
     its wall time; a HiGHS run's process CPU time over its wall time."""
 
     def measure(a: str, seed_dir: str, i: str):
-        log = os.path.join(output, a, seed_dir, f"{i}.log")
-        if not os.path.isfile(log):
-            return None
-        if a in RACE_ARMS:
-            return race_cpu(log)
-        return highs_cpu(cpu_path(output, a, seed_dir, i))
+        return measure_busy(output, a, seed_dir, i)
 
     rows, unmeasured = [], []
     for a in arms:
@@ -2280,6 +2288,9 @@ def cmd_report(args: argparse.Namespace) -> None:
                         continue
                     row = {"config": a, "seed": seed, "instance": i}
                     row |= metrics(runs[i], z.get(i))
+                    # CPU seconds over wall seconds, empty where unmeasured.
+                    m = measure_busy(output, a, f"seed{seed}", i)
+                    row["busy_threads"] = "" if m is None else f"{m[0]:.3f}"
                     if w is None:
                         w = csv.DictWriter(f, fieldnames=list(row))
                         w.writeheader()

@@ -144,7 +144,7 @@ inline constexpr std::string_view kUsage =
     "                  smallest constraint violation, as the paper's LNS)\n"
     "\n"
     "The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen\n"
-    "on the smoke list, the efforts' and patiences' are mip-heuristics' presolve\n"
+    "on benchmark runs, the efforts' and patiences' are mip-heuristics' presolve\n"
     "defaults.  Efforts are above 0, patiences at least 0, both at most 1e6; a\n"
     "LocalMIP or FJ worker whose effort comes to no work on the model (below\n"
     "1 / (nnz << 10)) ends at once with an error:\n"

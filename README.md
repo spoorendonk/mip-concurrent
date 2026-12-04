@@ -28,13 +28,13 @@ The race returns the best solution any worker found, the best dual bound any wor
 
 ## Method
 
-The race follows Mexi and Rehfeldt's design; the seats beyond their ten come from SCIP's concurrent solver. New here is HiGHS as the engine, patched to read and write the pools during its search.
+The race follows Mexi and Rehfeldt's design, with four more HiGHS seats taken from SCIP's concurrent solver. New here is HiGHS as the engine, patched to read and write the pools during its search.
 
-1. **Race.** `--threads t` takes the first `t` entries of one priority list: eight HiGHS seats with diversified options, a LocalMIP and an LNS worker (the paper's ten), then SCIP's further seats. Each worker sees the rows in its own random order.
-2. **Exchange solutions.** Every worker publishes each improvement to one shared pool, checked against the original model. HiGHS polls it after every node, imports the best solution it did not find and takes the pool's best objective as its cutoff.
+1. **Race.** `--threads t` takes the first `t` entries of one priority list: eight HiGHS seats with diversified options, a LocalMIP and an LNS worker (the paper's ten), then SCIP's four further seats, more LNS and LocalMIP workers and reseeded copies. Each HiGHS seat sees the rows in its own random order.
+2. **Exchange solutions.** Every worker publishes the solutions it finds to one shared pool, checked against the original model. HiGHS polls it after every node, imports the best solution it did not find and takes the pool's best objective as its cutoff.
 3. **Exchange bounds.** The HiGHS seats share globally valid variable bounds, mapped through each seat's presolve into the original model's columns. The strong dual reductions and symmetry handling, which keep only some optimal solutions, stay with one seat.
 4. **Improve.** LocalMIP workers search all race long and restart from the pool's best when they stall; LNS workers fix part of a pooled solution and solve the rest as a sub-MIP below the pool's best.
-5. **Stop.** The race ends when a worker proves the model optimal or infeasible, when the pool's best and the best dual bound are within the gap, or at the time limit.
+5. **Stop.** The race ends when a worker proves the model optimal or infeasible, when the pool's best and the best dual bound are within the gap, when every HiGHS seat has returned, or at the time limit.
 
 Details, the portfolio and pseudocode: [Method](docs/method.md).
 
@@ -43,13 +43,14 @@ Details, the portfolio and pseudocode: [Method](docs/method.md).
 The paired primal integral of the race over stock HiGHS at equal threads (below 1: the race ahead):
 
 <!-- results:start -->
-| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS |
-|---|---|---|---|---|---|
-| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 |
+| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS | Busy threads: race / HiGHS |
+|---|---|---|---|---|---|---|
+| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 | 15.8 / 3.0 |
 <!-- results:end -->
 
-Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores): the race's first 16 entries against HiGHS v1.16.0's parallel tree search.
+Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on): the race's first 16 entries against HiGHS v1.16.0's parallel tree search.
 The list was picked for HiGHS's poor showing, so the ratio leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
+Known issue: equal threads are not equal busy threads (the table's last column), so the ratio includes the CPU each side used.
 
 ## Usage
 

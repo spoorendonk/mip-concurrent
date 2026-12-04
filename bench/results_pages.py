@@ -20,13 +20,19 @@ import argparse
 import csv
 import importlib
 import re
+import statistics
 import sys
 from pathlib import Path
 from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "bench" / "hard25" / "runs.csv"
-PAGES = [ROOT / "README.md", ROOT / "docs" / "results.md"]
+# Each page and the marker blocks it must carry: a page that lost one fails,
+# so a hand-typed table cannot pass the check.
+PAGES = {
+    ROOT / "README.md": ("results",),
+    ROOT / "docs" / "results.md": ("results", "per-instance"),
+}
 DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 # The race's arm and the comparator, as stages.py names them.
 RACE, HIGHS = "stage4", "vanilla"
@@ -54,7 +60,8 @@ def read_runs(path: Path) -> dict[str, dict[str, dict[str, str]]]:
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
-    """The aggregate table: the paired primal-integral ratio and feasible counts."""
+    """The aggregate table: the paired primal-integral ratio, feasible counts
+    and each arm's median busy threads (CPU time over wall time)."""
     instances = sorted(runs[RACE])
     if sorted(runs[HIGHS]) != instances:
         sys.exit("results_pages: the two arms ran different instances")
@@ -65,12 +72,19 @@ def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
         sum(runs[arm][i]["feasible"] == "True" for i in instances)
         for arm in (RACE, HIGHS)
     ]
+    busy = []
+    for arm in (RACE, HIGHS):
+        measured = [runs[arm][i]["busy_threads"] for i in instances]
+        if "" in measured:
+            sys.exit(f"results_pages: a {arm} run has no busy_threads")
+        busy.append(statistics.median(map(float, measured)))
     return (
         "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse "
-        "| Feasible: race / HiGHS |\n"
-        "|---|---|---|---|---|---|\n"
+        "| Feasible: race / HiGHS | Busy threads: race / HiGHS |\n"
+        "|---|---|---|---|---|---|---|\n"
         f"| Hardest `mipfeas` | {st.n} | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] "
-        f"| {st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} |\n"
+        f"| {st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} "
+        f"| {busy[0]:.1f} / {busy[1]:.1f} |\n"
     )
 
 
@@ -116,12 +130,11 @@ def main() -> int:
     runs = read_runs(RUNS)
     blocks = {"results": summary(ar, runs), "per-instance": per_instance(runs)}
     stale = []
-    for page in PAGES:
+    for page, names in PAGES.items():
         old = page.read_text()
         new = old
-        for name, body in blocks.items():
-            if f"<!-- {name}:start -->" in old:
-                new = fill(new, name, body)
+        for name in names:
+            new = fill(new, name, blocks[name])
         if new == old:
             continue
         if args.check:

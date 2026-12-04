@@ -1,51 +1,51 @@
-config,seed,instance,feasible,t_first,primal_bound,reference,primal_integral,opt_found,opt_proven,solve_time,status,killed,primal_gap
-vanilla,0,app1-2,False,,inf,-41.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,bnatt400,True,67.2,1.0,1.0,0.224,True,True,84.14,Optimal,False,0.0
-vanilla,0,cryptanalysiskb128n5obj16,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,fhnw-binpack4-48,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,germanrr,True,50.6,48223413.8802,47095869.649,0.190077,False,False,600.0,Time limit reached,False,0.023382
-vanilla,0,gfd-schedulen180f7d50m30k18,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,momentum1,False,,inf,109143.4935,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,neos-1354092,False,,inf,46.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,neos-2746589-doon,True,367.6,2008.2,2008.199999999999,1.234994,True,False,600.0,Time limit reached,False,0.0
-vanilla,0,neos-3024952-loue,True,74.5,26757.9999945,26756.0,0.249459,False,False,600.0,Time limit reached,False,7.5e-05
-vanilla,0,neos-3656078-kumeu,False,,inf,-13172.2,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,neos-4532248-waihi,True,41.0,65.1,61.59999999999999,0.202451,False,False,600.0,Time limit reached,False,0.053763
-vanilla,0,neos-5104907-jarama,False,,inf,935.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,ns1644855,False,,inf,-1524.33333333333,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,ns1760995,False,,inf,-549.21438505,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,ns1952667,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,peg-solitaire-a3,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,physiciansched3-3,True,213.7,2698633.49333,2623271.326667,0.730313,False,False,600.0,Time limit reached,False,0.027926
-vanilla,0,radiationm40-10-02,False,,inf,155328.0,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,rail01,False,,inf,-70.5699643,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,rail02,False,,inf,-200.4499077,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,square41,False,,inf,15.0,2.0,False,False,600.0,Killed (timeout),True,2.0
-vanilla,0,square47,False,,inf,15.9999999997877,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,supportcase19,False,,inf,12677205.99992052,2.0,False,False,600.0,Time limit reached,False,2.0
-vanilla,0,supportcase22,False,,inf,110.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,app1-2,False,,inf,-41.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,bnatt400,True,86.668,1.0,1.0,0.288893,True,True,213.796,Optimal,False,0.0
-stage4,0,cryptanalysiskb128n5obj16,True,237.366,0.0,0.0,0.79122,True,True,237.711,Optimal,False,0.0
-stage4,0,fhnw-binpack4-48,True,1.197,0.0,0.0,0.00399,True,True,1.359,Optimal,False,0.0
-stage4,0,germanrr,True,72.055,47407157.34201648,47095869.649,0.248016,False,False,600.0,Time limit reached,False,0.006566
-stage4,0,gfd-schedulen180f7d50m30k18,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,momentum1,True,26.959,109163.67014640878,109143.4935,0.090268,False,False,600.0,Time limit reached,False,0.000185
-stage4,0,neos-1354092,False,,inf,46.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,neos-2746589-doon,True,34.595,2008.2,2008.199999999999,0.115376,True,True,57.151,Optimal,False,0.0
-stage4,0,neos-3024952-loue,True,0.061,26765.999999982338,26756.0,0.135667,False,False,600.0,Time limit reached,False,0.000374
-stage4,0,neos-3656078-kumeu,False,,inf,-13172.2,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,neos-4532248-waihi,True,3.406,61.6,61.59999999999999,0.043584,True,False,600.0,Time limit reached,False,0.0
-stage4,0,neos-5104907-jarama,False,,inf,935.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,ns1644855,True,0.215,-1459.6666666666667,-1524.33333333333,0.536491,False,False,600.0,Time limit reached,False,0.042423
-stage4,0,ns1760995,True,1.681,-448.721209068,-549.21438505,0.215638,False,False,600.0,Time limit reached,False,0.182976
-stage4,0,ns1952667,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,peg-solitaire-a3,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,physiciansched3-3,True,362.148,2670327.5266666664,2623271.326667,1.214719,False,False,600.0,Time limit reached,False,0.017622
-stage4,0,radiationm40-10-02,False,,inf,155328.0,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,rail01,False,,inf,-70.5699643,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,rail02,False,,inf,-200.4499077,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,square41,True,5.125,68.0,15.0,0.803654,False,False,600.0,Time limit reached,False,0.779412
-stage4,0,square47,True,8.245,58.0,15.9999999997877,0.745801,False,False,600.0,Time limit reached,False,0.724138
-stage4,0,supportcase19,False,,inf,12677205.99992052,2.0,False,False,600.0,Time limit reached,False,2.0
-stage4,0,supportcase22,False,,inf,110.0,2.0,False,False,600.0,Time limit reached,False,2.0
+config,seed,instance,feasible,t_first,primal_bound,reference,primal_integral,opt_found,opt_proven,solve_time,status,killed,primal_gap,busy_threads
+vanilla,0,app1-2,False,,inf,-41.0,2.0,False,False,600.0,Time limit reached,False,2.0,6.941
+vanilla,0,bnatt400,True,67.2,1.0,1.0,0.224,True,True,84.14,Optimal,False,0.0,5.800
+vanilla,0,cryptanalysiskb128n5obj16,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0,1.853
+vanilla,0,fhnw-binpack4-48,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0,3.247
+vanilla,0,germanrr,True,50.6,48223413.8802,47095869.649,0.190077,False,False,600.0,Time limit reached,False,0.023382,10.288
+vanilla,0,gfd-schedulen180f7d50m30k18,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0,1.177
+vanilla,0,momentum1,False,,inf,109143.4935,2.0,False,False,600.0,Time limit reached,False,2.0,3.244
+vanilla,0,neos-1354092,False,,inf,46.0,2.0,False,False,600.0,Time limit reached,False,2.0,1.006
+vanilla,0,neos-2746589-doon,True,367.6,2008.2,2008.199999999999,1.234994,True,False,600.0,Time limit reached,False,0.0,5.350
+vanilla,0,neos-3024952-loue,True,74.5,26757.9999945,26756.0,0.249459,False,False,600.0,Time limit reached,False,7.5e-05,4.327
+vanilla,0,neos-3656078-kumeu,False,,inf,-13172.2,2.0,False,False,600.0,Time limit reached,False,2.0,1.003
+vanilla,0,neos-4532248-waihi,True,41.0,65.1,61.59999999999999,0.202451,False,False,600.0,Time limit reached,False,0.053763,3.040
+vanilla,0,neos-5104907-jarama,False,,inf,935.0,2.0,False,False,600.0,Time limit reached,False,2.0,1.278
+vanilla,0,ns1644855,False,,inf,-1524.33333333333,2.0,False,False,600.0,Time limit reached,False,2.0,1.100
+vanilla,0,ns1760995,False,,inf,-549.21438505,2.0,False,False,600.0,Time limit reached,False,2.0,4.651
+vanilla,0,ns1952667,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0,3.636
+vanilla,0,peg-solitaire-a3,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0,4.568
+vanilla,0,physiciansched3-3,True,213.7,2698633.49333,2623271.326667,0.730313,False,False,600.0,Time limit reached,False,0.027926,4.098
+vanilla,0,radiationm40-10-02,False,,inf,155328.0,2.0,False,False,600.0,Time limit reached,False,2.0,4.771
+vanilla,0,rail01,False,,inf,-70.5699643,2.0,False,False,600.0,Time limit reached,False,2.0,1.120
+vanilla,0,rail02,False,,inf,-200.4499077,2.0,False,False,600.0,Time limit reached,False,2.0,1.055
+vanilla,0,square41,False,,inf,15.0,2.0,False,False,600.0,Killed (timeout),True,2.0,1.090
+vanilla,0,square47,False,,inf,15.9999999997877,2.0,False,False,600.0,Time limit reached,False,2.0,1.344
+vanilla,0,supportcase19,False,,inf,12677205.99992052,2.0,False,False,600.0,Time limit reached,False,2.0,1.453
+vanilla,0,supportcase22,False,,inf,110.0,2.0,False,False,600.0,Time limit reached,False,2.0,1.018
+stage4,0,app1-2,False,,inf,-41.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.841
+stage4,0,bnatt400,True,86.668,1.0,1.0,0.288893,True,True,213.796,Optimal,False,0.0,15.952
+stage4,0,cryptanalysiskb128n5obj16,True,237.366,0.0,0.0,0.79122,True,True,237.711,Optimal,False,0.0,15.909
+stage4,0,fhnw-binpack4-48,True,1.197,0.0,0.0,0.00399,True,True,1.359,Optimal,False,0.0,14.335
+stage4,0,germanrr,True,72.055,47407157.34201648,47095869.649,0.248016,False,False,600.0,Time limit reached,False,0.006566,15.829
+stage4,0,gfd-schedulen180f7d50m30k18,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.915
+stage4,0,momentum1,True,26.959,109163.67014640878,109143.4935,0.090268,False,False,600.0,Time limit reached,False,0.000185,15.956
+stage4,0,neos-1354092,False,,inf,46.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.846
+stage4,0,neos-2746589-doon,True,34.595,2008.2,2008.199999999999,0.115376,True,True,57.151,Optimal,False,0.0,15.837
+stage4,0,neos-3024952-loue,True,0.061,26765.999999982338,26756.0,0.135667,False,False,600.0,Time limit reached,False,0.000374,15.967
+stage4,0,neos-3656078-kumeu,False,,inf,-13172.2,2.0,False,False,600.0,Time limit reached,False,2.0,15.946
+stage4,0,neos-4532248-waihi,True,3.406,61.6,61.59999999999999,0.043584,True,False,600.0,Time limit reached,False,0.0,13.808
+stage4,0,neos-5104907-jarama,False,,inf,935.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.906
+stage4,0,ns1644855,True,0.215,-1459.6666666666667,-1524.33333333333,0.536491,False,False,600.0,Time limit reached,False,0.042423,15.392
+stage4,0,ns1760995,True,1.681,-448.721209068,-549.21438505,0.215638,False,False,600.0,Time limit reached,False,0.182976,15.198
+stage4,0,ns1952667,False,,inf,0.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.125
+stage4,0,peg-solitaire-a3,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.956
+stage4,0,physiciansched3-3,True,362.148,2670327.5266666664,2623271.326667,1.214719,False,False,600.0,Time limit reached,False,0.017622,15.952
+stage4,0,radiationm40-10-02,False,,inf,155328.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.868
+stage4,0,rail01,False,,inf,-70.5699643,2.0,False,False,600.0,Time limit reached,False,2.0,15.580
+stage4,0,rail02,False,,inf,-200.4499077,2.0,False,False,600.0,Time limit reached,False,2.0,15.928
+stage4,0,square41,True,5.125,68.0,15.0,0.803654,False,False,600.0,Time limit reached,False,0.779412,11.016
+stage4,0,square47,True,8.245,58.0,15.9999999997877,0.745801,False,False,600.0,Time limit reached,False,0.724138,11.344
+stage4,0,supportcase19,False,,inf,12677205.99992052,2.0,False,False,600.0,Time limit reached,False,2.0,15.792
+stage4,0,supportcase22,False,,inf,110.0,2.0,False,False,600.0,Time limit reached,False,2.0,15.915

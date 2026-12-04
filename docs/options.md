@@ -139,7 +139,7 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                   smallest constraint violation, as the paper's LNS)
 
 The LNS, LocalMIP and FJ workers' tunables.  The LNS limit's default was chosen
-on the smoke list, the efforts' and patiences' are mip-heuristics' presolve
+on benchmark runs, the efforts' and patiences' are mip-heuristics' presolve
 defaults.  Efforts are above 0, patiences at least 0, both at most 1e6; a
 LocalMIP or FJ worker whose effort comes to no work on the model (below
 1 / (nnz << 10)) ends at once with an error:

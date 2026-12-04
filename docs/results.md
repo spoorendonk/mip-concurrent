@@ -8,15 +8,18 @@ with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run.
   (HiGHS v1.16.0 with mip-heuristics v0.1.12's heuristics and this
   repository's patch) against stock HiGHS v1.16.0 with `threads = 16`, its
   parallel tree search.
-- **Metric:** the primal integral of each run, as `mipfeas` defines it (see
-  [Problem](index.md#problem)); the ratio is the race's over HiGHS's, paired by
-  instance, its geometric mean with a 95% confidence interval (below 1: the race
-  ahead).
+- **Metric:** the primal integral of each run over its first 600 s, as
+  `mipfeas` defines it (see [Problem](index.md#problem)); the ratio is the
+  race's over HiGHS's, paired by instance: the geometric mean of the
+  per-instance ratios, each integral shifted by 0.001, with a 95% confidence
+  interval (below 1: the race ahead).
+- **Busy threads:** each run's CPU time over its wall time, the median over
+  the instances.
 
 <!-- results:start -->
-| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS |
-|---|---|---|---|---|---|
-| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 |
+| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS | Busy threads: race / HiGHS |
+|---|---|---|---|---|---|---|
+| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 | 15.8 / 3.0 |
 <!-- results:end -->
 
 A tie is an instance where neither found a solution. The list was picked for
@@ -55,8 +58,10 @@ about `mipfeas` as a whole.
 
 ## Known issues
 
-- The races ran on a build whose seats could return minutes past the time
-  limit; every run is scored cut at 600 s.
+- Equal threads are not equal busy threads: HiGHS's parallel tree search kept
+  far fewer of its 16 threads busy than the race (the table's last column), so
+  the ratio includes the CPU each side used.
+- The runs had turbo on, against the benchmark protocol's turbo off.
 
 ## Reproduce
 
