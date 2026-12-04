@@ -4,7 +4,26 @@ The race follows *Race, Exchange, Improve* (Mexi and Rehfeldt,
 [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)); the seats beyond its ten
 and several details come from SCIP's concurrent solver. Every exchanged object
 (solution, objective, bound) lives in the original model's space; each HiGHS
-seat maps it through its own presolve.
+seat maps it through its own presolve. There is no coordinator thread: each
+worker reads and writes the pools itself. The algorithms show each
+component's core and leave out guards, tolerances and caps, which are in the
+source.
+
+| Feature | Default | Options |
+|---|---|---|
+| [Portfolio](#portfolio) | the built-in 24 entries, one per thread | `--threads`, `--config`, `--seed`, `--seat-threads` |
+| Row permutation per worker | on | `--no-permute-rows` |
+| [Solution exchange](#solution-exchange) | on | `--no-solution-exchange`, `--import-tries`, `--repair-imports` |
+| [Bound exchange](#bound-exchange) | on, every column | `--no-bound-sharing`, `--integer-bounds-only`, `--bound-import-any` |
+| Dual reductions confined to one seat | the strong ones | `--confine-dual-reductions`, `--dual-worker-import-only` |
+| Local search inside the seats | at roots, every 20 levels in some seats | `--no-seat-local-search`, `--no-local-mip-violation-patience` |
+| Depth-first seats | off | `--dfs-seats` |
+| [Heuristic workers](#heuristic-workers) | LocalMIP entries | `--no-heuristics`, `--early-fj`, `--crossover-restarts`, `--local-mip-restart`, `--local-mip-restart-weights`, `--no-heuristic-presolve` |
+| [LNS workers](#lns-workers) | mutation and crossover | `--lns-time-limit`, `--lns-min-improve`, `--lns-live-cutoff`, `--lns-extended-operators`, `--no-lns-pool-bounds`, `--no-lns-least-violated-start` |
+| Root LP race | off | `--root-lp-race`, `--root-lp-race-min-nonzeros` |
+| Memory guard | the memory available at the start | `--memory-limit` |
+
+Every option, its default and its exact meaning: [Options](options.md).
 
 ## Portfolio
 
@@ -92,6 +111,29 @@ what a result means (`objective_bound`, `solve_relaxation`,
 
 ## Solution exchange
 
+One pool holds the best solutions in the original model's columns. Its
+version and best objective are atomics, so a worker whose pool has not changed
+pays one atomic load per poll.
+
+```{pcode}
+\begin{algorithm}
+\caption{A HiGHS seat's poll, after every node}
+\begin{algorithmic}
+\Procedure{Poll}{seat $s$, pool $\mathcal{P}$}
+  \If{the version of $\mathcal{P}$ is the one $s$ last saw}
+    \State \Return
+  \EndIf
+  \State $z^* \gets$ the best objective in $\mathcal{P}$; take $z^*$ as the cutoff of $s$
+  \For{$x \in \mathcal{P}$ better than the incumbent of $s$, not found by $s$, best first}
+    \If{$x$, mapped through the presolve of $s$, is feasible there}
+      \State install $x$ as the incumbent of $s$; \textbf{break}
+    \EndIf
+  \EndFor
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+```
+
 - Every worker publishes each solution that beats the pool's best; the pool
   checks it against the original model.
 - HiGHS, patched, polls the pool after every node: it imports the best solution
@@ -109,6 +151,34 @@ what a result means (`objective_bound`, `solve_relaxation`,
 The HiGHS seats share globally valid variable bounds through a bound pool over
 the original columns: 32 shards of contiguous columns, each with a lock and a
 version, behind one global version counter.
+
+```{pcode}
+\begin{algorithm}
+\caption{Bound exchange of a HiGHS seat}
+\begin{algorithmic}
+\Procedure{Export}{seat $s$, tightened columns $J$}
+  \If{$\mathcal{P}$ has refused a solution of $s$}
+    \State \Return
+  \EndIf
+  \For{$j \in J$ that presolve kept, $x_j = d\,z + b$}
+    \State map the bounds of $z$ to $x_j$ (swap if $d < 0$, round inward if integral)
+    \State tighten $[l_j, u_j]$ in the shard of $j$ under its lock; bump the versions
+  \EndFor
+\EndProcedure
+\Procedure{Import}{seat $s$}
+  \If{the global version is the one $s$ last saw}
+    \State \Return
+  \EndIf
+  \For{each shard whose version changed, each column $j$ in it}
+    \If{the pooled bound moves the sign of $x_j$ or tightens bound $b$ by more than $0.05 \max(\min(u_j - l_j, |b|), 10^{-3})$}
+      \State map it into the presolved column of $s$ and tighten its global domain
+    \EndIf
+  \EndFor
+  \State propagate
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+```
 
 - **Export.** The bounds HiGHS's presolve and global domain propagation tighten:
   after setup, at the root node's solution-exchange points and on every change
@@ -142,6 +212,26 @@ version, behind one global version counter.
 A `local-mip` entry (an `fj` entry in a portfolio file) runs mip-heuristics'
 continuous runner for the whole race, as the paper's perpetual local search:
 
+```{pcode}
+\begin{algorithm}
+\caption{Heuristic worker}
+\begin{algorithmic}
+\Procedure{HeuristicWorker}{the minimally presolved model}
+  \State $x \gets$ the pool's best if any, else the search's own start
+  \While{the race runs}
+    \If{this is an FJ worker and the pool holds a solution}
+      \State turn to LocalMIP
+    \EndIf
+    \State search from $x$ until the search stalls; publish each solution that beats the pool's best
+    \If{the pool holds a solution}
+      \State $x \gets$ the pool's best (or a crossover of pooled solutions), perturbed by default
+    \EndIf
+  \EndWhile
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+```
+
 - It publishes every solution that beats the pool's best.
 - When it stalls it restarts from the pool's best (`--crossover-restarts`: a
   crossover of pooled solutions, or a pooled copy drawn towards the better
@@ -154,7 +244,41 @@ continuous runner for the whole race, as the paper's perpetual local search:
 
 ## LNS workers
 
-An `lns` entry runs the paper's LNS worker on a thread of its own:
+An `lns` entry runs the paper's LNS worker on a thread of its own. The paper
+gives no fixing rate, operator choice or sub-MIP limit; they are SCIP's ALNS
+(a target fixing rate per operator between 0.3 and 0.9, a node limit from 50
+to 5000, an Exp3-IX bandit). With $z^*$ the pool's best, $\underline z$ the
+race's dual bound and $r$ `--lns-min-improve`, a sub-solve searches below
+
+$$
+z^* - r\,(z^* - \underline z).
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{LNS worker}
+\begin{algorithmic}
+\Procedure{LnsWorker}{the original model}
+  \While{the race runs}
+    \State $o \gets$ the bandit's draw among mutation and crossover; $\rho \gets$ the fixing rate of $o$
+    \If{$o$ is mutation}
+      \State $F \gets$ each integer column of the pool's best (or of LocalMIP's least violated point), fixed with probability $\rho$
+    \Else
+      \State $F \gets$ the integer columns two pooled solutions agree on, filled up or cut down to a share $\rho$
+    \EndIf
+    \State drop from $F$ the fixings outside the bound pool
+    \State solve the model with $F$ fixed, cutoff $z^* - r(z^* - \underline z)$, within the node and time limits; publish each improvement
+    \If{it improved, or proved nothing better}
+      \State $\rho \gets$ smaller \Comment{a larger neighbourhood}
+    \ElsIf{it hit its limit}
+      \State $\rho \gets$ larger; grow the node limit
+    \EndIf
+    \State reward $o$ in the bandit
+  \EndWhile
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+```
 
 - It fixes part of a pooled solution (mutation, or crossover of two) and solves
   the rest as a sub-MIP with a separate HiGHS, publishing each improvement as
@@ -167,6 +291,19 @@ An `lns` entry runs the paper's LNS worker on a thread of its own:
   violation a LocalMIP worker passed through, as the paper's LNS does.
 
 ## Stop
+
+```{pcode}
+\begin{algorithm}
+\caption{The race}
+\begin{algorithmic}
+\Procedure{Race}{model, $t$ threads}
+  \State start the first $t$ portfolio entries, one thread each, each on its own seed and row order
+  \State \textbf{wait until} a HiGHS seat proves optimality or infeasibility, \textbf{or} $z^* - \underline z$ is within the gap, \textbf{or} the time limit, \textbf{or} every HiGHS seat has returned
+  \State stop every worker; \Return the pool's best, re-checked against the model, $\underline z$ and the gap
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+```
 
 The race stops when a worker proves the model optimal, infeasible or unbounded,
 when the pool's best and the best proven dual bound are within the race's gap
@@ -186,3 +323,11 @@ This repository's patch adds, beyond mip-heuristics' heuristics:
 - `mip_best_bound_interval` and `mip_child_selection` for the top-level search
   (`--dfs-seats` uses them), and `mip_local_search_freq` for FJ and LocalMIP in
   the tree.
+
+## References
+
+1. **Mexi, Rehfeldt (2026)**: *Race, Exchange, Improve: Finding high-quality MIP solutions quickly*. [arXiv:2609.05954](https://arxiv.org/abs/2609.05954): the race's design, its ten seats, the pools, ReXiLS and ReXiLNS.
+2. **SCIP's concurrent solver and ALNS** ([scipopt/scip](https://github.com/scipopt/scip), `concsolver_scip.c`, `heur_alns.c`): the seats beyond the paper's, row permutation, the memory estimate, the bound filter, and the LNS worker's fixing rates, node limits and bandit.
+3. **Lin, Zou, Cai (2024)**: *An Efficient Local Search Solver for Mixed Integer Programming*. [DOI 10.4230/LIPIcs.CP.2024.19](https://doi.org/10.4230/LIPIcs.CP.2024.19): LocalMIP.
+4. **Luteberget, Sartor (2023)**: *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. [DOI 10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8): FJ.
+5. **mip-heuristics** ([spoorendonk/mip-heuristics](https://github.com/spoorendonk/mip-heuristics)): the LocalMIP and FJ implementations and HiGHS's presolve chain.
