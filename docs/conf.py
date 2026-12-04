@@ -130,7 +130,8 @@ html_baseurl = "https://spoorendonk.dk/mip-concurrent/"
 # The site's identity: an accent colour, and a logo and favicon of the race as
 # an algorithm (racers in lanes passing on what they find), not a result.
 # figures/make_race.py draws the landing page's figure and the logos
-# in these colours, and the favicon in FAVICON_ACCENT, an orange between them;
+# in these colours (with its palettes' greys), and the favicon in
+# FAVICON_ACCENT, an orange between them (and FAVICON_FADED);
 # figures/make_card.py paints the link cards' panel in ACCENT_LIGHT. Change
 # them there too.
 ACCENT_LIGHT = "#c2410c"
@@ -234,7 +235,7 @@ ogp_image_alt = (
     "mip-concurrent: concurrent mixed-integer programming solver, beside a race "
     "of 16 workers on one MIP, one lane each: the race's lead passing between "
     "HiGHS seats, LocalMIP and LNS workers over ten minutes, the largest "
-    "improvements in its first seconds."
+    "improvements within seconds of the first solution."
 )
 # The card is the committed PNG; no generated social cards (they need matplotlib).
 ogp_social_cards = {"enable": False}

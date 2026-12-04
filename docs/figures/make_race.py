@@ -9,12 +9,17 @@ which gives the opening seconds, where a first solution is shared and
 improved, room beside the long end of the race. All of it comes from what
 `mip-concurrent` prints: the worker table and the incumbent trace
 (`incumbent <s> <objective> <worker>`, one line per new best of the pool).
-Every HiGHS seat imports every new best, so the seats' logs would add
-nothing the trace does not say. The committed figure is one race on
-INSTANCE, from the repository root:
+The seats' logs would add their own finds that never led and their imports
+of each new best, which say little and are left out. The committed figure
+is one race on INSTANCE, downloaded from MIPLIB 2017, from the repository
+root:
 
+    curl -fLO https://miplib.zib.de/WebData/instances/momentum1.mps.gz
     build/mip-concurrent momentum1.mps.gz --threads 16 --time-limit 600 > race.log
-    python3 docs/figures/make_race.py race.log
+    python3 docs/figures/make_race.py race.log momentum1
+
+The race's output does not name its model, so the second argument does,
+and must be INSTANCE: the figure's title and the captions name it.
 
 It writes, next to itself, `race-light.svg` and `race-dark.svg` (one per
 Furo colour mode), `logo-light.svg` and `logo-dark.svg` (the sidebar logo:
@@ -36,12 +41,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # The race the captions describe: MIPLIB 2017's momentum1 at 16 threads and
 # 600 s, from the hard run, where the lead passes between HiGHS seats, LNS
-# and LocalMIP workers for eight minutes.
+# and LocalMIP workers for nine minutes.
 INSTANCE = "momentum1"
 
 FIGURE_SIZE = (640.0, 360.0)
 # Plot area insets: left, right, top, bottom (room for the lanes' title and
-# the worker names, and for the time axis).
+# the worker names, and for the time axis). make_card.py's FIGURE_VIEW and
+# LANES_MID are taken from these and FIGURE_SIZE: change them together.
 INSETS = (128.0, 16.0, 8.0, 40.0)
 
 
@@ -88,22 +94,15 @@ def read_race(text: str) -> tuple[list[str], list[Lead], float]:
             run_time = float(match[1])
         elif match := INCUMBENT.match(line):
             leads.append(Lead(float(match[1]), float(match[2]), int(match[3])))
-    if sorted(seats) != list(range(len(seats))):
+    if not seats or sorted(seats) != list(range(len(seats))):
         raise SystemExit("no worker table in the race's output")
     if not leads:
         raise SystemExit("no incumbent lines in the race's output: nothing to draw")
+    if any(lead.worker >= len(seats) for lead in leads):
+        raise SystemExit("an incumbent line names a worker the table does not list")
     if run_time <= 0:
         raise SystemExit("no `time` line in the race's output")
     return [seats[w] for w in range(len(seats))], leads, run_time
-
-
-def nice_step(span: float, most: int) -> float:
-    """The smallest 1, 2 or 5 times a power of ten giving at most `most` steps."""
-    step = 10.0 ** math.floor(math.log10(span / most))
-    for factor in (1, 2, 5, 10):
-        if span / (step * factor) <= most:
-            return step * factor
-    return step * 10
 
 
 @dataclass(frozen=True)
@@ -121,17 +120,16 @@ class Lanes:
 
     def x(self, t: float) -> float:
         span = math.log(self.t_end / self.t_start)
-        return (
-            self.left
-            + math.log(max(t, self.t_start) / self.t_start) / span * self.width
-        )
+        t = min(max(t, self.t_start), self.t_end)
+        return self.left + math.log(t / self.t_start) / span * self.width
 
     def y(self, worker: int) -> float:
         return self.top + (worker + 0.5) * self.height / self.workers
 
     def ticks(self) -> list[float]:
         """1, 3, 10, 30, ... times t_start below t_end, and t_end itself
-        unless it would crowd the last of those (500 and 600)."""
+        unless it would crowd the last of those (within a factor 1.5: 300
+        and 600 are apart enough, 30 and 40 not)."""
         ticks = []
         decade = self.t_start
         while decade < self.t_end:
@@ -145,10 +143,15 @@ class Lanes:
 def fit(workers: int, leads: list[Lead], run_time: float) -> Lanes:
     """The lanes on FIGURE_SIZE: time from the power of ten below the first
     lead, which the log scale needs above zero (10 s for a first lead at
-    30 s), to the race's run time cut to a whole step (600 for 600.2)."""
-    step = nice_step(run_time, 6)
-    t_end = step * max(1, round(run_time / step))
-    t_start = 10.0 ** math.floor(math.log10(leads[0].time))
+    30 s; a lead the trace prints at 0.000 s counts as 1 ms), to the race's
+    run time rounded up to two significant digits, past a twentieth of the
+    last one (600 for 600.2, 3600 for 3600, 45 for 44.9). x() holds a lead
+    in that twentieth at the end."""
+    unit = 10.0 ** (math.floor(math.log10(run_time)) - 1)
+    t_end = unit * math.ceil(run_time / unit - 0.05)
+    t_start = 10.0 ** math.floor(math.log10(max(leads[0].time, 1e-3)))
+    if t_start >= t_end:
+        t_start /= 10
     left, right, top, bottom = INSETS
     width, height = FIGURE_SIZE[0] - left - right, FIGURE_SIZE[1] - top - bottom
     return Lanes(left, top, width, height, t_start, t_end, workers)
@@ -332,7 +335,17 @@ def main() -> None:
         nargs="?",
         help="a race's output (mip-concurrent's stdout); without it, the logos alone",
     )
+    parser.add_argument(
+        "instance",
+        nargs="?",
+        help=f"the model the race solved, which must be {INSTANCE}",
+    )
     args = parser.parse_args()
+    if args.race is not None and args.instance != INSTANCE:
+        parser.error(
+            f"the captions describe a race on {INSTANCE}; name it as the second "
+            f"argument, or change INSTANCE and the captions together"
+        )
     write_logos()
     if args.race is None:
         return

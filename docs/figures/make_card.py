@@ -8,12 +8,13 @@ figure it reads:
 It writes, next to itself, `race-card.png` (1200×627, LinkedIn's 1.91:1:
 conf.py's Open Graph image, for links to the docs site) and `github-card.png`
 (1280×640: the repository's social preview, which GitHub takes only as an
-upload in the repository's settings). Each card is the name, a line about the
-project and the two links on a panel in the site's accent colour, beside the
-landing page's figure with one word on it, its lanes' title. The docs card lists the docs link first, the GitHub
-card the repository. The text is set in Inter, which must be installed where fontconfig's
-`fc-match` finds it, and the PNGs come from cairosvg, which `uvx` fetches and
-which needs the cairo library (`brew install cairo` on macOS).
+upload in the repository's settings). Each card is the name, a line about
+the project and the two links on a panel in the site's accent colour, beside
+the landing page's figure with one word on it, its lanes' title. The docs
+card lists the docs link first, the GitHub card the repository. The text is
+set in Inter, which must be installed where fontconfig's `fc-match` finds
+it, and the PNGs come from cairosvg, which `uvx` fetches and which needs the
+cairo library (`brew install cairo` on macOS).
 The docs build uses the committed files and never runs this script.
 """
 
@@ -50,7 +51,7 @@ LANES_MID = 164.0
 LANES_TITLE = "workers"
 LABEL_SIZE = 24
 LABEL_ROOM = 32
-# conf.py's light-mode text colour, as the figure's ink.
+# make_race.py's LIGHT.ink, the light figure's text colour.
 INK = "#374151"
 
 # Type sizes, set by eye so that the longest line fills the panel's width.
