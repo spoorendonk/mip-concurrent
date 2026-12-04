@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 from dataclasses import dataclass
+from typing import Any
 
 from . import _core
 
@@ -71,7 +72,14 @@ class Result:
 
 
 # What solve() calls on a model object, as highspy's Highs has them.
-_HIGHS_CALLS = ("getModel", "passModel", "setOptionValue", "writeModel")
+_HIGHS_CALLS = (
+    "getLp",
+    "getModel",
+    "passModel",
+    "readModel",
+    "setOptionValue",
+    "writeModel",
+)
 
 
 def _flag(name: str) -> str:
@@ -93,12 +101,13 @@ def solve(
     """Run the race on ``model``, as ``mip-concurrent`` does.
 
     ``model`` is a model file's path (``.mps``, ``.lp``, gzipped too) or a
-    highspy ``Highs`` object (or any object with HiGHS's ``getModel``,
-    ``passModel``, ``setOptionValue`` and ``writeModel`` and a constructor
-    without arguments).  Its model goes to a fresh, silent object of its
-    type, which writes it to a temporary MPS file that is raced and deleted:
-    HiGHS writes every number at 17 significant digits, so the race reads
-    the same numbers.  The race runs mip-concurrent's own HiGHS, not the
+    highspy ``Highs`` object (or any object with HiGHS's ``getLp``,
+    ``getModel``, ``passModel``, ``readModel``, ``setOptionValue`` and
+    ``writeModel`` and a constructor without arguments).  Its model goes to a
+    fresh, silent object of its type, which writes it to a temporary MPS file
+    that is raced and deleted: HiGHS writes every number at 17 significant
+    digits, so the race reads the same numbers, and the file is read back
+    first to check that every column kept its integrality.  The race runs mip-concurrent's own HiGHS, not the
     object's, and leaves the object, its names included, as it was.  To hand
     the race's solution back to it::
 
@@ -123,7 +132,8 @@ def solve(
         TypeError: a ``model`` that is neither a path nor such an object.
         ValueError: an option the executable refuses (its exit status 2).
         RuntimeError: a model, config or log directory that cannot be used
-            (a model the object cannot write included), or a race whose every
+            (a model the object cannot write, or writes with a column's
+            integrality changed, included), or a race whose every
             HiGHS worker failed (its exit status 1).
     """
     args = ["--seed", str(seed)]
@@ -154,19 +164,41 @@ def solve(
         )
     with tempfile.TemporaryDirectory(prefix="mip_concurrent_") as directory:
         path = os.path.join(directory, "model.mps")
-        # A copy writes the file: writeModel renames blank, spaced or
-        # duplicate names in the model it writes, and the copy's log is off.
-        copy = type(model)()
-        copy.setOptionValue("output_flag", False)
-        # HiGHS's kError is -1; a warning (1), e.g. for names it made up,
-        # still writes the file.
-        if (
-            int(copy.passModel(model.getModel())) < 0
-            or int(copy.writeModel(path)) < 0
-            or not os.path.isfile(path)
-        ):
-            raise RuntimeError("solve() could not write the object's model as MPS")
+        _write_mps(model, path)
         return _race([path, *args])
+
+
+def _write_mps(model: Any, path: str) -> None:
+    # A copy writes the file: writeModel renames blank, spaced or duplicate
+    # names in the model it writes, and the copy's log is off.  It is freed
+    # on return, before the race.
+    copy = type(model)()
+    copy.setOptionValue("output_flag", False)
+    # HiGHS's kError is -1; a warning (1), e.g. for names it made up, still
+    # writes the file.
+    if (
+        int(copy.passModel(model.getModel())) < 0
+        or int(copy.writeModel(path)) < 0
+        or not os.path.isfile(path)
+    ):
+        raise RuntimeError("solve() could not write the object's model as MPS")
+    # HiGHS's MPS writer before v1.16.1 leaves a column without cost or
+    # coefficients wherever the last integer marker put it, so it can come
+    # back integer when it was continuous, or the other way: read it back.
+    integrality = _integer_columns(copy.getLp().integrality_)
+    if (
+        int(copy.readModel(path)) < 0
+        or _integer_columns(copy.getLp().integrality_) != integrality
+    ):
+        raise RuntimeError(
+            "the object's HiGHS writes this model's integrality wrongly as "
+            "MPS (an empty column's, before HiGHS v1.16.1)"
+        )
+
+
+def _integer_columns(integrality: Any) -> dict[int, int]:
+    # An LP's integrality is empty, the same as all continuous (0).
+    return {j: int(kind) for j, kind in enumerate(integrality) if int(kind)}
 
 
 def _race(args: list[str]) -> Result:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import highspy
 import mip_concurrent
 import pytest
@@ -63,19 +65,47 @@ def test_object_without_highs_calls_is_a_type_error() -> None:
             mip_concurrent.solve(model, threads=2)
 
 
+class FakeHighs:
+    """The calls solve() makes on a Highs, writing an empty MPS file."""
+
+    def __init__(self) -> None:
+        self.integrality_ = [1]
+
+    def getLp(self) -> FakeHighs:
+        return self
+
+    def getModel(self) -> None:
+        return None
+
+    def passModel(self, model: None) -> int:
+        return 0
+
+    def readModel(self, path: str) -> int:
+        return 0
+
+    def setOptionValue(self, name: str, value: object) -> int:
+        return 0
+
+    def writeModel(self, path: str) -> int:
+        Path(path).write_text("NAME\nENDATA\n")
+        return 0
+
+
 def test_failing_write_model_is_a_runtime_error() -> None:
-    class Failing:
-        def getModel(self) -> None:
-            return None
-
-        def passModel(self, model: None) -> int:
-            return 0
-
-        def setOptionValue(self, name: str, value: object) -> int:
-            return 0
-
+    class Failing(FakeHighs):
         def writeModel(self, path: str) -> int:
             return -1  # HiGHS's kError
 
     with pytest.raises(RuntimeError, match="could not write"):
         mip_concurrent.solve(Failing(), threads=2)
+
+
+def test_integrality_lost_in_the_file_is_a_runtime_error() -> None:
+    # HiGHS's MPS writer before v1.16.1 can do this to an empty column.
+    class LosesIntegrality(FakeHighs):
+        def readModel(self, path: str) -> int:
+            self.integrality_ = [0]
+            return 0
+
+    with pytest.raises(RuntimeError, match="integrality"):
+        mip_concurrent.solve(LosesIntegrality(), threads=2)
