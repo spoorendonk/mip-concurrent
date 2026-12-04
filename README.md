@@ -49,7 +49,6 @@ The paired primal integral of the race over stock HiGHS at equal threads (below 
 <!-- results:end -->
 
 Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores): the race's first 16 entries against HiGHS v1.16.0's parallel tree search.
-The race finds a first solution on seven instances where HiGHS finds none.
 The list was picked for HiGHS's poor showing, so the ratio leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
 
 ## Usage

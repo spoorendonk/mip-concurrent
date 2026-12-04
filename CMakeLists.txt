@@ -399,6 +399,14 @@ foreach(_case DryRun Failures Resume RunFailure Hardware RootLp Lock Scoring Rac
         ENVIRONMENT "STAGES_BUILD_DIR=${CMAKE_BINARY_DIR};STAGES_INSTANCES_DIR=${MIP_CONCURRENT_INSTANCES_DIR}")
 endforeach()
 
+# Every results number on README.md and docs/results.md is written by
+# bench/results_pages.py from the committed per-run rows (bench/hard25/runs.csv)
+# with the pinned harness's statistics; the test fails when a page differs.
+add_test(NAME results_pages
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/results_pages.py"
+        --check --harness "${mip_heuristics_SOURCE_DIR}/bench")
+set_tests_properties(results_pages PROPERTIES LABELS docs TIMEOUT 120)
+
 # The Python module's smoke (tests/python): the wheel is built here, in the
 # build step, so its second compile of HiGHS (position-independent, in a tree
 # of its own) runs under no test timeout, and the ctest case only installs it

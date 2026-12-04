@@ -19,13 +19,43 @@ with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run.
 | Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 |
 <!-- results:end -->
 
-The 12 ties are instances where neither found a solution. The list was picked
-for HiGHS's poor showing, so the ratio leans towards the race and says nothing
+A tie is an instance where neither found a solution. The list was picked for
+HiGHS's poor showing, so the ratio leans towards the race and says nothing
 about `mipfeas` as a whole.
+
+<!-- per-instance:start -->
+| Instance | Primal integral: race | HiGHS | First solution [s]: race | HiGHS |
+|---|---|---|---|---|
+| `app1-2` | 2.000 | 2.000 | - | - |
+| `bnatt400` | 0.289 | 0.224 | 86.7 | 67.2 |
+| `cryptanalysiskb128n5obj16` | 0.791 | 2.000 | 237.4 | - |
+| `fhnw-binpack4-48` | 0.004 | 2.000 | 1.2 | - |
+| `germanrr` | 0.248 | 0.190 | 72.1 | 50.6 |
+| `gfd-schedulen180f7d50m30k18` | 2.000 | 2.000 | - | - |
+| `momentum1` | 0.090 | 2.000 | 27.0 | - |
+| `neos-1354092` | 2.000 | 2.000 | - | - |
+| `neos-2746589-doon` | 0.115 | 1.235 | 34.6 | 367.6 |
+| `neos-3024952-loue` | 0.136 | 0.249 | 0.1 | 74.5 |
+| `neos-3656078-kumeu` | 2.000 | 2.000 | - | - |
+| `neos-4532248-waihi` | 0.044 | 0.202 | 3.4 | 41.0 |
+| `neos-5104907-jarama` | 2.000 | 2.000 | - | - |
+| `ns1644855` | 0.536 | 2.000 | 0.2 | - |
+| `ns1760995` | 0.216 | 2.000 | 1.7 | - |
+| `ns1952667` | 2.000 | 2.000 | - | - |
+| `peg-solitaire-a3` | 2.000 | 2.000 | - | - |
+| `physiciansched3-3` | 1.215 | 0.730 | 362.1 | 213.7 |
+| `radiationm40-10-02` | 2.000 | 2.000 | - | - |
+| `rail01` | 2.000 | 2.000 | - | - |
+| `rail02` | 2.000 | 2.000 | - | - |
+| `square41` | 0.804 | 2.000 | 5.1 | - |
+| `square47` | 0.746 | 2.000 | 8.2 | - |
+| `supportcase19` | 2.000 | 2.000 | - | - |
+| `supportcase22` | 2.000 | 2.000 | - | - |
+<!-- per-instance:end -->
 
 ## Known issues
 
-- The races ran on a build whose seats could return up to 323 s past the time
+- The races ran on a build whose seats could return minutes past the time
   limit; every run is scored cut at 600 s.
 
 ## Reproduce
@@ -33,8 +63,11 @@ about `mipfeas` as a whole.
 ```bash
 # The hard run: both arms, 25 instances, in five chunks of five (about 1 h 40 min each).
 bench/stages.py run --suite hard25 --pin --instances <chunk> --output <tree>
-# Its report: the arms table and the paired comparison.
+# Its report, which writes the per-run rows <tree>/runs.csv; the committed extract is a copy.
 bench/stages.py report --suite hard25 --output <tree>
+cp <tree>/runs.csv bench/hard25/runs.csv
+# The tables on this page and the README, from bench/hard25/runs.csv.
+bench/results_pages.py
 ```
 
 The benchmark harness, its settings and the list's selection rule:
