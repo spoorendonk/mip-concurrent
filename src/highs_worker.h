@@ -19,6 +19,7 @@
 #include <vector>
 
 class HighsLp;
+class HighsModel;
 
 namespace mip_concurrent {
 
@@ -28,8 +29,11 @@ class IncumbentTrace;
 class RaceBoard;
 class RootLpSides;
 
-// Reads a MIP with HiGHS's reader.  Refuses a model with a quadratic objective
-// or no integer variables, which are not raced.
+// Refuses a model with a quadratic objective or no integer variables, which
+// are not raced; the error says which, as "has ...".
+std::expected<void, std::string> check_raceable(const HighsModel& model);
+
+// Reads a MIP with HiGHS's reader, refusing what `check_raceable` refuses.
 std::expected<HighsLp, std::string> read_model(const std::string& path);
 
 // Whether `settings` start the side race of the root LP on `model` (#97):
@@ -269,11 +273,13 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // `kError` with the exception's message (see `RaceBoard::run_worker`).
 // LNS workers sub-solve at `heuristic_tolerance`, as the LocalMIP and FJ
 // workers search.  `settings` holds the LNS, LocalMIP and FJ workers'
-// tunables.
+// tunables.  `on_incumbent`, when set, hears each entry of the result's
+// trace as the trace records it (`IncumbentTrace`).
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kAll,
                       const HeuristicSettings& settings = {},
-                      DualConfinement confinement = DualConfinement::kStrong);
+                      DualConfinement confinement = DualConfinement::kStrong,
+                      IncumbentTrace::OnRecord on_incumbent = {});
 
 }  // namespace mip_concurrent

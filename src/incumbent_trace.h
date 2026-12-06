@@ -4,25 +4,17 @@
 // when it happened and which worker made it.  What a primal integral is
 // computed from.  Engine-free, like the race.
 
+#include "api.h"
 #include "original_model.h"
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <vector>
 
 namespace mip_concurrent {
-
-// One improvement of the race's best objective.
-struct Incumbent {
-    // Wall-clock seconds since the race started.
-    double time_s = 0.0;
-    // In the model's sense, offset included.
-    double objective = 0.0;
-    // The worker that found it.
-    std::size_t worker = 0;
-};
 
 // Shared state.  Owned by the race driver, which outlives every worker
 // thread.  Written by whichever thread improves the race's best objective:
@@ -36,13 +28,18 @@ struct Incumbent {
 // clock read and one push_back into reserved storage; no I/O.  Comparing and
 // reading the clock under the lock makes the trace improving in objective
 // and non-decreasing in time whatever order concurrent improvements arrive
-// in: one that arrives after a better one is dropped.
+// in: one that arrives after a better one is dropped.  `on_record_`, when
+// set, is called with each entry right after its append, under the same
+// lock, so it sees the entries in the trace's order (`Callbacks::on_incumbent`
+// is the caller's contract); it is set at construction and only read after.
 class IncumbentTrace {
 public:
     using Clock = std::chrono::steady_clock;
+    using OnRecord = std::function<void(const Incumbent&)>;
 
     // `start` is the race's start, which every entry's time counts from.
-    IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start);
+    // `on_record`, when set, is called with each entry the trace keeps.
+    IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start, OnRecord on_record = {});
 
     IncumbentTrace(const IncumbentTrace&) = delete;
     IncumbentTrace& operator=(const IncumbentTrace&) = delete;
@@ -66,11 +63,15 @@ public:
 private:
     // Minimisation form, so lower is better in either sense.
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
-    // Appends under `mutex_`, which the caller holds.
+    // Appends under `mutex_`, which the caller holds, then `notify`.
     void append_locked(std::size_t worker, double objective);
+    // Calls `on_record_` with `entry`; a throwing callback terminates rather
+    // than unwinding through a worker's publish.
+    void notify(const Incumbent& entry) const;
 
     const double sense_;
     const Clock::time_point start_;
+    const OnRecord on_record_;
     std::mutex mutex_;
     std::vector<Incumbent> entries_;
 };

@@ -203,61 +203,24 @@ inline constexpr std::string_view kUsage =
     "every HiGHS worker failed or the model or config could not be used, 2 for a\n"
     "usage error.\n";
 
-struct CliArgs {
+// The command line: the model, `--help`, and the race's options, every
+// flag's default `Options`'s.
+struct CliArgs : Options {
     std::string model_path;
-    double time_limit_s = std::numeric_limits<double>::infinity();
-    // The portfolio's first `threads` entries; 0 until `resolve_threads`.
-    std::size_t threads = 0;
-    // Each HiGHS seat's threads, within `threads` (`share_seat_threads`).
-    std::size_t seat_threads = 1;
-    // The memory the race's threads may take, in MB; unset: what the
-    // machine has available at the start.
-    std::optional<double> memory_limit_mb;
-    int seed = 0;
-    std::string config_path;
-    std::string log_dir;
-    GapLimits gaps;
-    HeuristicSettings heuristics;
-    // Whether the LocalMIP and FJ entries are dropped
-    // (`drop_heuristic_workers`).
-    bool no_heuristics = false;
-    // Whether the first LocalMIP entry runs FJ first (`early_fj_worker`).
-    bool early_fj = false;
-    // Whether the workers read the pool's solutions
-    // (`WorkerConfig::reads_pool`); every worker publishes to it either way.
-    // Off, each LNS entry is a default seat (`lns_to_default_seats`).
-    bool solution_exchange = true;
-    // Which variable bounds the HiGHS workers share.
-    BoundSharing bound_sharing = BoundSharing::kAll;
-    // Which dual reductions bound sharing confines to the dual worker.
-    DualConfinement dual_confinement = DualConfinement::kStrong;
-    // Whether the dual worker exports its bounds
-    // (`WorkerConfig::exports_bounds`).
-    bool dual_worker_exports = true;
-    // Whether every pooled bound that tightens is applied
-    // (`WorkerConfig::bound_strengthening` 0).
-    bool bound_import_any = false;
-    // Each HiGHS worker's `WorkerConfig::import_tries`, and whether its
-    // rows are permuted (`WorkerConfig::row_permutation`).
-    std::size_t import_tries = 0;
-    bool permute_rows = true;
-    // Each HiGHS worker's `WorkerConfig::repair_imports`.
-    bool repair_imports = false;
-    // Whether the HiGHS workers run FJ and LocalMIP in their own searches
-    // as their seats ask (#66); off, none does.
-    bool seat_local_search = true;
-    // Each HiGHS worker's `WorkerConfig::local_mip_violation_patience`.
-    bool local_mip_violation_patience = true;
-    // Whether the seats of `kDfsSeats` search depth-first-like (#53).
-    bool dfs_seats = false;
     bool help = false;
 };
 
-// `args` excludes the program name.
+// `args` excludes the program name.  A value outside its flag's range, or
+// switches the race cannot run together, are `validate`'s errors.
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args);
 
+// Whether the race can run with `options`: every value within its flag's
+// range, and no switch that asks for bound sharing without it.  The error
+// names the flag.  `parse_args` and the C++ entry points both check it.
+std::expected<void, std::string> validate(const Options& options);
+
 // Resolves `threads`, when not given, to `physical_cores`, at least 1.
-void resolve_threads(CliArgs& cli, std::size_t physical_cores);
+void resolve_threads(Options& options, std::size_t physical_cores);
 
 // The machine's physical cores, distinct (package, core) pairs of its online
 // CPUs as Linux's sysfs lists them; without that, the hardware threads, at

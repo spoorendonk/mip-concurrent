@@ -349,6 +349,7 @@ unset(_patch_version_line)
 # mip-heuristics header reaches a target through `mip_concurrent`'s own
 # headers.
 add_library(mip_concurrent STATIC
+    src/api.h
     src/bound_pool.cpp
     src/bound_pool.h
     src/cli.cpp
@@ -403,6 +404,7 @@ set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ON
 
 # The worker adapter: the one library that links HiGHS.
 add_library(mip_concurrent_highs STATIC
+    src/highs_api.h
     src/highs_exchange.cpp
     src/highs_exchange.h
     src/highs_heuristic_worker.cpp
@@ -488,6 +490,7 @@ add_executable(mip_concurrent_tests
     tests/test_exchange_pool.cpp
     tests/test_exchange_side.cpp
     tests/test_heuristics_core.cpp
+    tests/test_highs_api.cpp
     tests/test_highs_bound_exchange.cpp
     tests/test_highs_exchange.cpp
     tests/test_highs_external_exchange.cpp

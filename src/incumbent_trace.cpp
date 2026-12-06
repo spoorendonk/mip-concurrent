@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -21,8 +22,9 @@ constexpr std::size_t kReservedEntries = 256;
 
 }  // namespace
 
-IncumbentTrace::IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start)
-    : sense_(static_cast<double>(sense)), start_(start) {
+IncumbentTrace::IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start,
+                               OnRecord on_record)
+    : sense_(static_cast<double>(sense)), start_(start), on_record_(std::move(on_record)) {
     entries_.reserve(kReservedEntries);
 }
 
@@ -32,6 +34,20 @@ void IncumbentTrace::append_locked(std::size_t worker, double objective) {
     }
     const double time_s = std::chrono::duration<double>(Clock::now() - start_).count();
     entries_.push_back({.time_s = time_s, .objective = objective, .worker = worker});
+    notify(entries_.back());
+}
+
+void IncumbentTrace::notify(const Incumbent& entry) const {
+    if (!on_record_) {
+        return;
+    }
+    try {
+        on_record_(entry);
+    } catch (...) {
+        // Unwinding would leave a worker's publish half done, or lose the
+        // trace in `finish`: a callback that throws breaks its contract.
+        std::terminate();
+    }
 }
 
 void IncumbentTrace::record(std::size_t worker, double objective) {

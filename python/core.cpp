@@ -2,10 +2,10 @@
 // is the package's `solve` (python/mip_concurrent/__init__.py), which builds
 // the argument list this module parses exactly as the executable does.
 
+#include "api.h"
 #include "cli.h"
 #include "highs_solve.h"
 #include "race.h"
-#include "race_board.h"
 
 #include <chrono>
 #include <cstddef>
@@ -24,46 +24,40 @@ namespace py = pybind11;
 
 namespace {
 
-using mip_concurrent::CliRace;
+using mip_concurrent::SolvedRace;
 
 // How often the waiting thread takes the GIL to run Python's signal
 // handlers: the latency of Ctrl-C, not of the race's own end.
 constexpr std::chrono::milliseconds kSignalPoll{100};
 
-// The worker table's row for worker `i`, with its error.
-py::dict worker_row(const CliRace& solved, std::size_t i) {
-    const mip_concurrent::WorkerResult& r = solved.race.workers[i];
-    py::dict row;
-    row["worker"] = i;
-    row["seat"] = i < solved.configs.size() ? solved.configs[i].name : std::string("-");
-    row["status"] = std::string(mip_concurrent::to_string(r.status));
-    row["primal_bound"] = r.primal_bound;
-    row["dual_bound"] = r.dual_bound;
-    row["run_time"] = r.run_time_s;
-    row["published"] = r.exchange.published;
-    row["imported"] = r.exchange.imported;
-    row["rejected"] = r.exchange.import_rejected;
-    row["detail"] = r.detail;
-    return row;
-}
-
-py::dict result_dict(const CliRace& solved) {
-    const mip_concurrent::RaceResult& race = solved.race;
-    py::dict result;
-    result["status"] = std::string(mip_concurrent::to_string(race.status));
-    result["reason"] = std::string(mip_concurrent::to_string(race.reason));
-    result["objective"] = race.objective;
-    result["dual_bound"] = race.dual_bound;
-    result["gap"] = race.gap;
-    result["solution"] = race.solution;
-    result["winner"] = race.winner;
-    result["run_time"] = race.run_time_s;
+py::dict result_dict(const mip_concurrent::Result& result) {
+    py::dict dict;
+    dict["status"] = std::string(mip_concurrent::to_string(result.status));
+    dict["reason"] = std::string(mip_concurrent::to_string(result.reason));
+    dict["objective"] = result.objective;
+    dict["dual_bound"] = result.dual_bound;
+    dict["gap"] = result.gap;
+    dict["solution"] = result.solution;
+    dict["winner"] = result.winner;
+    dict["run_time"] = result.run_time_s;
     py::list workers;
-    for (std::size_t i = 0; i < race.workers.size(); ++i) {
-        workers.append(worker_row(solved, i));
+    for (std::size_t i = 0; i < result.workers.size(); ++i) {
+        const mip_concurrent::WorkerRow& r = result.workers[i];
+        py::dict row;
+        row["worker"] = i;
+        row["seat"] = r.seat;
+        row["status"] = std::string(mip_concurrent::to_string(r.status));
+        row["primal_bound"] = r.primal_bound;
+        row["dual_bound"] = r.dual_bound;
+        row["run_time"] = r.run_time_s;
+        row["published"] = r.published;
+        row["imported"] = r.imported;
+        row["rejected"] = r.rejected;
+        row["detail"] = r.detail;
+        workers.append(row);
     }
-    result["workers"] = workers;
-    return result;
+    dict["workers"] = workers;
+    return dict;
 }
 
 // Parses `args` as the executable's (the program name left out) and runs
@@ -84,11 +78,11 @@ py::dict solve(const std::vector<std::string>& args) {
     // The handler's exception, taken off this thread while the GIL is held,
     // so whatever the race then does cannot replace it.
     std::optional<py::error_already_set> interrupt;
-    std::expected<CliRace, std::string> solved;
+    std::expected<SolvedRace, std::string> solved;
     {
         const py::gil_scoped_release release;
-        auto race = std::async(std::launch::async, [&cli = *cli, stop] {
-            return mip_concurrent::solve_cli(cli, stop);
+        auto race = std::async(std::launch::async, [&cli = *cli, token = stop.get_token()] {
+            return mip_concurrent::solve_cli(cli, token);
         });
         while (race.wait_for(kSignalPoll) != std::future_status::ready) {
             const py::gil_scoped_acquire acquire;
@@ -117,7 +111,7 @@ py::dict solve(const std::vector<std::string>& args) {
             }
         }
     }
-    return result_dict(*solved);
+    return result_dict(mip_concurrent::to_result(*solved));
 }
 
 }  // namespace

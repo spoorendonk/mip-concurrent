@@ -24,27 +24,6 @@ namespace mip_concurrent {
 
 class ExchangePool;
 
-// Why the race stopped.  The first reason recorded wins.
-enum class StopReason {
-    kNone,
-    // A MIP worker proved its incumbent optimal within the gap, or ended
-    // infeasible after importing a cutoff from the pool.
-    kOptimal,
-    // The pool's best objective and the best proven dual bound met the gap.
-    kGapLimit,
-    // A MIP worker proved the model infeasible or unbounded without having
-    // imported anything or applied the pool's cutoff.
-    kInfeasible,
-    kUnbounded,
-    kUnboundedOrInfeasible,
-    // Every MIP worker returned without a proof: its own limits, errors or a
-    // stop.  Requested so heuristic workers, which never return on their
-    // own, end too.
-    kWorkersDone,
-};
-
-std::string_view to_string(StopReason reason);
-
 // HiGHS's gap between a primal and a dual bound in minimisation form,
 // offset included (`HighsMipSolverData::limitsToGap`): each bound within
 // 1e-9 of zero taken as zero, the dual capped at the primal, then
@@ -189,23 +168,6 @@ private:
     std::atomic<StopReason> reason_{StopReason::kNone};
     std::atomic<std::size_t> mip_running_;
 };
-
-enum class RaceStatus {
-    kOptimal,
-    kInfeasible,
-    kUnbounded,
-    kUnboundedOrInfeasible,
-    kTimeLimit,
-    // Stopped without a proof or the time limit: from outside, every MIP
-    // worker ended on a limit of its own, or a proof that does not stand for
-    // the solution reported: one it contradicts, or one whose own solution
-    // failed the check.
-    kInterrupted,
-    // Every MIP worker ended in an error.
-    kError,
-};
-
-std::string_view to_string(RaceStatus status);
 
 // What the race found.
 struct RaceResult {

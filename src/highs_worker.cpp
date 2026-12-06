@@ -207,13 +207,20 @@ std::expected<HighsLp, std::string> read_model(const std::string& path) {
         return std::unexpected(std::format("cannot read model '{}'", path));
     }
     const HighsModel& model = highs.getModel();
-    if (model.isQp()) {
-        return std::unexpected(std::format("model '{}' has a quadratic objective", path));
-    }
-    if (!model.isMip()) {
-        return std::unexpected(std::format("model '{}' has no integer variables", path));
+    if (auto raceable = check_raceable(model); !raceable) {
+        return std::unexpected(std::format("model '{}' {}", path, raceable.error()));
     }
     return model.lp_;
+}
+
+std::expected<void, std::string> check_raceable(const HighsModel& model) {
+    if (model.isQp()) {
+        return std::unexpected("has a quadratic objective");
+    }
+    if (!model.isMip()) {
+        return std::unexpected("has no integer variables");
+    }
+    return {};
 }
 
 std::expected<void, std::string> check_options(std::span<const OptionSetting> options) {
@@ -759,7 +766,7 @@ void report_root_lp_race(const RootLpSides* sides, std::chrono::steady_clock::ti
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
                       BoundSharing bound_sharing, const HeuristicSettings& settings,
-                      DualConfinement confinement) {
+                      DualConfinement confinement, IncumbentTrace::OnRecord on_incumbent) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -790,7 +797,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // the trace declared first so it outlives the pool that writes to it.
     // The board counts the MIP workers only: a heuristic worker proves
     // nothing and returns only on the race's stop.
-    IncumbentTrace trace(original.sense, start);
+    IncumbentTrace trace(original.sense, start, std::move(on_incumbent));
     std::optional<ExchangePool> pool;
     if (exchange) {
         pool.emplace(original, kExchangeCapacity, &trace);

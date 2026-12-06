@@ -1,5 +1,8 @@
 #include "highs_solve.h"
 
+#include "cli.h"
+#include "Highs.h"
+#include "highs_api.h"
 #include "highs_portfolio.h"
 #include "highs_worker.h"
 #include "lp_data/HighsLp.h"
@@ -12,6 +15,8 @@
 #include <format>
 #include <optional>
 #include <print>
+#include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -19,14 +24,21 @@ namespace mip_concurrent {
 
 namespace {
 
+// `message` to `callbacks.on_log`, when set.
+void log(const Callbacks& callbacks, const std::string& message) {
+    if (callbacks.on_log) {
+        callbacks.on_log(message);
+    }
+}
+
 // The portfolio the race uses: the built-in one, with `--config` on top.
-std::expected<Portfolio, std::string> load_portfolio(const CliArgs& cli) {
+std::expected<Portfolio, std::string> load_portfolio(const Options& options) {
     auto portfolio = parse_portfolio(kDefaultPortfolio);
     if (!portfolio) {
         return std::unexpected("built-in portfolio, " + portfolio.error());
     }
-    if (!cli.config_path.empty()) {
-        auto config = read_portfolio_file(cli.config_path);
+    if (!options.config_path.empty()) {
+        auto config = read_portfolio_file(options.config_path);
         if (!config) {
             return std::unexpected(std::move(config.error()));
         }
@@ -38,89 +50,92 @@ std::expected<Portfolio, std::string> load_portfolio(const CliArgs& cli) {
     return portfolio;
 }
 
-// The threads of `cli` whose estimated memory fits its limit, or the memory
-// available now (SCIP's cap, see `thread_memory_mb`); says on stderr what it
+// The threads of `options` whose estimated memory fits its limit, or the
+// memory available now (SCIP's cap, see `thread_memory_mb`); logs what it
 // dropped.  It counts the entries before the ablations drop any, so with
 // `--no-heuristics` under memory pressure it may keep fewer than would fit:
 // the safe side, and rare enough not to fit twice.  The side root LP race is
 // turned off when its threads do not fit beside those kept.
-std::size_t fit_to_memory(CliArgs& cli, const HighsLp& model) {
+std::size_t fit_to_memory(Options& options, const HighsLp& model, const Callbacks& callbacks) {
     const std::optional<double> budget =
-        cli.memory_limit_mb ? cli.memory_limit_mb : available_memory_mb();
+        options.memory_limit_mb ? options.memory_limit_mb : available_memory_mb();
     if (!budget) {
-        return cli.threads;
+        return options.threads;
     }
     const double per_thread = thread_memory_mb(model.num_row_, model.num_col_,
                                                static_cast<double>(model.a_matrix_.numNz()));
-    const std::size_t threads = threads_within_memory(cli.threads, per_thread, *budget);
-    if (threads < cli.threads) {
-        std::println(stderr,
-                     "mip-concurrent: {} of {} threads fit {:.0f} MB at an estimated {:.0f} MB "
-                     "each; the last {} entries are dropped",
-                     threads, cli.threads, *budget, per_thread, cli.threads - threads);
+    const std::size_t threads = threads_within_memory(options.threads, per_thread, *budget);
+    if (threads < options.threads) {
+        log(callbacks,
+            std::format("mip-concurrent: {} of {} threads fit {:.0f} MB at an estimated {:.0f} MB "
+                        "each; the last {} entries are dropped",
+                        threads, options.threads, *budget, per_thread, options.threads - threads));
     }
-    if (cli.heuristics.root_lp_race != RootLpRace::kOff &&
+    if (options.heuristics.root_lp_race != RootLpRace::kOff &&
         !root_lp_race_fits(threads, per_thread, *budget)) {
-        std::println(stderr,
-                     "mip-concurrent: the side root LP race's {} threads do not fit {:.0f} MB "
-                     "beside {} at an estimated {:.0f} MB each; it is off",
-                     kRootLpRaceThreads, *budget, threads, per_thread);
-        cli.heuristics.root_lp_race = RootLpRace::kOff;
+        log(callbacks,
+            std::format("mip-concurrent: the side root LP race's {} threads do not fit {:.0f} MB "
+                        "beside {} at an estimated {:.0f} MB each; it is off",
+                        kRootLpRaceThreads, *budget, threads, per_thread));
+        options.heuristics.root_lp_race = RootLpRace::kOff;
     }
     return threads;
 }
 
 // The race's worker configs: the portfolio's first `threads` entries, less
-// what `cli`'s ablations drop or turn, with its per-worker settings and log
-// files.  Refused when no HiGHS seat is left.
-std::expected<std::vector<WorkerConfig>, std::string> worker_configs(const CliArgs& cli,
+// what `options`' ablations drop or turn, with its per-worker settings and
+// log files.  Refused when no HiGHS seat is left.
+std::expected<std::vector<WorkerConfig>, std::string> worker_configs(const Options& options,
                                                                      const Portfolio& portfolio,
-                                                                     std::size_t threads) {
-    std::vector<WorkerConfig> configs = assign_seats(portfolio, threads, cli.seed);
+                                                                     std::size_t threads,
+                                                                     const Callbacks& callbacks) {
+    std::vector<WorkerConfig> configs = assign_seats(portfolio, threads, options.seed);
     // Before the ablations, so a seat's threads do not depend on them: an LNS
     // entry the ablation without solution exchange turns runs on one thread.
-    share_seat_threads(configs, cli.seat_threads);
-    if (cli.no_heuristics) {
+    share_seat_threads(configs, options.seat_threads);
+    if (options.no_heuristics) {
         drop_heuristic_workers(configs);
     }
-    if (cli.early_fj && !early_fj_worker(configs)) {
-        std::println(stderr, "mip-concurrent: --early-fj changes nothing: {}",
-                     cli.no_heuristics
-                         ? std::string("--no-heuristics dropped the LocalMIP entries")
-                         : std::format("no LocalMIP entry among the {} threads", configs.size()));
+    if (options.early_fj && !early_fj_worker(configs)) {
+        log(callbacks, std::format("mip-concurrent: --early-fj changes nothing: {}",
+                                   options.no_heuristics
+                                       ? std::string("--no-heuristics dropped the LocalMIP entries")
+                                       : std::format("no LocalMIP entry among the {} threads",
+                                                     configs.size())));
     }
-    if (!cli.solution_exchange) {
+    if (!options.solution_exchange) {
         lns_to_default_seats(configs);
     }
     if (!has_mip_worker(configs)) {
         return std::unexpected(
             std::format("the portfolio's first {} entries hold no HiGHS seat", threads));
     }
-    if (!cli.seat_local_search) {
+    if (!options.seat_local_search) {
         drop_seat_local_search(configs);
     }
-    if (cli.dfs_seats) {
+    if (options.dfs_seats) {
         use_dfs_seats(configs);
     }
-    if (!cli.log_dir.empty()) {
+    if (!options.log_dir.empty()) {
         // HiGHS and LNS workers only: a LocalMIP or FJ worker writes no log.
         for (std::size_t i = 0; i < configs.size(); ++i) {
             if (configs[i].kind == WorkerKind::kMip || configs[i].kind == WorkerKind::kLns) {
                 configs[i].log_file =
-                    (std::filesystem::path(cli.log_dir) / std::format("worker_{}.log", i)).string();
+                    (std::filesystem::path(options.log_dir) / std::format("worker_{}.log", i))
+                        .string();
             }
         }
     }
     for (WorkerConfig& config : configs) {
-        config.import_tries = cli.import_tries;
-        if (!cli.permute_rows) {
+        config.import_tries = options.import_tries;
+        if (!options.permute_rows) {
             config.row_permutation = 0;
         }
-        config.exports_bounds = cli.dual_worker_exports || !config.dual_worker;
-        config.reads_pool = cli.solution_exchange;
-        config.repair_imports = cli.repair_imports;
-        config.local_mip_violation_patience = cli.local_mip_violation_patience;
-        if (cli.bound_import_any) {
+        config.exports_bounds = options.dual_worker_exports || !config.dual_worker;
+        config.reads_pool = options.solution_exchange;
+        config.repair_imports = options.repair_imports;
+        config.local_mip_violation_patience = options.local_mip_violation_patience;
+        if (options.bound_import_any) {
             config.bound_strengthening = 0.0;
         }
     }
@@ -129,56 +144,142 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(const CliAr
 
 }  // namespace
 
-std::expected<CliRace, std::string> solve_cli(CliArgs cli, std::stop_source stop) {
+std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options options,
+                                                  std::stop_token stop,
+                                                  const Callbacks& callbacks) {
+    if (auto valid = validate(options); !valid) {
+        return std::unexpected(std::move(valid.error()));
+    }
     const std::size_t cores = physical_cores();
-    resolve_threads(cli, cores);
+    resolve_threads(options, cores);
 
-    const auto portfolio = load_portfolio(cli);
+    const auto portfolio = load_portfolio(options);
     if (!portfolio) {
         return std::unexpected(portfolio.error());
     }
-    if (!cli.log_dir.empty()) {
+    if (!options.log_dir.empty()) {
         std::error_code ec;
-        std::filesystem::create_directories(cli.log_dir, ec);
+        std::filesystem::create_directories(options.log_dir, ec);
         if (ec) {
             return std::unexpected(
-                std::format("cannot create log directory '{}': {}", cli.log_dir, ec.message()));
+                std::format("cannot create log directory '{}': {}", options.log_dir, ec.message()));
         }
-    }
-    const auto model = read_model(cli.model_path);
-    if (!model) {
-        return std::unexpected(model.error());
     }
     // `auto` settled on the model, so the memory guard and the core warning
     // count the side race only where it would start.
-    if (!runs_root_lp_race(*model, cli.heuristics)) {
-        cli.heuristics.root_lp_race = RootLpRace::kOff;
+    if (!runs_root_lp_race(model, options.heuristics)) {
+        options.heuristics.root_lp_race = RootLpRace::kOff;
     }
 
-    auto configs = worker_configs(cli, *portfolio, fit_to_memory(cli, *model));
+    auto configs =
+        worker_configs(options, *portfolio, fit_to_memory(options, model, callbacks), callbacks);
     if (!configs) {
         return std::unexpected(std::move(configs.error()));
     }
     // The threads that run: after the ablations and the memory guard, the
     // side root LP race's while the seats are at their roots included.
     const std::size_t sides =
-        cli.heuristics.root_lp_race == RootLpRace::kOff ? 0 : kRootLpRaceThreads;
+        options.heuristics.root_lp_race == RootLpRace::kOff ? 0 : kRootLpRaceThreads;
     const std::size_t running = std::ranges::fold_left(
         *configs, sides,
         [](std::size_t sum, const WorkerConfig& config) { return sum + config.threads; });
     if (running > cores) {
-        std::println(
-            stderr, "mip-concurrent: warning: {} threads on {} physical cores{}", running, cores,
-            sides > 0 ? std::format(", {} of them the side root LP race's", sides) : std::string());
+        log(callbacks,
+            std::format("mip-concurrent: warning: {} threads on {} physical cores{}", running,
+                        cores,
+                        sides > 0 ? std::format(", {} of them the side root LP race's", sides)
+                                  : std::string()));
     }
-    // A stop during the model's read (Ctrl-C from Python) starts no race.
-    if (stop.stop_requested()) {
+    // The race's own stop, which the caller's `stop` requests from any thread
+    // until the race returns; the callback is declared after the source, so
+    // it is gone before the source is.
+    std::stop_source race_stop;
+    const std::stop_callback forward(std::move(stop), [&race_stop] { race_stop.request_stop(); });
+    // A stop during the model's read or the setup (Ctrl-C from Python)
+    // starts no race.
+    if (race_stop.stop_requested()) {
         return std::unexpected("stopped before the race");
     }
-    RaceResult race =
-        race_highs(*model, *configs, cli.time_limit_s, std::move(stop), /*exchange=*/true, cli.gaps,
-                   cli.bound_sharing, cli.heuristics, cli.dual_confinement);
-    return CliRace{.race = std::move(race), .configs = std::move(*configs)};
+    try {
+        RaceResult race =
+            race_highs(model, *configs, options.time_limit_s, race_stop,
+                       /*exchange=*/true, options.gaps, options.bound_sharing, options.heuristics,
+                       options.dual_confinement, callbacks.on_incumbent);
+        return SolvedRace{.race = std::move(race), .configs = std::move(*configs)};
+    } catch (const std::invalid_argument& refused) {
+        // A model whose columns the race cannot check solutions over.
+        return std::unexpected(refused.what());
+    }
+}
+
+std::expected<SolvedRace, std::string> solve_cli(const CliArgs& cli, std::stop_token stop) {
+    const auto model = read_model(cli.model_path);
+    if (!model) {
+        return std::unexpected(model.error());
+    }
+    const Callbacks callbacks{.on_incumbent = {}, .on_log = [](std::string_view message) {
+                                  std::println(stderr, "{}", message);
+                              }};
+    return solve_race(*model, static_cast<const Options&>(cli), std::move(stop), callbacks);
+}
+
+Result to_result(const SolvedRace& solved) {
+    const RaceResult& race = solved.race;
+    const auto seat = [&solved](std::size_t i) {
+        return i < solved.configs.size() ? solved.configs[i].name : std::string("-");
+    };
+    Result result{
+        .status = race.status,
+        .reason = race.reason,
+        .objective = race.objective,
+        .dual_bound = race.dual_bound,
+        .gap = race.gap,
+        .solution = race.solution,
+        .winner = race.winner,
+        .winner_seat = race.winner ? std::optional(seat(*race.winner)) : std::nullopt,
+        .run_time_s = race.run_time_s,
+        .workers = {},
+        .trace = race.trace,
+    };
+    result.workers.reserve(race.workers.size());
+    for (std::size_t i = 0; i < race.workers.size(); ++i) {
+        const WorkerResult& r = race.workers[i];
+        result.workers.push_back({.seat = seat(i),
+                                  .status = r.status,
+                                  .primal_bound = r.primal_bound,
+                                  .dual_bound = r.dual_bound,
+                                  .run_time_s = r.run_time_s,
+                                  .published = r.exchange.published,
+                                  .imported = r.exchange.imported,
+                                  .rejected = r.exchange.import_rejected,
+                                  .detail = r.detail});
+    }
+    return result;
+}
+
+std::expected<Result, std::string> solve(const HighsModel& model, const Options& options,
+                                         std::stop_token stop, const Callbacks& callbacks) {
+    // Through a `Highs` of its own, which checks the model as HiGHS checks
+    // any it is passed and keeps its matrix column-wise, as the race reads it.
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    if (highs.passModel(model) == HighsStatus::kError) {
+        return std::unexpected("HiGHS refuses the model");
+    }
+    return solve(highs, options, std::move(stop), callbacks);
+}
+
+std::expected<Result, std::string> solve(const Highs& highs, const Options& options,
+                                         std::stop_token stop, const Callbacks& callbacks) {
+    const HighsModel& model = highs.getModel();
+    if (auto raceable = check_raceable(model); !raceable) {
+        return std::unexpected("the model " + raceable.error());
+    }
+    auto solved = solve_race(model.lp_, options, std::move(stop), callbacks);
+    if (!solved) {
+        return std::unexpected(std::move(solved.error()));
+    }
+    return to_result(*solved);
 }
 
 }  // namespace mip_concurrent

@@ -17,6 +17,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #ifdef __linux__
@@ -55,35 +56,63 @@ std::expected<void, std::string> set_count(std::size_t& field, std::string_view 
     return {};
 }
 
-// `value` as a positive number of seconds, infinity included, into `field`.
-std::expected<void, std::string> set_seconds(double& field, std::string_view arg,
-                                             std::string_view value) {
-    const auto seconds = parse_number<double>(value);
-    if (!seconds || std::isnan(*seconds) || *seconds <= 0.0) {
-        return std::unexpected(std::format("{} must be a positive number, got '{}'", arg, value));
+// `value` as a number into `field`; its range is `validate`'s.
+template <typename T>
+std::expected<void, std::string> set_number(T& field, std::string_view arg,
+                                            std::string_view value) {
+    const auto number = parse_number<T>(value);
+    if (!number) {
+        return std::unexpected(std::format("{} needs a number, got '{}'", arg, value));
     }
-    field = *seconds;
+    field = *number;
     return {};
 }
 
 // The largest effort or patience HiGHS's own options take.
 constexpr double kMaxBudget = 1e6;
 
-// `value` as a heuristic's effort (`positive`: a zero effort is no budget,
-// which mip-heuristics reads as the heuristic switched off) or patience (0
-// included: no restart) into `field`, at most `kMaxBudget`.  A positive
-// effort can still come to no work on a small model; the worker refuses
-// that once it knows the model (`run_heuristic_worker`).
-std::expected<void, std::string> set_budget(double& field, std::string_view arg,
-                                            std::string_view value, bool positive) {
-    const auto budget = parse_number<double>(value);
-    if (!budget || !std::isfinite(*budget) || *budget < 0.0 || (positive && *budget == 0.0) ||
-        *budget > kMaxBudget) {
-        return std::unexpected(std::format("{} must be a number {} 0 and at most {:g}, got '{}'",
+// A heuristic's effort (`positive`: a zero effort is no budget, which
+// mip-heuristics reads as the heuristic switched off) or patience (0
+// included: no restart), at most `kMaxBudget`.  A positive effort can still
+// come to no work on a small model; the worker refuses that once it knows
+// the model (`run_heuristic_worker`).
+std::expected<void, std::string> check_budget(double budget, std::string_view arg, bool positive) {
+    if (!std::isfinite(budget) || budget < 0.0 || (positive && budget == 0.0) ||
+        budget > kMaxBudget) {
+        return std::unexpected(std::format("{} must be a number {} 0 and at most {:g}, got {:g}",
                                            arg, positive ? "above" : "of at least", kMaxBudget,
-                                           value));
+                                           budget));
     }
-    field = *budget;
+    return {};
+}
+
+// The ranges of `heuristics`' tunables, each named by its flag.
+std::expected<void, std::string> check_tunables(const HeuristicSettings& heuristics) {
+    if (std::isnan(heuristics.lns_time_limit_s) || heuristics.lns_time_limit_s <= 0.0) {
+        return std::unexpected(std::format("--lns-time-limit must be a positive number, got {:g}",
+                                           heuristics.lns_time_limit_s));
+    }
+    if (std::isnan(heuristics.lns_min_improve) || heuristics.lns_min_improve < 0.0 ||
+        heuristics.lns_min_improve >= 1.0) {
+        return std::unexpected(
+            std::format("--lns-min-improve must be a number of at least 0 and below 1, got {:g}",
+                        heuristics.lns_min_improve));
+    }
+    for (const auto& [budget, arg, positive] :
+         {std::tuple{heuristics.fj_effort, "--fj-effort", true},
+          std::tuple{heuristics.fj_patience, "--fj-patience", false},
+          std::tuple{heuristics.local_mip_effort, "--local-mip-effort", true},
+          std::tuple{heuristics.local_mip_patience, "--local-mip-patience", false}}) {
+        if (auto checked = check_budget(budget, arg, positive); !checked) {
+            return checked;
+        }
+    }
+    if (!std::isfinite(heuristics.root_lp_race_min_nonzeros) ||
+        heuristics.root_lp_race_min_nonzeros < 0.0) {
+        return std::unexpected(
+            std::format("--root-lp-race-min-nonzeros must be a number of at least 0, got {:g}",
+                        heuristics.root_lp_race_min_nonzeros));
+    }
     return {};
 }
 
@@ -110,28 +139,22 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
                                                             std::string_view arg,
                                                             std::string_view value) {
     if (arg == "--lns-time-limit") {
-        return set_seconds(heuristics.lns_time_limit_s, arg, value);
+        return set_number(heuristics.lns_time_limit_s, arg, value);
     }
     if (arg == "--lns-min-improve") {
-        const auto ratio = parse_number<double>(value);
-        if (!ratio || std::isnan(*ratio) || *ratio < 0.0 || *ratio >= 1.0) {
-            return std::unexpected(
-                std::format("{} must be a number of at least 0 and below 1, got '{}'", arg, value));
-        }
-        heuristics.lns_min_improve = *ratio;
-        return std::expected<void, std::string>{};
+        return set_number(heuristics.lns_min_improve, arg, value);
     }
     if (arg == "--fj-effort") {
-        return set_budget(heuristics.fj_effort, arg, value, true);
+        return set_number(heuristics.fj_effort, arg, value);
     }
     if (arg == "--fj-patience") {
-        return set_budget(heuristics.fj_patience, arg, value, false);
+        return set_number(heuristics.fj_patience, arg, value);
     }
     if (arg == "--local-mip-effort") {
-        return set_budget(heuristics.local_mip_effort, arg, value, true);
+        return set_number(heuristics.local_mip_effort, arg, value);
     }
     if (arg == "--local-mip-patience") {
-        return set_budget(heuristics.local_mip_patience, arg, value, false);
+        return set_number(heuristics.local_mip_patience, arg, value);
     }
     if (arg == "--local-mip-restart") {
         return set_restart(heuristics.local_mip_restart, arg, value);
@@ -150,13 +173,7 @@ std::optional<std::expected<void, std::string>> set_tunable(HeuristicSettings& h
         return std::expected<void, std::string>{};
     }
     if (arg == "--root-lp-race-min-nonzeros") {
-        const auto nonzeros = parse_number<double>(value);
-        if (!nonzeros || !std::isfinite(*nonzeros) || *nonzeros < 0.0) {
-            return std::unexpected(
-                std::format("{} must be a number of at least 0, got '{}'", arg, value));
-        }
-        heuristics.root_lp_race_min_nonzeros = *nonzeros;
-        return std::expected<void, std::string>{};
+        return set_number(heuristics.root_lp_race_min_nonzeros, arg, value);
     }
     return std::nullopt;
 }
@@ -168,7 +185,7 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         return *tunable;
     }
     if (arg == "--time-limit") {
-        return set_seconds(cli.time_limit_s, arg, value);
+        return set_number(cli.time_limit_s, arg, value);
     }
     if (arg == "--threads") {
         return set_count(cli.threads, arg, value, 1);
@@ -177,29 +194,18 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         return set_count(cli.seat_threads, arg, value, 1);
     }
     if (arg == "--memory-limit") {
-        const auto mb = parse_number<double>(value);
-        if (!mb || !std::isfinite(*mb) || *mb <= 0.0) {
-            return std::unexpected(
-                std::format("--memory-limit must be a positive number of MB, got '{}'", value));
-        }
-        cli.memory_limit_mb = mb;
-        return {};
+        return set_number(cli.memory_limit_mb.emplace(), arg, value);
     }
     if (arg == "--seed") {
-        const auto seed = parse_number<int>(value);
-        if (!seed || *seed < 0) {
-            return std::unexpected(
-                std::format("--seed must be an integer from 0 to 2147483647, got '{}'", value));
-        }
-        cli.seed = *seed;
-    } else if (arg == "--mip-rel-gap" || arg == "--mip-abs-gap") {
-        const auto gap = parse_number<double>(value);
-        if (!gap || !std::isfinite(*gap) || *gap < 0.0) {
-            return std::unexpected(
-                std::format("{} must be a non-negative number, got '{}'", arg, value));
-        }
-        (arg == "--mip-rel-gap" ? cli.gaps.relative : cli.gaps.absolute) = *gap;
-    } else if (arg == "--config") {
+        return set_number(cli.seed, arg, value);
+    }
+    if (arg == "--mip-rel-gap") {
+        return set_number(cli.gaps.relative, arg, value);
+    }
+    if (arg == "--mip-abs-gap") {
+        return set_number(cli.gaps.absolute, arg, value);
+    }
+    if (arg == "--config") {
         cli.config_path = value;
     } else if (arg == "--log-dir") {
         cli.log_dir = value;
@@ -266,31 +272,23 @@ bool set_switch(CliArgs& cli, std::string_view arg, bool& integers_only) {
     return true;
 }
 
-// Reconciles the switches once every argument is read: `integers_only`
-// implies what it sets, and combinations the race cannot run are refused.
-std::expected<void, std::string> reconcile(CliArgs& cli, bool integers_only) {
-    // Refused: asked for bounds the race does not share.
-    if (integers_only) {
-        if (cli.bound_sharing == BoundSharing::kOff) {
-            return std::unexpected(
-                "--integer-bounds-only shares bounds, which --no-bound-sharing and --no-exchange "
-                "turn off");
-        }
-        cli.bound_sharing = BoundSharing::kIntegers;
+// The switches that ask for bound sharing, refused without it: the
+// confinement and the dual worker's exports exist only for it.
+std::expected<void, std::string> check_bound_switches(const Options& options) {
+    if (options.bound_sharing != BoundSharing::kOff) {
+        return {};
     }
-    if (cli.bound_import_any && cli.bound_sharing == BoundSharing::kOff) {
+    if (options.bound_import_any) {
         return std::unexpected(
             "--bound-import-any changes which shared bounds are applied, which "
             "--no-bound-sharing and --no-exchange turn off");
     }
-    // Refused: the confinement exists only for bound sharing.
-    // The default is kStrong, so only the switch asks for kAll.
-    if (cli.dual_confinement == DualConfinement::kAll && cli.bound_sharing == BoundSharing::kOff) {
+    if (options.dual_confinement == DualConfinement::kAll) {
         return std::unexpected(
             "--confine-dual-reductions changes what bound sharing confines, which "
             "--no-bound-sharing and --no-exchange turn off");
     }
-    if (!cli.dual_worker_exports && cli.bound_sharing == BoundSharing::kOff) {
+    if (!options.dual_worker_exports) {
         return std::unexpected(
             "--dual-worker-import-only changes who shares bounds, which --no-bound-sharing and "
             "--no-exchange turn off");
@@ -299,6 +297,36 @@ std::expected<void, std::string> reconcile(CliArgs& cli, bool integers_only) {
 }
 
 }  // namespace
+
+std::expected<void, std::string> validate(const Options& options) {
+    if (std::isnan(options.time_limit_s) || options.time_limit_s <= 0.0) {
+        return std::unexpected(
+            std::format("--time-limit must be a positive number, got {:g}", options.time_limit_s));
+    }
+    if (options.seat_threads == 0) {
+        return std::unexpected("--seat-threads must be an integer of at least 1, got 0");
+    }
+    if (options.memory_limit_mb &&
+        (!std::isfinite(*options.memory_limit_mb) || *options.memory_limit_mb <= 0.0)) {
+        return std::unexpected(std::format(
+            "--memory-limit must be a positive number of MB, got {:g}", *options.memory_limit_mb));
+    }
+    if (options.seed < 0) {
+        return std::unexpected(
+            std::format("--seed must be an integer from 0 to 2147483647, got {}", options.seed));
+    }
+    for (const auto& [gap, arg] : {std::pair{options.gaps.relative, "--mip-rel-gap"},
+                                   std::pair{options.gaps.absolute, "--mip-abs-gap"}}) {
+        if (!std::isfinite(gap) || gap < 0.0) {
+            return std::unexpected(
+                std::format("{} must be a non-negative number, got {:g}", arg, gap));
+        }
+    }
+    if (auto checked = check_tunables(options.heuristics); !checked) {
+        return checked;
+    }
+    return check_bound_switches(options);
+}
 
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> args) {
     CliArgs cli;
@@ -337,15 +365,24 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     if (cli.model_path.empty()) {
         return std::unexpected("no model given");
     }
-    if (auto reconciled = reconcile(cli, integers_only); !reconciled) {
-        return std::unexpected(std::move(reconciled.error()));
+    // Refused: asked for bounds the race does not share.
+    if (integers_only) {
+        if (cli.bound_sharing == BoundSharing::kOff) {
+            return std::unexpected(
+                "--integer-bounds-only shares bounds, which --no-bound-sharing and --no-exchange "
+                "turn off");
+        }
+        cli.bound_sharing = BoundSharing::kIntegers;
+    }
+    if (auto valid = validate(cli); !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
     return cli;
 }
 
-void resolve_threads(CliArgs& cli, std::size_t physical_cores) {
-    if (cli.threads == 0) {
-        cli.threads = std::max<std::size_t>(1, physical_cores);
+void resolve_threads(Options& options, std::size_t physical_cores) {
+    if (options.threads == 0) {
+        options.threads = std::max<std::size_t>(1, physical_cores);
     }
 }
 

@@ -1,9 +1,10 @@
 // mip-concurrent: races single-threaded HiGHS workers on one model and prints
 // each worker's outcome.
 
+#include "api.h"
 #include "cli.h"
 #include "highs_solve.h"
-#include "incumbent_trace.h"
+#include "highs_worker.h"
 #include "lns.h"
 #include "race.h"
 #include "race_board.h"
@@ -14,7 +15,6 @@
 #include <exception>
 #include <print>
 #include <span>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -227,7 +227,7 @@ int run(std::span<const std::string_view> args) {
         std::print("{}", mip_concurrent::kUsage);
         return 0;
     }
-    const auto solved = mip_concurrent::solve_cli(*cli, std::stop_source{});
+    const auto solved = mip_concurrent::solve_cli(*cli, {});
     if (!solved) {
         std::println(stderr, "mip-concurrent: {}", solved.error());
         return 1;
