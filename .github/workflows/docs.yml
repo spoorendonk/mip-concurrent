@@ -28,6 +28,7 @@ on:
       - "README.md"
       - "python/mip_concurrent/**"
       - "pyproject.toml"
+      - "tests/consumer/solve_model.cpp"
       - ".github/workflows/docs.yml"
 
 permissions:

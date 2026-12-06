@@ -64,11 +64,23 @@ if result.solution:
 
 ## C++
 
-The race is an executable, not a library; use it from the terminal or Python.
+```cpp
+#include "highs_api.h"  // target mip_concurrent::mip_concurrent
+
+mip_concurrent::Options options;  // the executable's defaults
+options.threads = 10;
+options.time_limit_s = 60.0;
+const auto result = mip_concurrent::solve(highs, options);  // a Highs or a HighsModel
+if (result) {
+    std::cout << mip_concurrent::to_string(result->status) << ' ' << result->objective << '\n';
+}
+```
+
+The library, its CMake setup and the HiGHS it brings: [C++ reference](cpp.md).
 
 ## Output and exit codes
 
 - stdout: a line per worker, then `status`, `objective`, `dual bound`, `gap`, `winner`, per-worker statistics and the `incumbent` trace (every line's fields: [the race's log](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/README.md#the-races-log)).
 - Exit status 0 when a HiGHS worker ended without an error, 1 when every one failed or the model or config could not be used, 2 for a usage error; in Python, `ValueError` and `RuntimeError`.
 
-[Options](options.md) · [Python reference](autoapi/mip_concurrent/index) · [llms.txt](https://spoorendonk.dk/mip-concurrent/llms.txt) / [llms-full.txt](https://spoorendonk.dk/mip-concurrent/llms-full.txt)
+[Options](options.md) · [C++ reference](cpp.md) · [Python reference](autoapi/mip_concurrent/index) · [llms.txt](https://spoorendonk.dk/mip-concurrent/llms.txt) / [llms-full.txt](https://spoorendonk.dk/mip-concurrent/llms-full.txt)

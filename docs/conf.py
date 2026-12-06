@@ -412,7 +412,7 @@ autoapi_add_toctree_entry = False
 
 llms_txt_summary = f"{SUMMARY} This is the documentation of mip-concurrent {release}."
 # llms-full.txt concatenates the page sources, where the README's MyST include
-# stays unexpanded: append it.
-llms_txt_code_files = ["+:../README.md"]
+# and the C++ page's literalinclude stay unexpanded: append their files.
+llms_txt_code_files = ["+:../README.md", "+:../tests/consumer/solve_model.cpp"]
 # For the same reason llms.txt links the rendered pages, not their sources.
 llms_txt_uri_template = "{base_url}{docname}.html"

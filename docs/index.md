@@ -54,5 +54,6 @@ quickref
 options
 results
 method
+cpp
 Python reference <autoapi/mip_concurrent/index>
 ```

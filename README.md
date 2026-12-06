@@ -6,7 +6,7 @@
 [![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fmip--concurrent-c2410c.svg)](https://spoorendonk.dk/mip-concurrent/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-concurrent/blob/main/LICENSE)
 
-Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-integer program, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers keep improving the pooled solutions. It follows *Race, Exchange, Improve* (Mexi and Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). Use it as a command-line solver or from Python.
+Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-integer program, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers keep improving the pooled solutions. It follows *Race, Exchange, Improve* (Mexi and Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). Use it as a command-line solver, from Python or as a C++ library.
 
 <!-- figure:start -->
 <p align="center"><picture>
@@ -89,7 +89,9 @@ print(result.status, result.objective, result.gap, result.winner_seat)
 `solve` also takes a [highspy](https://pypi.org/project/highspy/) `Highs` object: it writes the object's model to a temporary MPS file, every number at 17 significant digits, and races that file on mip-concurrent's own HiGHS, not the object's, leaving the object as it was.
 When the race found a solution, `h.setSolution(n, range(n), result.solution)`, with `n = len(result.solution)`, hands it back to the object.
 
-More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md).
+The C++ library races a HiGHS model in-process, through `mip_concurrent::solve` from `highs_api.h`: [C++ reference](docs/cpp.md).
+
+More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md) · [C++ reference](docs/cpp.md).
 
 ## Citing
 
