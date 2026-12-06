@@ -472,7 +472,11 @@ def gpu_device() -> str | None:
         return None
     if first is None:
         return next(iter(names.values()))
-    return names.get(first, first if not first.isdigit() else None)
+    if first in names:
+        return names[first]
+    # A device UUID (`GPU-…`, `MIG-…`) is kept as given; CUDA reads anything
+    # else it cannot match as no device.
+    return first if first.startswith(("GPU-", "MIG-")) else None
 
 
 def built_binary(build_dir: str, arm: str) -> str:
@@ -672,11 +676,11 @@ def check_resume(
     """Refuse a resume that would mix measurements in one tree.
 
     What decides a run's numbers must match, per arm already in the tree: its
-    binary byte for byte (the staged copy, or the vanilla binary), and for a
-    race arm its flags and worker count; and tree-wide the time limit and the
+    binary byte for byte (the staged copy, or the vanilla binary), for a
+    race arm its flags and worker count, and for a CUDA build's race arm the
+    GPU its first seat sees; and tree-wide the time limit and the
     HiGHS arms' threads, which --workers sets, so no race joins a tree whose
-    HiGHS arms ran at another thread count, for a CUDA build's race arm the
-    GPU its first seat sees, and the CPUs every solve is
+    HiGHS arms ran at another thread count, and the CPUs every solve is
     pinned to (none for a tree from before --pin).  What
     only selects or schedules work is recorded per invocation and may change:
     the arms (adding a stage's arms is how the tree grows), seeds, the
@@ -842,6 +846,10 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
         record["heuristic_threads"] = 0
         if arm == "all":
             record["mip_heuristics"] = build["mip_heuristics"]
+            # A CUDA build's `all` runs mip-heuristics' GPU defaults where a
+            # device is visible; whether it did is its harness's to report
+            # (mip-heuristics #463), so the record keeps the build alone.
+            record["cuda"] = build["cuda"]
     return record
 
 
@@ -2339,10 +2347,11 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = f"mip-heuristics {rec['mip_heuristics'][:12]}"
             else:
                 origin = rec["binary"]
-            print(
-                f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} "
-                f"| {rec.get('gpu') or '-'} |"
+            # `?` where this harness cannot tell (`all`, a CUDA build's).
+            device = rec.get("gpu") or (
+                "?" if gpu[a] is None and rec.get("cuda") else "-"
             )
+            print(f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} | {device} |")
     if manifest:
         print_hardware(manifest)
     print_busy(output, arms, instances, busy, bool(manifest))

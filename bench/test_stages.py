@@ -1135,8 +1135,9 @@ class Hardware(unittest.TestCase):
                 with open(cache, "w") as f:
                     f.write(f"MIP_CONCURRENT_CUDA_BUILD:INTERNAL={value}\n")
                 self.assertEqual(stages_py.build_cuda(build), cuda)
-        # CUDA_VISIBLE_DEVICES hiding every device leaves none, whatever the host.
-        for hidden in ("", "-1"):
+        # CUDA_VISIBLE_DEVICES hiding every device, or naming none CUDA
+        # knows, leaves none, whatever the host.
+        for hidden in ("", "-1", "foo"):
             with unittest.mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": hidden}):
                 self.assertIsNone(stages_py.gpu_device())
         # A CUDA build's race arm resumes only on the device it first saw.
@@ -2109,6 +2110,7 @@ class PairedScoring(unittest.TestCase):
             "mip_heuristics": "a" * 40,
             "busy_threads": 10,
             "heuristic_threads": 0,
+            "cuda": True,
         }
         os.makedirs(os.path.join(self.tree, "_harness"))
         with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
@@ -2125,7 +2127,7 @@ class PairedScoring(unittest.TestCase):
         )
         self.assertRegex(binaries, r"(?m)^\| stage3 \| 0{12} \| race \| 10 \| - \|$")
         self.assertRegex(
-            binaries, r"(?m)^\| all \| 1{12} \| mip-heuristics a{12} \| 10 \| - \|$"
+            binaries, r"(?m)^\| all \| 1{12} \| mip-heuristics a{12} \| 10 \| \? \|$"
         )
 
     def test_too_few_instances(self) -> None:
