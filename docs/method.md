@@ -55,7 +55,7 @@ portfolio's `S` seats; more threads cycle through them again.
 
 The built-in list has 24 entries, so `--threads 10`, `16` and `24` each race a
 sensible portfolio. HiGHS has no emphasis settings and fixes its node and child
-selection, so each seat is rebuilt from the switches HiGHS v1.16.0 has.
+selection, so each seat is rebuilt from the switches HiGHS v1.16.1 has.
 
 | # | entry | runs | source |
 |---|---|---|---|

@@ -12,7 +12,7 @@
 # replacements, anchored on upstream HiGHS text rather than on text either
 # patch inserted; a fatal sanity check after each block; and a version marker
 # that rejects a tree patched by an older version of this script.  Anchors are
-# checked against the mip-heuristics-patched tree, not against plain v1.16.0.
+# checked against the mip-heuristics-patched tree, not against plain v1.16.1.
 
 # The remedy for nearly every failure below, stated once.  This script tells
 # "already applied?" by the text it inserted, so a tree patched by an older
@@ -72,7 +72,9 @@ endif()
 #            poll the race's stop (#129).
 # Version 25: the search workers' solutions are added before an infeasible
 #            one raises the bound (#130).
-set(PATCH_VERSION "25")
+# Version 26: re-anchored on HiGHS v1.16.1; a MIP solve keeps its
+#            objective_bound (#141).
+set(PATCH_VERSION "26")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -218,13 +220,14 @@ bool HPresolve::isDualImpliedFree(HighsInt row) const {
       "bool HPresolve::isDualImpliedFree(HighsInt row) const {\n"
       "${_def}"
       "the dual-argument switch in isDualImpliedFree (#26)")
+    # The two-argument forms (v1.16.1), which the one-argument ones call.
     mc_replace_once(HPRESOLVE_CONTENT
-      "  return model->row_lower_[row] != -kHighsInf &&\n         implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
-      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_lower_[row] != -kHighsInf &&\n         implRowDualLower[row] > options->dual_feasibility_tolerance;\n"
+      "  return model->row_lower_[row] != -kHighsInf &&\n         implDualLower > options->dual_feasibility_tolerance;\n"
+      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_lower_[row] != -kHighsInf &&\n         implDualLower > options->dual_feasibility_tolerance;\n"
       "the dual-argument switch in isImpliedEquationAtLower (#26)")
     mc_replace_once(HPRESOLVE_CONTENT
-      "  return model->row_upper_[row] != kHighsInf &&\n         implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
-      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_upper_[row] != kHighsInf &&\n         implRowDualUpper[row] < -options->dual_feasibility_tolerance;\n"
+      "  return model->row_upper_[row] != kHighsInf &&\n         implDualUpper < -options->dual_feasibility_tolerance;\n"
+      "  return dualImpliedArgumentsAllowed() &&  // mip-concurrent #26\n         model->row_upper_[row] != kHighsInf &&\n         implDualUpper < -options->dual_feasibility_tolerance;\n"
       "the dual-argument switch in isImpliedEquationAtUpper (#26)")
     mc_expect("${HPRESOLVE_CONTENT}" "mip-concurrent #26" 3 "HPresolve.cpp"
         "the dual-argument switches (#26)")
@@ -523,6 +526,43 @@ if(_found EQUAL -1)
     message(STATUS "Applied the MIP terminator (#17) to HighsSolve.cpp")
 else()
     message(STATUS "MIP terminator (#17) already applied to HighsSolve.cpp, skipping")
+endif()
+
+# ── HighsSolve.cpp: a MIP solve keeps its objective_bound (#141) ──
+# HiGHS v1.16.1 (after ERGO-Code/HiGHS#3726) resets objective_bound to +inf
+# for every MIP solve, and never restores it.  The LNS sub-solves pass their
+# cutoff through it, which the MIP reads as its upper limit, so the reset is
+# dropped (cptp#236's route).  The race's seats may not set objective_bound
+# (highs_worker.h), so only those sub-solves read it.
+set(_key "// mip-concurrent #141: objective_bound is the MIP's cutoff, kept.")
+string(FIND "${HIGHS_SOLVE_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor [=[
+  // For issue-3726-mip unit test, the following lines ensure that
+  // solving the MIP yields HighsModelStatus::kOptimal with objective
+  // of 13, but without them it yields HighsModelStatus::kInfeasible
+  const double objective_bound = options.objective_bound;
+  if (options.objective_bound < kHighsInf) {
+    highsLogUser(
+        options.log_options, HighsLogType::kWarning,
+        "The objective_bound option is for the dual simplex solver, and is "
+        "currently interpreted incorrectly in the MIP solver\n");
+    highsLogUser(options.log_options, HighsLogType::kWarning,
+                 "Resetting the objective_bound value of %g to the default of "
+                 "%g for the duration of the MIP solve\n",
+                 options.objective_bound, kHighsInf);
+    options.objective_bound = kHighsInf;
+  }
+]=])
+    mc_replace_once(HIGHS_SOLVE_CONTENT "${_anchor}" "  ${_key}\n"
+      "the objective_bound reset in solveMip (#141)")
+    mc_expect("${HIGHS_SOLVE_CONTENT}" "${_key}" 1 "HighsSolve.cpp" "the kept objective_bound (#141)")
+    mc_expect("${HIGHS_SOLVE_CONTENT}" "options.objective_bound = kHighsInf" 0 "HighsSolve.cpp"
+      "the kept objective_bound (#141)")
+    file(WRITE "${LP_DATA_DIR}/HighsSolve.cpp" "${HIGHS_SOLVE_CONTENT}")
+    message(STATUS "Applied the kept objective_bound (#141) to HighsSolve.cpp")
+else()
+    message(STATUS "Kept objective_bound (#141) already in HighsSolve.cpp, skipping")
 endif()
 
 # ── HighsMipSolver.h: an atomic terminator record (#17) ──
@@ -2756,8 +2796,11 @@ static int mcCupdlpStop(void* data) {
     mc_replace_once(CUPDLP_WRAPPER_CONTENT "#include \"pdlp/CupdlpWrapper.h\"\n"
         "#include \"pdlp/CupdlpWrapper.h\"\n\n#include \"mip/HighsMipSolver.h\"  // ${_key}: HighsTerminator\n"
         "the CupdlpWrapper.cpp include (#95)")
-    mc_replace_once(CUPDLP_WRAPPER_CONTENT "  PDHG_Alloc(w);\n"
-        "  PDHG_Alloc(w);\n  // ${_key}: the outside stop.\n  w->mc_stop = mcCupdlpStop;\n  w->mc_stop_data = &callback;\n  w->mc_stopped = 0;\n"
+    # Before PDHG_Alloc, which mip-heuristics' patch rewrites (its #430) and
+    # which leaves these fields alone.
+    set(_anchor "  w->problem = prob;\n  w->scaling = scaling;\n")
+    mc_replace_once(CUPDLP_WRAPPER_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the outside stop.\n  w->mc_stop = mcCupdlpStop;\n  w->mc_stop_data = &callback;\n  w->mc_stopped = 0;\n"
         "the cuPDLP-C stop's setup (#95)")
     mc_replace_once(CUPDLP_WRAPPER_CONTENT "  highs_info.pdlp_iteration_count = pdlp_num_iter;\n"
         "  highs_info.pdlp_iteration_count = pdlp_num_iter;\n  const bool mc_stopped = w->mc_stopped != 0;  // ${_key}\n"
@@ -2870,7 +2913,8 @@ if(_found EQUAL -1)
     mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
         "${_anchor}  // ${_key}: a simplex solve from no basis stops for the hook's.\n  if (mc_root_basis_polled && !valid_basis && !useIpm(use_solver))\n    lpsolver.setStopPoll(&mc_root_basis->ready);\n"
         "the root basis hook's poll (#95)")
-    set(_anchor "    callstatus = lpsolver.optimizeLp();\n  }\n  // Revert the value of lpsolver.options_.solver\n")
+    # v1.16.1's solver selection logs between the simplex solve and the revert.
+    set(_anchor "    callstatus = lpsolver.optimizeLp();\n  }\n  if (use_choose)\n")
     set(_resolve [=[
     callstatus = lpsolver.optimizeLp();
     // mip-concurrent #95: stopped for the hook's basis, not by the MIP's
@@ -2887,11 +2931,11 @@ if(_found EQUAL -1)
       }
     }
   }
-  // Revert the value of lpsolver.options_.solver
+  if (use_choose)
 ]=])
     mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}" "${_resolve}"
         "the root basis hook's re-solve (#95)")
-    set(_anchor "  if (use_simplex) {\n    itercount = std::max(HighsInt{0}, info.simplex_iteration_count);\n    numlpiters += itercount;\n  }\n")
+    set(_anchor "                   std::max(HighsInt{0}, info.crossover_iteration_count);\n    numlpiters += itercount;\n  }\n")
     mc_replace_once(LP_RELAXATION_CONTENT "${_anchor}"
         "${_anchor}  if (mc_root_basis != nullptr) {  // ${_key}: the stopped solve's share\n    numlpiters += mc_stopped_iters;\n    mc_root_basis->lp_iterations = mc_stopped_iters + std::max(HighsInt{0}, itercount);\n    if (lpsolver.getModelStatus() == HighsModelStatus::kOptimal)\n      mc_root_basis->lp_objective = info.objective_function_value;\n  }\n"
         "the root basis hook's record (#95)")

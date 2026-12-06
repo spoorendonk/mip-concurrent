@@ -99,7 +99,7 @@ struct ExchangeOptions {
 // Thread confinement.  At one thread (`WorkerConfig::threads`) everything
 // here runs on the worker's own thread, the MIP heuristics mip-heuristics
 // injects included (HiGHS then runs their parallel `trySolution` inline).
-// Above one (#118), in HiGHS v1.16.0 with this repository's patch:
+// Above one (#118), in HiGHS v1.16.1 with this repository's patch:
 // - The hook's calls (`pull`, `reject`, both bound calls) run on the
 //   worker's thread alone.  HiGHS calls them from its main loop, its root
 //   and the dives, and the patch skips every poll while HiGHS's parallel

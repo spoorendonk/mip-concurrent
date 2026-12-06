@@ -7,6 +7,7 @@
 // clock.
 
 #include "Highs.h"
+#include "highs_run.h"
 #include "instances.h"
 #include "mip/HighsMipSolver.h"
 
@@ -121,6 +122,7 @@ RootRun solve_root(const HighsLp& model, const Presolve& presolve, const HighsBa
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("presolve", presolve.presolve);
         highs.setOptionValue("presolve_rule_off", presolve.rule_off);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setCallback(
             [&run](int, const std::string&, const HighsCallbackOutput*, HighsCallbackInput* in,
                    void*) { in->user_interrupt = static_cast<int>(!run.root_lp.empty()); });

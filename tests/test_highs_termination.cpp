@@ -9,6 +9,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "ipm/ipx/lp_solver.h"
@@ -323,6 +324,7 @@ TEST_CASE("a terminator set before the run stops the MIP at its first limit chec
     const HighsLp model = read("bell5.mps");
     Highs highs;
     highs.setOptionValue("output_flag", false);
+    mip_concurrent::cpu_long_lived(highs).value();
     REQUIRE(highs.passModel(model) == HighsStatus::kOk);
     std::atomic<HighsModelStatus> terminator{HighsModelStatus::kHighsInterrupt};
     highs.setMipTerminator(&terminator);
@@ -352,6 +354,7 @@ struct WorkerMip {
         highs.setOptionValue("timeless_log", true);
         highs.setOptionValue("mip_min_logging_interval", 0.0);
         highs.setOptionValue("threads", HighsInt{1});
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("mip_max_nodes", max_nodes);
         REQUIRE(highs.passModel(model) == HighsStatus::kOk);
         REQUIRE(highs.initializeMultiThreading() == HighsStatus::kOk);
@@ -528,6 +531,7 @@ TEST_CASE("a stop before the root's restart ends the solve", "[highs][terminatio
         Highs plain;
         plain.setOptionValue("output_flag", false);
         plain.setOptionValue("threads", HighsInt{1});
+        mip_concurrent::cpu_long_lived(plain).value();
         REQUIRE(plain.passModel(model) == HighsStatus::kOk);
         plain.run();
         optimum = plain.getSolution().col_value;
@@ -545,6 +549,7 @@ TEST_CASE("a stop before the root's restart ends the solve", "[highs][terminatio
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("threads", HighsInt{1});
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("log_to_console", false);
         highs.setOptionValue("objective_bound", optimal_objective);
         REQUIRE(highs.passModel(model) == HighsStatus::kOk);
@@ -1030,6 +1035,7 @@ TEST_CASE("the search workers' solutions are added before an infeasible one rais
         highs.setOptionValue("log_to_console", false);
         highs.setOptionValue("mip_min_logging_interval", 0.0);
         highs.setOptionValue("threads", HighsInt{2});
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("parallel", "choose");
         highs.setOptionValue("presolve", "off");
         highs.setOptionValue("random_seed", HighsInt{2220});

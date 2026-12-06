@@ -51,6 +51,10 @@ RACE = os.path.join(BUILD, "mip-concurrent")
 SPLIT7 = os.path.join(HERE, "configs", "split7.txt")
 MH_SRC = os.path.join(BUILD, "_deps", "mip_heuristics-src")
 VANILLA = os.environ.get("VANILLA_HIGHS", "/usr/local/bin/highs")
+# The HiGHS version the pinned harness accepts for a vanilla binary.
+HIGHS_VERSION = stages_py.import_harness(
+    os.path.join(MH_SRC, "bench"), "run_benchmark"
+).expected_highs_version()
 HARNESS_ARMS = ("all", "vanilla")
 RACE_ARMS = (
     "stage1",
@@ -93,7 +97,7 @@ def stages(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def fake_highs(path: str, version: str = "1.16.0", on_solve: str = ":") -> str:
+def fake_highs(path: str, version: str = HIGHS_VERSION, on_solve: str = ":") -> str:
     """A script that prints an unpatched HiGHS banner, as the harness probes it.
 
     Given a model it runs `on_solve` and then exits 1, HiGHS's "warning" status,
@@ -2300,7 +2304,8 @@ def usable_vanilla() -> bool:
         return False
     banner = subprocess.run([VANILLA], capture_output=True, text=True, check=False)
     return (
-        "Running HiGHS 1.16.0" in banner.stdout and "patch active" not in banner.stdout
+        f"Running HiGHS {HIGHS_VERSION}" in banner.stdout
+        and "patch active" not in banner.stdout
     )
 
 
@@ -2379,7 +2384,9 @@ class RaceEndToEnd(StagesCase):
         self.assertNotIn("Traceback", proc.stderr)
 
 
-@unittest.skipUnless(usable_vanilla(), f"no unpatched HiGHS 1.16.0 at {VANILLA}")
+@unittest.skipUnless(
+    usable_vanilla(), f"no unpatched HiGHS {HIGHS_VERSION} at {VANILLA}"
+)
 class EndToEnd(StagesCase):
     """Every arm on two bundled models at a 5 s limit, as a smoke run does."""
 

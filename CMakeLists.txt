@@ -238,15 +238,23 @@ unset(_cuda_why)
 
 # --- mip-heuristics: HiGHS with the heuristics compiled in ---
 # Pinned to a full commit SHA, never a branch: a moving ref would change the
-# engine under every benchmark without a diff here.  Fetched shallowly, which
-# needs a tag, so the pin is a tag on that commit plus the SHA it must peel to;
-# configure fails if the tag has moved.  Bump it by tagging a newer commit on
-# mip-heuristics' main there and replacing both here, in a commit of its own.
-set(MIP_HEURISTICS_TAG v0.1.12)
-set(MIP_HEURISTICS_SHA 27057b19ff42107c0f949a5a684032d6095cdefe)
+# engine under every benchmark without a diff here.  Fetched shallowly through
+# a tag on that commit, which must peel to the SHA (configure fails if the tag
+# has moved); a commit with no tag yet is fetched by its SHA, which a shallow
+# clone cannot reach, so in full (MIP_HEURISTICS_TAG empty).  Bump it in a
+# commit of its own, with only what the new pin makes the gate need.
+set(MIP_HEURISTICS_TAG "")
+set(MIP_HEURISTICS_SHA 5a89b6389a3937decf28f9a890bdee7811f15700)
+if(MIP_HEURISTICS_TAG)
+    set(_mip_heuristics_ref ${MIP_HEURISTICS_TAG})
+    set(_mip_heuristics_shallow ON)
+else()
+    set(_mip_heuristics_ref ${MIP_HEURISTICS_SHA})
+    set(_mip_heuristics_shallow OFF)
+endif()
 #
 # As a subproject mip-heuristics registers no tests, lint gates or hooks and
-# provides two targets: `highs` (alias `highs::highs`), HiGHS v1.16.0 with the
+# provides two targets: `highs` (alias `highs::highs`), HiGHS v1.16.1 with the
 # heuristics injected, and `mip_heuristics_core`, the heuristics without the
 # solver, run on a caller-owned `HighsLp`.  It fetches and patches HiGHS
 # itself; the HiGHS switches it sets stay in its own directory scope.  The
@@ -255,8 +263,8 @@ set(MIP_HEURISTICS_SHA 27057b19ff42107c0f949a5a684032d6095cdefe)
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
-    GIT_TAG ${MIP_HEURISTICS_TAG}
-    GIT_SHALLOW ON
+    GIT_TAG ${_mip_heuristics_ref}
+    GIT_SHALLOW ${_mip_heuristics_shallow}
 )
 # A normal variable, which its option() honours (CMP0077) without touching
 # the cache.
@@ -282,10 +290,10 @@ if(NOT FETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS)
         OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(NOT _mip_heuristics_rc EQUAL 0 OR NOT _mip_heuristics_head STREQUAL MIP_HEURISTICS_SHA)
         message(FATAL_ERROR
-            "mip-heuristics tag ${MIP_HEURISTICS_TAG} is at '${_mip_heuristics_head}', "
-            "not the pinned ${MIP_HEURISTICS_SHA}: the tag has moved, or the fetched "
-            "tree is stale. Pin a tag on that commit, or rebuild from a clean build "
-            "directory (rm -rf ${CMAKE_BINARY_DIR}).")
+            "mip-heuristics ${_mip_heuristics_ref} is at '${_mip_heuristics_head}', "
+            "not the pinned ${MIP_HEURISTICS_SHA}: the tag has moved (pin a tag on "
+            "that commit), or the fetched tree is stale (rebuild from a clean build "
+            "directory: rm -rf ${CMAKE_BINARY_DIR}).")
     endif()
 endif()
 

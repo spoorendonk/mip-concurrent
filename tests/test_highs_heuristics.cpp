@@ -12,6 +12,7 @@
 #include "highs_heuristic_worker.h"
 #include "highs_lns_worker.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "least_violated.h"
@@ -160,6 +161,7 @@ TEST_CASE("an FJ worker hands over to LocalMIP once the pool has a solution",
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("threads", 1);
         highs.setOptionValue("mip_max_improving_sols", 1);
         highs.setOptionValue("presolve", "off");
@@ -609,6 +611,7 @@ TEST_CASE("a LocalMIP worker does not publish a solution the pool already beats"
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("threads", 1);
         REQUIRE(highs.passModel(race.lp) == HighsStatus::kOk);
         REQUIRE(highs.run() == HighsStatus::kOk);

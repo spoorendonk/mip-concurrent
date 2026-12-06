@@ -9,6 +9,7 @@
 #include "heuristic_context.h"
 #include "Highs.h"
 #include "highs_local_search.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "local_mip.h"
@@ -63,6 +64,7 @@ HighsLocalSearchHook solve(const HighsLp& model, HighsInt freq, HighsLocalSearch
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
         highs.setOptionValue("presolve", "off");
@@ -178,6 +180,7 @@ TEST_CASE("an incumbent the hook finds in the tree is the solver's and ends the 
     {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         std::jthread([&] {
             highs.setOptionValue("threads", HighsInt{1});
             highs.setOptionValue("presolve", "off");

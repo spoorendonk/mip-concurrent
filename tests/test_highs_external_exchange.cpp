@@ -10,6 +10,7 @@
 
 #include "feasibility.h"
 #include "Highs.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 
@@ -64,6 +65,7 @@ Run solve(const HighsLp& model, Exchange& exchange, const Callback& callback, Pu
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
+        mip_concurrent::cpu_long_lived(highs).value();
         if (highs.passModel(model) == HighsStatus::kError) {
             return;
         }

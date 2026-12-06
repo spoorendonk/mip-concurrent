@@ -17,6 +17,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_exchange.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "presolve/HighsPostsolveStack.h"
@@ -342,6 +343,7 @@ void set_options(Highs& highs, bool presolve, bool confined = true) {
     highs.setOptionValue("output_flag", false);
     highs.setOptionValue("threads", HighsInt{1});
     highs.setOptionValue("random_seed", HighsInt{0});
+    mip_concurrent::cpu_long_lived(highs).value();
     // As the race confines every exporter (`confine_dual_reductions`): an
     // export resting on a dual reduction is what these tests must catch.
     highs.setOptionValue("mip_detect_symmetry", false);

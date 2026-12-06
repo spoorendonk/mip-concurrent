@@ -10,6 +10,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "original_model.h"
@@ -144,6 +145,7 @@ FlugplPoints flugpl_points(const HighsLp& model) {
         for (const bool first : {true, false}) {
             Highs highs;
             highs.setOptionValue("output_flag", false);
+            mip_concurrent::cpu_long_lived(highs).value();
             highs.setOptionValue("threads", HighsInt{1});
             if (first) {
                 highs.setOptionValue("mip_max_improving_sols", HighsInt{1});

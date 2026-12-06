@@ -55,11 +55,11 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 //
 // `objective_bound` is the cutoff in HiGHS's internal minimisation space,
 // offset included, so `sense * cutoff`.  From the patched source
-// (HighsMipSolverData.cpp): `init` sets `upper_limit = objective_bound`
-// (l. 816) and `runSetup` subtracts the presolved model's offset from it
-// (l. 862), the offset presolve negated with the costs when it turned a
-// maximisation into a minimisation (HPresolve.cpp, l. 5817); incumbents are
-// compared there as `solution_objective_ * sense - offset` (l. 873).  The
+// (HighsMipSolverData.cpp): `init` sets `upper_limit = objective_bound` and
+// `runSetup` subtracts the presolved model's offset from it, the offset
+// presolve negated with the costs when it turned a maximisation into a
+// minimisation (HPresolve.cpp); incumbents are compared there (`runSetup`)
+// as `solution_objective_ * sense - offset`.  The
 // search then prunes a node whose LP bound reaches `upper_limit`
 // (HighsNodeQueue::performBounding), but an incumbent at the cutoff is not
 // strictly refused: one is reported through the improving-solution callback
@@ -118,6 +118,7 @@ std::expected<void, std::string> configure_sub_solve(Highs& highs, double object
         .and_then([&] { return set_option(highs, "mip_heuristic_run_rins", false); })
         .and_then([&] { return set_option(highs, "mip_heuristic_run_rens", false); })
         .and_then([&] { return set_option(highs, "mip_heuristic_run_root_reduced_cost", false); })
+        .and_then([&] { return cpu_long_lived(highs); })
         .and_then(
             [&] { return set_option(highs, "mip_feasibility_tolerance", feasibility_tolerance); });
 }

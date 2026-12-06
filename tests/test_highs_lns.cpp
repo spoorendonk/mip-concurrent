@@ -8,6 +8,7 @@
 #include "Highs.h"
 #include "highs_lns_worker.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "lns.h"
@@ -111,6 +112,7 @@ std::vector<double> plain_solution(const HighsLp& model, bool first_only) {
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("threads", HighsInt{1});
         if (first_only) {
             highs.setOptionValue("mip_max_improving_sols", HighsInt{1});
@@ -610,6 +612,7 @@ std::vector<double> root_lp(const HighsLp& model) {
     std::jthread([&] {
         Highs highs;
         highs.setOptionValue("output_flag", false);
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("mip_max_nodes", HighsInt{1});
         highs.setRootLpHook({.run = [&x](const std::vector<double>& lp) { x = lp; }});

@@ -8,6 +8,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_original_model.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "original_model.h"
@@ -66,6 +67,7 @@ HookRun run_with_hook(const HighsLp& model) {
         Highs highs;
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
+        mip_concurrent::cpu_long_lived(highs).value();
         highs.setRootLpHook({.run = [&seen](const std::vector<double>& x) { seen.x = x; }});
         if (highs.passModel(model) == HighsStatus::kError || highs.run() == HighsStatus::kError) {
             seen.calls = -1;

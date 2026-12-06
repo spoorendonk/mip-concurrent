@@ -5,6 +5,7 @@
 // the same tag, so that line is the only thing that tells them apart.
 
 #include "Highs.h"
+#include "highs_run.h"
 #include "instances.h"
 
 #include <array>
@@ -33,6 +34,7 @@ constexpr const char* kOwnPatchMarker = "mip-concurrent patch version";
 TEST_CASE("patched HiGHS solves flugpl to optimality", "[highs]") {
     Highs highs;
     highs.setOptionValue("output_flag", false);
+    mip_concurrent::cpu_long_lived(highs).value();
     REQUIRE(highs.readModel(kInstancesDir + "/flugpl.mps") == HighsStatus::kOk);
     REQUIRE(highs.run() == HighsStatus::kOk);
     REQUIRE(highs.getModelStatus() == HighsModelStatus::kOptimal);

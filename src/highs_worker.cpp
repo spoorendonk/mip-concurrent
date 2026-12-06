@@ -72,12 +72,14 @@ std::expected<void, std::string> apply_options(Highs& highs,
 // own: `config.threads` threads, its own and a pool of the rest, with
 // parallelism off at one thread and HiGHS's choice above it (its parallel
 // tree search, #118).  The optimality gaps are the race's, the same for
-// every worker.
+// every worker.  mip-heuristics' long-lived arm is off unless the config's
+// options turn it on (`cpu_long_lived`).
 std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& config,
                                            const GapLimits& gaps) {
     const auto threads = static_cast<HighsInt>(config.threads);
     auto set =
         set_option(highs, "output_flag", false)
+            .and_then([&] { return cpu_long_lived(highs); })
             .and_then([&] { return apply_options(highs, config.options); })
             .and_then([&] { return set_option(highs, "threads", threads); })
             .and_then([&] {

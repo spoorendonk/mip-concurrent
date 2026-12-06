@@ -7,6 +7,7 @@
 
 #include "Highs.h"
 #include "highs_portfolio.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "portfolio.h"
@@ -49,6 +50,7 @@ Solve solve_bell5(const std::vector<std::pair<std::string, HighsInt>>& options) 
         highs.setOptionValue("output_flag", false);
         highs.setOptionValue("threads", HighsInt{1});
         highs.setOptionValue("random_seed", HighsInt{0});
+        solve.options_set = mip_concurrent::cpu_long_lived(highs).has_value();
         for (const auto& [name, value] : options) {
             solve.options_set =
                 solve.options_set && highs.setOptionValue(name, value) == HighsStatus::kOk;
@@ -79,8 +81,10 @@ TEST_CASE("mip_child_selection changes the top-level child order", "[highs][sele
 }
 
 TEST_CASE("mip_best_bound_interval changes the node order", "[highs][selection]") {
+    // 1, a best-bound node at every leaf: on HiGHS v1.16.1 bell5's search
+    // never reaches the default interval of 10, so 0 runs its same search.
     const Solve upstream = solve_bell5({});
-    CHECK(solve_bell5({{"mip_best_bound_interval", 0}}).nodes != upstream.nodes);
+    CHECK(solve_bell5({{"mip_best_bound_interval", 1}}).nodes != upstream.nodes);
 }
 
 TEST_CASE("use_dfs_seats sets the selection options on its seats only", "[highs][selection]") {

@@ -23,6 +23,19 @@ std::expected<void, std::string> set_option(Highs& highs, const std::string& nam
     return {};
 }
 
+// mip-heuristics' long-lived arm at the CPU build's defaults (off, no FJ on
+// the GPU).  A CUDA build that finds a device turns the arm on by default,
+// asynchronous beside the search, so a run would differ by build and by
+// machine; every adapter run starts from these, and a seat's own options may
+// turn the arm back on (all three: `mip_heuristic_long_lived` alone starts no
+// thread at `_threads` 0).
+inline std::expected<void, std::string> cpu_long_lived(Highs& highs) {
+    return set_option(highs, "mip_heuristic_long_lived", false)
+        .and_then(
+            [&] { return set_option(highs, "mip_heuristic_long_lived_threads", HighsInt{0}); })
+        .and_then([&] { return set_option(highs, "mip_heuristic_fj_gpu", false); });
+}
+
 // The race's stop, as `highs`'s MIP terminator: HiGHS polls it at every limit
 // check, in sub-MIPs, RINS/RENS and strong branching too, and in its LP
 // relaxations' simplex (not in presolve, IPM LPs or mip-heuristics' own HiGHS
