@@ -720,28 +720,31 @@ endif()
 # clone, no second HiGHS compile.
 if(NOT MIP_CONCURRENT_TSAN)
     set(_consumer_dir "${CMAKE_BINARY_DIR}/consumer")
-    # Every target with an install rule, since the install copies them all.
-    set(_consumer_deps mip-concurrent mip_concurrent_highs)
+    # The install copies every target with an install rule, so it waits on
+    # each one whose dependencies do not already include it: the executable
+    # covers both libraries, HiGHS's and mip-heuristics' core.
+    set(_consumer_deps mip-concurrent)
     foreach(_target highs-bin highs_extras _core)
         if(TARGET ${_target})
             list(APPEND _consumer_deps ${_target})
         endif()
     endforeach()
-    set(_tool_args
-        -G "${CMAKE_GENERATOR}"
-        "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-        "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
-        "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
-        "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
-        -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF)
-    # The flags and platform this tree was configured with, so the consumer
-    # links what it built.
-    foreach(_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS CMAKE_TOOLCHAIN_FILE
-            CMAKE_OSX_ARCHITECTURES CMAKE_OSX_SYSROOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    # The generator, compilers, flags and platform this tree was configured
+    # with, so the consumer links what it built; the C ones for the
+    # subproject check alone, the consumer being C++ only.
+    set(_tool_args -G "${CMAKE_GENERATOR}" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF)
+    set(_c_args "")
+    foreach(_var CMAKE_MAKE_PROGRAM CMAKE_BUILD_TYPE CMAKE_CXX_COMPILER
+            CMAKE_CXX_COMPILER_LAUNCHER CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS
+            CMAKE_TOOLCHAIN_FILE CMAKE_OSX_ARCHITECTURES CMAKE_OSX_SYSROOT
+            CMAKE_OSX_DEPLOYMENT_TARGET CMAKE_C_COMPILER CMAKE_C_COMPILER_LAUNCHER CMAKE_C_FLAGS)
         if(NOT "${${_var}}" STREQUAL "")
             string(REPLACE ";" "$<SEMICOLON>" _value "${${_var}}")
-            list(APPEND _tool_args "-D${_var}=${_value}")
+            if(_var MATCHES "^CMAKE_C_")
+                list(APPEND _c_args "-D${_var}=${_value}")
+            else()
+                list(APPEND _tool_args "-D${_var}=${_value}")
+            endif()
         endif()
     endforeach()
     # The CUDA runtime the build linked: the package's config finds it from
@@ -773,12 +776,14 @@ if(NOT MIP_CONCURRENT_TSAN)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/run.cmake")
     set_tests_properties(cpp_consumer PROPERTIES LABELS consumer TIMEOUT 120)
 
-    file(GLOB _subproject_deps CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*")
+    file(GLOB_RECURSE _subproject_deps LIST_DIRECTORIES false CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*")
+    list(APPEND _subproject_deps "${CMAKE_CURRENT_SOURCE_DIR}/src/version.h")
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/subproject/subproject.stamp"
         COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CMAKE_BINARY_DIR}/subproject/build"
         COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/subproject"
-                -B "${CMAKE_BINARY_DIR}/subproject/build" ${_tool_args}
+                -B "${CMAKE_BINARY_DIR}/subproject/build" ${_tool_args} ${_c_args}
                 "-DMIP_CONCURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DFETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS=${mip_heuristics_SOURCE_DIR}"
                 "-DFETCHCONTENT_SOURCE_DIR_HIGHS=${highs_SOURCE_DIR}"
@@ -793,6 +798,7 @@ if(NOT MIP_CONCURRENT_TSAN)
     unset(_consumer_deps)
     unset(_subproject_deps)
     unset(_tool_args)
+    unset(_c_args)
     unset(_value)
 endif()
 

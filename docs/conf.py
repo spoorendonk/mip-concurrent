@@ -42,7 +42,8 @@ def _describe() -> str:
     On a release tag, the tag (v0.2.0); after one, the last tag, a "+" and
     git's 7-character short commit: v0.2.0+ (ef3532a); with no tag yet, main
     and the commit. The docs workflow checks out the full history, without
-    which git knows no tags. With no git, pyproject.toml's version.
+    which git knows no tags. With no git, the project's version (kVersion in
+    src/version.h).
     """
     try:
         described = subprocess.run(
@@ -68,8 +69,8 @@ def _describe() -> str:
         return f"main ({described})"
     if described:
         return described
-    pyproject = (ROOT / "pyproject.toml").read_text()
-    number = re.search(r'^version = "([0-9.]+)"', pyproject, re.MULTILINE)
+    header = (ROOT / "src" / "version.h").read_text()
+    number = re.search(r'kVersion = "([0-9]+\.[0-9]+\.[0-9]+)";', header)
     return f"v{number[1]}" if number else "unknown version"
 
 
