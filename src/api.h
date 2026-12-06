@@ -293,7 +293,8 @@ struct Result {
     // Worker i's row at index i.
     std::vector<WorkerRow> workers;
     // Every improvement of the race's best objective, in order, its last
-    // entry the reported objective; empty without a solution.
+    // entry the reported objective up to a relative 1e-9 (the margin an
+    // improvement must beat); empty without a solution.
     std::vector<Incumbent> trace;
 };
 

@@ -6,16 +6,19 @@
 
 #include "api.h"
 #include "cli.h"
+#include "exchange_pool.h"
 #include "Highs.h"
 #include "highs_api.h"
 #include "instances.h"
 #include "small_models.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <expected>
@@ -41,6 +44,9 @@ const std::string kInstancesDir = kInstancesPath;
 // flugpl's optimal objective (MIPLIB 3).
 constexpr double kFlugplOptimum = 1201500.0;
 
+// So little memory that the guard keeps one thread of any number and warns.
+constexpr double kTooLittleMemoryMb = 1e-3;
+
 // A small race, proving optimality: four threads, gap 0.
 Options small_race() {
     Options options;
@@ -63,7 +69,10 @@ void check_flugpl(const std::expected<Result, std::string>& result) {
     CHECK(result->winner_seat.has_value());
     CHECK(result->workers.size() == 4);
     REQUIRE_FALSE(result->trace.empty());
-    CHECK(result->trace.back().objective == result->objective);
+    // Within the margin the trace records an improvement by: the race may
+    // report a worker's own copy of the last entry, an ulp off.
+    CHECK(std::abs(result->trace.back().objective - result->objective) <=
+          mip_concurrent::kImportMargin * std::max(1.0, std::abs(result->objective)));
 }
 
 }  // namespace
@@ -152,7 +161,7 @@ TEST_CASE("a stop requested from another thread during the setup reaches the rac
                                   std::jthread([&stop] { stop.request_stop(); }).join();
                               }};
     Options options = small_race();
-    options.memory_limit_mb = 1e-3;
+    options.memory_limit_mb = kTooLittleMemoryMb;
     const auto result = mip_concurrent::solve(highs, options, stop.get_token(), callbacks);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error() == "stopped before the race");
@@ -277,12 +286,11 @@ std::string captured_output(Run run) {
 
 }  // namespace
 
-TEST_CASE("on_log hears the setup's warnings, and nothing is written without it", "[highs][api]") {
+TEST_CASE("on_log hears the setup's warnings, and nothing else is written", "[highs][api]") {
     Highs highs;
     read_into(highs, kInstancesDir + "/flugpl.mps");
-    // So little memory that the guard keeps one thread of four and warns.
     Options options = small_race();
-    options.memory_limit_mb = 1e-3;
+    options.memory_limit_mb = kTooLittleMemoryMb;
     std::vector<std::string> logged;
     const Callbacks callbacks{.on_incumbent = {}, .on_log = [&](std::string_view message) {
                                   logged.emplace_back(message);
@@ -295,14 +303,17 @@ TEST_CASE("on_log hears the setup's warnings, and nothing is written without it"
     CHECK(result->workers.size() == 1);
     REQUIRE_FALSE(logged.empty());
     CHECK_THAT(logged.front(), Catch::Matchers::ContainsSubstring("threads fit"));
+}
 
-    // The same warning without `on_log`, the race then stopped before it
-    // starts, so it is not run twice.
-    std::stop_source stop;
-    stop.request_stop();
-    std::expected<Result, std::string> stopped;
+TEST_CASE("without on_log the setup's warnings are written nowhere", "[highs][api]") {
+    Highs highs;
+    read_into(highs, kInstancesDir + "/flugpl.mps");
+    Options options = small_race();
+    options.memory_limit_mb = kTooLittleMemoryMb;
+    std::expected<Result, std::string> result;
     const std::string silent =
-        captured_output([&] { stopped = mip_concurrent::solve(highs, options, stop.get_token()); });
+        captured_output([&] { result = mip_concurrent::solve(highs, options); });
     CHECK(silent.empty());
-    CHECK_FALSE(stopped.has_value());
+    REQUIRE(result.has_value());
+    CHECK(result->workers.size() == 1);
 }

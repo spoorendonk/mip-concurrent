@@ -43,7 +43,9 @@ std::expected<Result, std::string> solve(const HighsModel& model, const Options&
 
 // `solve` on `highs`'s current model (`Highs::getModel`), which it reads
 // and leaves as it was: no option, model, solution or log of `highs`
-// changes, and the race's workers are HiGHS instances of their own.
+// changes, and the race's workers are HiGHS instances of their own.  They
+// read that model in place while the race runs, so `highs` must not be
+// changed or run from another thread until `solve` returns.
 std::expected<Result, std::string> solve(const Highs& highs, const Options& options = {},
                                          std::stop_token stop = {},
                                          const Callbacks& callbacks = {});

@@ -147,6 +147,15 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(const Optio
 std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options options,
                                                   std::stop_token stop,
                                                   const Callbacks& callbacks) {
+    // The race's own stop, which the caller's `stop` requests from any thread
+    // until the race returns; the callback is declared after the source, so
+    // it is gone before the source is.  A stop already requested runs
+    // nothing: no log directory, no warning.
+    std::stop_source race_stop;
+    const std::stop_callback forward(std::move(stop), [&race_stop] { race_stop.request_stop(); });
+    if (race_stop.stop_requested()) {
+        return std::unexpected("stopped before the race");
+    }
     if (auto valid = validate(options); !valid) {
         return std::unexpected(std::move(valid.error()));
     }
@@ -190,13 +199,7 @@ std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options 
                         sides > 0 ? std::format(", {} of them the side root LP race's", sides)
                                   : std::string()));
     }
-    // The race's own stop, which the caller's `stop` requests from any thread
-    // until the race returns; the callback is declared after the source, so
-    // it is gone before the source is.
-    std::stop_source race_stop;
-    const std::stop_callback forward(std::move(stop), [&race_stop] { race_stop.request_stop(); });
-    // A stop during the model's read or the setup (Ctrl-C from Python)
-    // starts no race.
+    // A stop during the setup (Ctrl-C from Python) starts no race.
     if (race_stop.stop_requested()) {
         return std::unexpected("stopped before the race");
     }
