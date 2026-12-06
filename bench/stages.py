@@ -42,8 +42,8 @@ equal threads.  Equal threads are not always equal busy threads: a race
 and a HiGHS arm (HiGHS's defaults, so its parallel tree search, mip-concurrent
 #116) keep every thread busy, and an ablation without the heuristic
 workers two fewer, and a CUDA build's `all` on a host with a visible GPU
-two more (mip-heuristics' long-lived threads, #145); the manifest records each arm's busy threads, `run`
-measures every solve's CPU time, and `report` labels the pairs that differ.  `--pin` pins every
+two more (mip-heuristics' long-lived threads, #145); the manifest
+records each arm's busy threads, `run` measures every solve's CPU time, and `report` labels the pairs that differ.  `--pin` pins every
 solve to one CPU per physical core.
 
 Runs are interleaved: per instance and seed, the harness's arms (a
@@ -1091,7 +1091,10 @@ def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     """Warn where the hardware protocol (bench/README.md) is not met: the
     busiest arm's threads, a side root LP race's included, on fewer physical
     cores, unpinned; pinned, an arm keeping more threads busy throughout
-    than the pinned cores (a CUDA build's `all`, #145); or turbo on."""
+    than the pinned cores (a CUDA build's `all`, #145), the side root LP
+    race left out: `--pin` gives the protocol's W + 2 cores, and the side
+    race's two threads, at the root alone, are declared on every such arm's
+    pairs (`10+2`); or turbo on."""
     records = manifest["arms"]
     throughout = {a: busy_threads(a, workers, records[a].get("gpu")) for a in arms}
     pinning = manifest.get("pinning")
@@ -1982,7 +1985,9 @@ def print_busy(
     print("\n### Busy threads\n")
     print(
         "Declared: the threads the arm keeps busy (the manifest's `busy_threads`);"
-        " a HiGHS arm's plain count: its threads, its tree search on all of them;"
+        " a HiGHS arm's plain count: its threads, its tree search on all of them,"
+        " plus two long-lived heuristic threads for a CUDA build's `all` that saw"
+        " a device;"
         " a HiGHS arm's `1+N` (a tree run on HiGHS 1.15.1): one search worker,"
         " and heuristics on N threads in bursts; a race's `T+N`: T threads,"
         " and a side root LP race on N threads while its seats are at their"

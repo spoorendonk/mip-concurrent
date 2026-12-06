@@ -2152,8 +2152,8 @@ class PairedScoring(unittest.TestCase):
 
     def test_gpu_pairs_are_labelled(self) -> None:
         # stage4 ran on a GPU, stage3 (a CUDA build too) saw none: labelled.
-        # The A/A twin saw the same device, and `all`'s GPU use is mip-
-        # heuristics' to report: neither labelled.
+        # The A/A twin saw the same device, and an `all` record from before
+        # #145 names none: neither labelled.
         for inst, (times, _) in PAIRED_TIMES.items():
             self.write("all", inst, [2 * t for t in times], log=highs_log)
 
@@ -2192,6 +2192,21 @@ class PairedScoring(unittest.TestCase):
         self.assertRegex(binaries, r"(?m)^\| stage3 \| 0{12} \| race \| 10 \| - \|$")
         self.assertRegex(
             binaries, r"(?m)^\| all \| 1{12} \| mip-heuristics a{12} \| 10 \| \? \|$"
+        )
+        # Today's `all` record names the device it saw and counts its two
+        # long-lived threads (#145): against a race that saw none, both
+        # labels.
+        arms["all"] |= {"busy_threads": 12, "gpu": "RTX 3060"}
+        with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
+            json.dump({"arms": arms}, f)
+        proc = self.report("--pairs", "stage3/all")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        verdict = paired_rows(proc.stdout)["stage3/all"][8]
+        self.assertTrue(verdict.endswith(", busy threads 10/12, CPU/GPU"), verdict)
+        binaries = proc.stdout.split("### Binaries", 1)[1]
+        self.assertRegex(
+            binaries,
+            r"(?m)^\| all \| 1{12} \| mip-heuristics a{12} \| 12 \| RTX 3060 \|$",
         )
 
     def test_too_few_instances(self) -> None:
