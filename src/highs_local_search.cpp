@@ -92,12 +92,13 @@ HeuristicBudget SeatLocalSearch::fj_budget(std::size_t nnz) {
 }
 
 SeatLocalSearch::SeatLocalSearch(int seed, double feastol, double epsilon, TreeLocalSearch tree,
-                                 bool violations)
+                                 bool violations, bool fj_native_equal)
     : seed_(heuristic_base_seed(seed)),
       feastol_(feastol),
       epsilon_(epsilon),
       tree_(tree),
-      violations_(violations) {
+      violations_(violations),
+      fj_native_equal_(fj_native_equal) {
     quiet_.output_flag = false;
 }
 
@@ -151,7 +152,7 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
                                 .log_options = quiet_.log_options,
                                 .terminator = stopped,
                                 .stop = &done_,
-                                .fj_native_equal = quiet_.mip_heuristic_fj_native_equal};
+                                .fj_native_equal = fj_native_equal_};
 
     if (run_fj) {
         arm();

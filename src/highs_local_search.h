@@ -61,8 +61,9 @@ namespace mip_concurrent {
 //   reads the 10% against the count at the counter's last restart, not the
 //   fewest seen, so a LocalMIP restart, which raises the count, must cut
 //   below that again.
-// - FJ takes each equality row whole, as mip-heuristics' FJ does by default
-//   (`mip_heuristic_fj_native_equal`'s default), where HiGHS's splits it.
+// - FJ takes equality rows as the worker's `mip_heuristic_fj_native_equal`
+//   has it, as mip-heuristics' FJ does (whole by default), where HiGHS's
+//   splits them.
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.
@@ -97,9 +98,12 @@ public:
 
     // `seed` is the worker's; `feastol` its `mip_feasibility_tolerance`,
     // `epsilon` HiGHS's `small_matrix_value`; `tree` what runs below the
-    // root; `violations` as `local_mip_budget`'s.
+    // root; `violations` as `local_mip_budget`'s; `fj_native_equal` the
+    // worker's `mip_heuristic_fj_native_equal`, so its FJ takes equality rows
+    // as its presolve and long-lived FJ do.
     SeatLocalSearch(int seed, double feastol, double epsilon,
-                    TreeLocalSearch tree = TreeLocalSearch::kBoth, bool violations = true);
+                    TreeLocalSearch tree = TreeLocalSearch::kBoth, bool violations = true,
+                    bool fj_native_equal = HighsOptions{}.mip_heuristic_fj_native_equal);
 
     [[nodiscard]] HighsLocalSearchHook hook();
 
@@ -136,6 +140,7 @@ private:
     double epsilon_;
     TreeLocalSearch tree_;
     bool violations_;
+    bool fj_native_equal_;
 };
 
 }  // namespace mip_concurrent

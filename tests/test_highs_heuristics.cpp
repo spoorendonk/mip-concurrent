@@ -200,7 +200,9 @@ TEST_CASE("an FJ worker that does not read the pool hands over on its own soluti
     // effort) gives a cap of one unit, so an attempt finds at most once; the
     // hand-over is polled every other attempt, so at most one more attempt
     // runs after FJ's first find.  At the default cap FJ can find any number
-    // of times before the hand-over.
+    // of times before the hand-over.  The one outcome assumed: LocalMIP
+    // improves twice on egout from FJ's point, far above egout's optimum; a
+    // pin that broke that would show as a hang, at ctest's timeout.
     Race race(read(kInstancesDir + "/egout.mps"));
     WorkerConfig config = heuristic(WorkerKind::kFj);
     config.reads_pool = false;
@@ -290,35 +292,41 @@ private:
 
 }  // namespace
 
-// The race's own FJ, the FJ worker's and the seats' local search's, hands FJ
-// each equality row as HiGHS's `mip_heuristic_fj_native_equal` default has
-// it, as the seats' presolve and long-lived FJ do, not as the core's own
-// default (the split): a pin that moves the option moves the race's FJ with
-// it.
+// The race's own FJ hands FJ each equality row as HiGHS's
+// `mip_heuristic_fj_native_equal` has it, as the seats' presolve and
+// long-lived FJ do, not as the core's own default (the split): the FJ
+// worker at the option's default, so a pin that moves it moves the worker,
+// and a seat's local search at the seat's own option.
 TEST_CASE("the race's FJ takes equality rows as mip-heuristics' option default",
           "[heuristics][race]") {
     // min x + y  s.t.  x + y = 3,  x, y integer in [0, 5]: one equality row.
     const HighsLp lp = two_integer_mip(ObjSense::kMinimize, 3.0, 3.0, 5.0);
     const bool whole = HighsOptions{}.mip_heuristic_fj_native_equal;
-    const std::vector<std::int32_t> expected =
-        whole ? std::vector<std::int32_t>{0} : std::vector<std::int32_t>{0, 1};
+    const auto sides = [](bool native) {
+        return native ? std::vector<std::int32_t>{0} : std::vector<std::int32_t>{0, 1};
+    };
     FjSides observed;
     SECTION("the FJ worker") {
         Race race(lp);
         const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kFj));
         REQUIRE(run.result.detail == "fj");
+        CHECK(observed.sides() == sides(whole));
     }
-    SECTION("the seats' local search") {
-        const std::function<bool(const std::vector<double>&, bool)> keep =
-            [](const std::vector<double>& /*x*/, bool /*local_mip*/) { return true; };
-        const std::function<bool()> never = [] { return false; };
-        std::jthread([&] {
-            mip_concurrent::SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue,
-                                                   mip_concurrent::TreeLocalSearch::kFj);
-            search.run(lp, lp.col_lower_, lp.col_upper_, {}, /*depth=*/1, never, keep);
-        }).join();
+    // A seat's own option, as `run_worker` hands it over, either way.
+    for (const bool native : {whole, !whole}) {
+        DYNAMIC_SECTION("the seats' local search, its option " << native) {
+            const std::function<bool(const std::vector<double>&, bool)> keep =
+                [](const std::vector<double>& /*x*/, bool /*local_mip*/) { return true; };
+            const std::function<bool()> never = [] { return false; };
+            std::jthread([&] {
+                mip_concurrent::SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue,
+                                                       mip_concurrent::TreeLocalSearch::kFj,
+                                                       /*violations=*/true, native);
+                search.run(lp, lp.col_lower_, lp.col_upper_, {}, /*depth=*/1, never, keep);
+            }).join();
+            CHECK(observed.sides() == sides(native));
+        }
     }
-    CHECK(observed.sides() == expected);
 }
 
 // Until held-out tuning gives the race defaults of its own, its budgets and
