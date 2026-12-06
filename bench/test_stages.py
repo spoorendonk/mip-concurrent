@@ -1139,6 +1139,36 @@ class Hardware(unittest.TestCase):
         for hidden in ("", "-1"):
             with unittest.mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": hidden}):
                 self.assertIsNone(stages_py.gpu_device())
+        # A CUDA build's race arm resumes only on the device it first saw.
+        with tempfile.NamedTemporaryFile() as binary:
+            manifest = {
+                "time_limit": 60.0,
+                "pinning": None,
+                "arms": {
+                    "stage4": {
+                        "sha256": stages_py.sha256(binary.name),
+                        "args": list(stages_py.RACE_ARMS["stage4"]),
+                        "workers": 8,
+                        "cuda": True,
+                        "gpu": "RTX",
+                    }
+                },
+            }
+
+            def resume(seen: str | None) -> None:
+                with unittest.mock.patch.object(
+                    stages_py, "gpu_device", return_value=seen
+                ):
+                    stages_py.check_resume(
+                        manifest, {"stage4": binary.name}, 8, 60.0, None
+                    )
+
+            resume("RTX")
+            with self.assertRaisesRegex(SystemExit, "stage4 gpu: tree has 'RTX'"):
+                resume(None)
+            # A CPU build's record is not held to the host's devices.
+            manifest["arms"]["stage4"].update(cuda=False, gpu=None)
+            resume("RTX")
 
 
 class RootLp(unittest.TestCase):
@@ -2054,6 +2084,49 @@ class PairedScoring(unittest.TestCase):
         self.assertEqual(row[:4], ["4", "3", f"{ratio:.3f}", f"[{lo:.3f}, {hi:.3f}]"])
         # Unlabelled: the race and `all` both keep 10 threads busy (#116).
         self.assertEqual((row[6], row[8]), ("4/0/0", "better"))
+
+    def test_gpu_pairs_are_labelled(self) -> None:
+        # stage4 ran on a GPU, stage3 (a CUDA build too) saw none: labelled.
+        # The A/A twin saw the same device, and `all`'s GPU use is mip-
+        # heuristics' to report: neither labelled.
+        for inst, (times, _) in PAIRED_TIMES.items():
+            self.write("all", inst, [2 * t for t in times], log=highs_log)
+
+        def race(gpu: str | None) -> dict:
+            return {
+                "sha256": "0" * 64,
+                "binary": "race",
+                "busy_threads": 10,
+                "root_lp_threads": 0,
+                "cuda": True,
+                "gpu": gpu,
+            }
+
+        arms = {a: race("RTX 3060") for a in ("stage4", "stage4-aa")}
+        arms["stage3"] = race(None)
+        arms["all"] = {
+            "sha256": "1" * 64,
+            "mip_heuristics": "a" * 40,
+            "busy_threads": 10,
+            "heuristic_threads": 0,
+        }
+        os.makedirs(os.path.join(self.tree, "_harness"))
+        with open(os.path.join(self.tree, "_harness", "manifest.json"), "w") as f:
+            json.dump({"arms": arms}, f)
+        proc = self.report("--pairs", "stage4/stage3", "stage4/stage4-aa", "stage4/all")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = paired_rows(proc.stdout)
+        self.assertEqual(rows["stage4/stage3"][8], "better, unequal seeds, GPU/CPU")
+        self.assertEqual(rows["stage4/stage4-aa (A/A)"][8], "undecided")
+        self.assertEqual(rows["stage4/all"][8], "better")
+        binaries = proc.stdout.split("### Binaries", 1)[1]
+        self.assertRegex(
+            binaries, r"(?m)^\| stage4 \| 0{12} \| race \| 10 \| RTX 3060 \|$"
+        )
+        self.assertRegex(binaries, r"(?m)^\| stage3 \| 0{12} \| race \| 10 \| - \|$")
+        self.assertRegex(
+            binaries, r"(?m)^\| all \| 1{12} \| mip-heuristics a{12} \| 10 \| - \|$"
+        )
 
     def test_too_few_instances(self) -> None:
         only = os.path.join(self.tree, "one.txt")

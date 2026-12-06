@@ -445,7 +445,11 @@ def build_cuda(build_dir: str) -> bool:
 def gpu_device() -> str | None:
     """The GPU CUDA would give a process started here, by nvidia-smi's name
     for it, honouring CUDA_VISIBLE_DEVICES (its first entry; a UUID is kept
-    as is); None when there is none or the variable hides every device."""
+    as is); None when there is none or the variable hides every device.
+    nvidia-smi numbers devices in PCI order and CUDA fastest first, so on a
+    host of mixed GPUs the name may be another device's; the protocol's
+    hosts have one GPU.  It records what is visible, not that the race used
+    it: a seat's own options can turn the arm off."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     first = None if visible is None else visible.split(",")[0].strip()
     if first is not None and (not first or first.startswith("-")):
@@ -671,7 +675,8 @@ def check_resume(
     binary byte for byte (the staged copy, or the vanilla binary), and for a
     race arm its flags and worker count; and tree-wide the time limit and the
     HiGHS arms' threads, which --workers sets, so no race joins a tree whose
-    HiGHS arms ran at another thread count, and the CPUs every solve is
+    HiGHS arms ran at another thread count, for a CUDA build's race arm the
+    GPU its first seat sees, and the CPUs every solve is
     pinned to (none for a tree from before --pin).  What
     only selects or schedules work is recorded per invocation and may change:
     the arms (adding a stage's arms is how the tree grows), seeds, the
@@ -695,6 +700,11 @@ def check_resume(
         if arm in RACE_ARMS:
             compare(f"{arm} args", known["args"], list(RACE_ARMS[arm]))
             compare(f"{arm} workers", known["workers"], workers)
+            if known.get("cuda"):
+                # A CUDA build's first seat races FJ on the device it sees
+                # (#142): a resume that sees another, or none, runs another
+                # race.
+                compare(f"{arm} gpu", known.get("gpu"), gpu_device())
             if own is not None:
                 # A record from before the A/A control has no offset: 0.
                 compare(

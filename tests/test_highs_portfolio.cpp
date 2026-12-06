@@ -322,5 +322,14 @@ TEST_CASE("confine_gpu_arm leaves the long-lived GPU arm to the first MIP worker
     CHECK(arm(configs[4].options) == std::tuple{false, HighsInt{0}, false});
     CHECK(arm(configs[2].options) == std::tuple{false, HighsInt{0}, true});
     CHECK(configs[4].options.empty());
+    const bool gpu = heuristics::long_lived_gpu_default();
+    CHECK(configs[1].options.size() == (gpu ? 2U : 0U));
     CHECK(mip_concurrent::check_options(configs[1].options).has_value());
+    // The first MIP worker's own setting wins over what it is given.
+    std::vector<WorkerConfig> own(2);
+    own[0].options.push_back({.name = "mip_heuristic_fj_gpu", .value = "false"});
+    mip_concurrent::confine_gpu_arm(own);
+    CHECK(own[0].options.size() == (gpu ? 3U : 1U));
+    CHECK(arm(own[0].options) == std::tuple{std::get<0>(defaults), HighsInt{0}, false});
+    CHECK(own[1].options.empty());
 }
