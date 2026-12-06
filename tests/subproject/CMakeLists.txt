@@ -1,16 +1,14 @@
 # Configure-only check that mip-concurrent as a FetchContent subproject
 # defines its library targets and registers nothing else: no executable,
 # tests, lint or docs gates, bench tests, git hooks or wheel.  The build runs
-# it with FETCHCONTENT_SOURCE_DIR_MIP_CONCURRENT at this checkout and the
-# main tree's fetched mip-heuristics and HiGHS, so nothing is cloned or
-# compiled.
+# it over this checkout (MIP_CONCURRENT_SOURCE_DIR) and the main tree's
+# fetched mip-heuristics and HiGHS (their FETCHCONTENT_SOURCE_DIR_*), so
+# nothing is cloned or compiled.
 cmake_minimum_required(VERSION 3.25)
 project(mip_concurrent_subproject LANGUAGES C CXX)
 
 include(FetchContent)
-FetchContent_Declare(mip_concurrent
-    GIT_REPOSITORY https://github.com/spoorendonk/mip-concurrent.git
-    GIT_TAG main)
+FetchContent_Declare(mip_concurrent SOURCE_DIR "${MIP_CONCURRENT_SOURCE_DIR}")
 FetchContent_MakeAvailable(mip_concurrent)
 
 foreach(_target mip_concurrent::mip_concurrent mip_concurrent::race highs::highs)
@@ -30,6 +28,6 @@ endif()
 if(MIP_CONCURRENT_BUILD_TESTS OR MIP_CONCURRENT_INSTALL_GIT_HOOKS)
     message(FATAL_ERROR "subproject: tests or git hooks on by default")
 endif()
-if(DEFINED catch2_SOURCE_DIR)
+if(TARGET Catch2::Catch2)
     message(FATAL_ERROR "subproject: Catch2 fetched")
 endif()

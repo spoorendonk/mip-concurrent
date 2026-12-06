@@ -4,14 +4,19 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-# A CUDA build's HiGHS links the CUDA runtime's imported targets.
+# A CUDA build's HiGHS links the CUDA runtime's imported targets, from the
+# toolkit at CUDAToolkit_ROOT, else at CUDA_HOME as the build took it.
 if(@_package_cuda@)
+    if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDAToolkit_ROOT}
+       AND DEFINED ENV{CUDA_HOME})
+        set(CUDAToolkit_ROOT "$ENV{CUDA_HOME}")
+    endif()
     find_dependency(CUDAToolkit)
 endif()
-# The HiGHS from this prefix alone: another HiGHS on the caller's prefix path
-# would lack the patch and mip-heuristics' core, and clash with it at link.
-find_dependency(highs CONFIG PATHS "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/cmake/highs"
-                NO_DEFAULT_PATH)
+# The HiGHS installed beside this package alone: another HiGHS on the
+# caller's prefix path would lack the patch and mip-heuristics' core, and
+# clash with it at link.
+find_dependency(highs CONFIG PATHS "${CMAKE_CURRENT_LIST_DIR}/../highs" NO_DEFAULT_PATH)
 if(NOT TARGET highs::mip_heuristics_core)
     set(mip_concurrent_FOUND FALSE)
     set(mip_concurrent_NOT_FOUND_MESSAGE

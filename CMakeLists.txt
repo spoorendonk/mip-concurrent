@@ -9,6 +9,7 @@ if(NOT _version_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
 endif()
 project(mip-concurrent VERSION ${CMAKE_MATCH_1} LANGUAGES CXX)
 unset(_version_line)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/version.h)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -719,10 +720,13 @@ endif()
 # clone, no second HiGHS compile.
 if(NOT MIP_CONCURRENT_TSAN)
     set(_consumer_dir "${CMAKE_BINARY_DIR}/consumer")
+    # Every target with an install rule, since the install copies them all.
     set(_consumer_deps mip-concurrent mip_concurrent_highs)
-    if(TARGET highs-bin)
-        list(APPEND _consumer_deps highs-bin)
-    endif()
+    foreach(_target highs-bin highs_extras _core)
+        if(TARGET ${_target})
+            list(APPEND _consumer_deps ${_target})
+        endif()
+    endforeach()
     set(_tool_args
         -G "${CMAKE_GENERATOR}"
         "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
@@ -731,6 +735,20 @@ if(NOT MIP_CONCURRENT_TSAN)
         "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF)
+    # The flags and platform this tree was configured with, so the consumer
+    # links what it built.
+    foreach(_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS CMAKE_TOOLCHAIN_FILE
+            CMAKE_OSX_ARCHITECTURES CMAKE_OSX_SYSROOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        if(NOT "${${_var}}" STREQUAL "")
+            string(REPLACE ";" "$<SEMICOLON>" _value "${${_var}}")
+            list(APPEND _tool_args "-D${_var}=${_value}")
+        endif()
+    endforeach()
+    # The CUDA runtime the build linked: the package's config finds it from
+    # CUDAToolkit_ROOT, which FindCUDAToolkit reads and CUDA_HOME is not.
+    if(MIP_HEURISTICS_CUDA)
+        list(APPEND _tool_args "-DCUDAToolkit_ROOT=$ENV{CUDA_HOME}")
+    endif()
     add_custom_command(
         OUTPUT "${_consumer_dir}/consumer.stamp"
         COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --prefix "${_consumer_dir}/prefix"
@@ -742,35 +760,40 @@ if(NOT MIP_CONCURRENT_TSAN)
         DEPENDS ${_consumer_deps}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/CMakeLists.txt"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/solve_model.cpp"
-                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mip_concurrent-config.cmake.in"
+                "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config.cmake"
+                "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config-version.cmake"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/api.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/highs_api.h"
         COMMENT "Installing this tree and building the C++ consumer against it"
         VERBATIM)
     add_custom_target(mip_concurrent_consumer ALL DEPENDS "${_consumer_dir}/consumer.stamp")
     add_test(NAME cpp_consumer
-        COMMAND "${_consumer_dir}/build/solve_model" "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
-    set_tests_properties(cpp_consumer PROPERTIES LABELS consumer TIMEOUT 120
-        PASS_REGULAR_EXPRESSION "status optimal\nobjective 1201500\n")
+        COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=${_consumer_dir}/build/solve_model"
+                "-DMODEL=${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps" -DOBJECTIVE=1201500
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/run.cmake")
+    set_tests_properties(cpp_consumer PROPERTIES LABELS consumer TIMEOUT 120)
 
+    file(GLOB _subproject_deps CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*")
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/subproject/subproject.stamp"
         COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CMAKE_BINARY_DIR}/subproject/build"
         COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/subproject"
                 -B "${CMAKE_BINARY_DIR}/subproject/build" ${_tool_args}
-                "-DFETCHCONTENT_SOURCE_DIR_MIP_CONCURRENT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DMIP_CONCURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DFETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS=${mip_heuristics_SOURCE_DIR}"
                 "-DFETCHCONTENT_SOURCE_DIR_HIGHS=${highs_SOURCE_DIR}"
                 -DMIP_CONCURRENT_CUDA=OFF
         COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/subproject/subproject.stamp"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/subproject/CMakeLists.txt"
-                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" ${_subproject_deps}
         COMMENT "Configuring mip-concurrent as a FetchContent subproject"
         VERBATIM)
     add_custom_target(mip_concurrent_subproject ALL
         DEPENDS "${CMAKE_BINARY_DIR}/subproject/subproject.stamp")
     unset(_consumer_deps)
+    unset(_subproject_deps)
     unset(_tool_args)
+    unset(_value)
 endif()
 
 # docs/options.md carries `mip-concurrent --help` verbatim; the test fails
