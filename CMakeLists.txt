@@ -85,10 +85,11 @@ endif()
 # 13 or later (mip-heuristics' README: its suite is green on 13.1, and 13.0
 # fails CMake's nvcc check on glibc 2.42), and nvidia-smi listing a device
 # (mip-heuristics builds for arch `native` unless MIP_HEURISTICS_CUDA_
-# ARCHITECTURES names one).  That nvcc becomes CMAKE_CUDA_COMPILER unless one
-# is given, since CMake would otherwise take the first on PATH.  ON skips
-# these checks: mip-heuristics' cmake/FetchHiGHS fails at once without
-# CUDA_HOME, its bin/nvcc or a CUDA compiler, but checks no version.  Never
+# ARCHITECTURES names one), and CMake's CUDA compiler check passing on that
+# nvcc.  On, AUTO or ON, CUDA_HOME's nvcc is CMAKE_CUDA_COMPILER, since CMake
+# would otherwise take the first on PATH.  ON skips AUTO's checks:
+# mip-heuristics' cmake/FetchHiGHS fails at once without CUDA_HOME, its
+# bin/nvcc or a CUDA compiler, but checks no version and no GPU.  Never
 # for the wheel, which ships no CUDA runtime beside the module, nor under
 # TSan, whose -fsanitize=thread would reach nvcc.
 set(MIP_CONCURRENT_CUDA AUTO CACHE STRING
@@ -137,13 +138,27 @@ if(_cuda_mode STREQUAL "AUTO")
                 unset(_smi_rc)
             endif()
             if(NOT _cuda_gpu)
-                set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}, but nvidia-smi lists no GPU to build for; set MIP_HEURISTICS_CUDA_ARCHITECTURES and MIP_CONCURRENT_CUDA=ON to build anyway")
+                set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}, but nvidia-smi lists no GPU to build for; set MIP_HEURISTICS_CUDA_ARCHITECTURES to build anyway")
+            elseif(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+                # The version stands in for "nvcc works here"; CMake's own
+                # check settles it (13.0 on glibc 2.42, a host GCC newer than
+                # nvcc takes), caching the compiler it accepts.
+                set(ENV{CUDACXX} "${_nvcc}")
+                include(CheckLanguage)
+                check_language(CUDA)
+                unset(ENV{CUDACXX})
+                if(NOT CMAKE_CUDA_COMPILER)
+                    unset(CMAKE_CUDA_COMPILER CACHE)
+                    set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc} fails CMake's CUDA compiler check (a host compiler or glibc too new for it?)")
+                else()
+                    set(MIP_HEURISTICS_CUDA ON)
+                    set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}")
+                endif()
             else()
+                # A compiler given or cached: the check below matches it to
+                # CUDA_HOME's.
                 set(MIP_HEURISTICS_CUDA ON)
                 set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}")
-                if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
-                    set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "CUDA compiler")
-                endif()
             endif()
             unset(_cuda_release)
             unset(_cuda_gpu)
@@ -165,6 +180,53 @@ elseif(MIP_CONCURRENT_CUDA)
 else()
     set(MIP_HEURISTICS_CUDA OFF)
     set(_cuda_why "MIP_CONCURRENT_CUDA=OFF")
+endif()
+# One nvcc, CUDA_HOME's: HiGHS takes CUDA's headers and libraries from
+# CUDA_HOME, so a compiler from another toolkit (the first nvcc on PATH, or
+# one cached before CUDA_HOME moved) would build a mixed toolkit.
+if(MIP_HEURISTICS_CUDA AND EXISTS "$ENV{CUDA_HOME}/bin/nvcc")
+    set(_nvcc "$ENV{CUDA_HOME}/bin/nvcc")
+    if(DEFINED CMAKE_CUDA_COMPILER)
+        set(_cuda_given "${CMAKE_CUDA_COMPILER}")
+    elseif(DEFINED ENV{CUDACXX})
+        set(_cuda_given "$ENV{CUDACXX}")
+    else()
+        set(_cuda_given "${_nvcc}")
+        set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "CUDA compiler")
+    endif()
+    file(REAL_PATH "${_cuda_given}" _cuda_given_real)
+    file(REAL_PATH "${_nvcc}" _nvcc_real)
+    if(NOT _cuda_given_real STREQUAL _nvcc_real)
+        message(FATAL_ERROR "The CUDA compiler is ${_cuda_given}, but CUDA_HOME's is ${_nvcc}, and "
+            "HiGHS takes CUDA's headers and libraries from CUDA_HOME.  Point CUDA_HOME at that "
+            "compiler's toolkit, or configure a clean build directory.")
+    endif()
+    unset(_nvcc)
+    unset(_cuda_given)
+    unset(_cuda_given_real)
+    unset(_nvcc_real)
+endif()
+# The normal variable set above hides a cached MIP_HEURISTICS_CUDA (a -D of
+# mip-heuristics' own switch, or its option() in a tree configured before this
+# switch), so refuse one that says otherwise rather than ignore it.
+if(DEFINED CACHE{MIP_HEURISTICS_CUDA})
+    if("$CACHE{MIP_HEURISTICS_CUDA}")
+        set(_cuda_cached ON)
+    else()
+        set(_cuda_cached OFF)
+    endif()
+    if(MIP_HEURISTICS_CUDA)
+        set(_cuda_decided ON)
+    else()
+        set(_cuda_decided OFF)
+    endif()
+    if(NOT _cuda_cached STREQUAL _cuda_decided)
+        message(FATAL_ERROR "MIP_HEURISTICS_CUDA is ${_cuda_cached} in the cache, but MIP_CONCURRENT_CUDA "
+            "(${MIP_CONCURRENT_CUDA}) decided ${_cuda_decided}: ${_cuda_why}.  Choose with "
+            "MIP_CONCURRENT_CUDA and drop the other: -UMIP_HEURISTICS_CUDA.")
+    endif()
+    unset(_cuda_cached)
+    unset(_cuda_decided)
 endif()
 if(MIP_HEURISTICS_CUDA)
     message(STATUS "CUDA: on (${_cuda_why})")
