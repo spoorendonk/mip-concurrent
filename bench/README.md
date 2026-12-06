@@ -206,9 +206,9 @@ A race still loads the machine itself: at the default 8 workers, `stage1`'s 10 t
 
 ## The race's log
 
-`mip-concurrent` prints, after its per-worker table, the race's status, objective, dual bound, gap, `time` (seconds from the race's start) and winner, then its incumbent trace: one `incumbent <seconds since the race started> <objective> <worker>` line per improvement of the race's best objective by more than a 1e-9 relative margin (the same solution's objective recomputed by another worker is no improvement), the last one the reported objective up to that margin. The trace is recorded when the race's best improves, under a lock taken only then: with exchange, by the publisher whose publish the pool counts a new best; without exchange, by the HiGHS worker whose improving-solution callback reports a new incumbent. It is printed after the race, so recording it costs the workers nothing measurable.
+`mip-concurrent` prints, after its per-worker table, the race's status, objective, dual bound, gap, `time` (seconds from the race's start) and winner, then per-worker statistics (the table below), then its incumbent trace: one `incumbent <seconds since the race started> <objective> <worker>` line per improvement of the race's best objective by more than a 1e-9 relative margin (the same solution's objective recomputed by another worker is no improvement), the last one the reported objective up to that margin. The trace is recorded when the race's best improves, under a lock taken only then: with exchange, by the publisher whose publish the pool counts a new best; without exchange, by the HiGHS worker whose improving-solution callback reports a new incumbent. It is printed after the race, so recording it costs the workers nothing measurable.
 
-Every line after the per-worker table, in the order printed (`<worker>` is the worker's index in that table; a line marked *per HiGHS worker* is printed for each HiGHS seat only):
+Every line after the per-worker table, in the order printed (`<worker>` is the worker's index in that table; a line marked *per HiGHS worker* is printed for each HiGHS seat only). `overhead`, `repair` and `adopt` come grouped per worker (each worker's three, then the next worker's), as do `bounds` and `rootbounds`:
 
 | Line | Fields and meaning |
 |---|---|
@@ -217,8 +217,9 @@ Every line after the per-worker table, in the order printed (`<worker>` is the w
 | `setup <s>` | seconds from the race's start until its workers start |
 | `root LP <s \| none>` | seconds from the race's start until a root LP solution was published to the pool, `none` if none was |
 | `root LP race <off \| none \| ipx\|pdlp s>` | the side race of the root LP (`--root-lp-race`): off, no winner, or its winner and when |
-| `exchange`, `bound sharing` | whether workers shared solutions, and bounds (`on`, `off`, `on, integers only`, with `, every dual reduction confined` under `--confine-dual-reductions`) |
-| `winner` | the worker whose solution the race returned, `none` without one |
+| `exchange <on \| off>` | whether workers shared solutions |
+| `bound sharing <off \| on \| on, integers only>` | whether HiGHS seats shared bounds, followed by `, every dual reduction confined` under `--confine-dual-reductions` |
+| `winner <worker <i> (<seat>) \| none>` | the worker whose solution the race returned, and its seat's name; `none` without one |
 | `overhead <worker> <cutoff s> <import s> <run s>` | per HiGHS worker: seconds applying the pool's cutoffs and importing its solutions, beside its run time; zero without the exchange, and polls that find the pool unchanged (one atomic load each) are not timed |
 | `repair <worker> <repairs> <repaired> <s>` | per HiGHS worker: pooled solutions sent to the repair LP, those it reported feasible (imported or not: one no better than the incumbent, or failing the check after the LP, is rejected) and their seconds, part of the import seconds; zero without `--repair-imports` |
 | `adopt <worker> <s>` | per HiGHS worker: seconds HiGHS spent adopting the upper limit imports and cutoffs improved (propagation, reduced-cost fixing, the objective's cliques, pruning the node queue), in none of the seconds above |
@@ -233,7 +234,7 @@ Every line after the per-worker table, in the order printed (`<worker>` is the w
 | `root basis <worker> <taken \| own \| -> <iterations> <s>` | with `--root-lp-race`, per HiGHS worker that ran: whether its first root LP took the side race's basis (`-` when no root LP asked), that LP's simplex iterations, and seconds from the race's start until it was past its root (its root LP solution, or its end) |
 | `incumbent <s> <objective> <worker>` | the trace (above) |
 
-Before the trace, one `cpu <worker> <cpu seconds> <wall seconds>` line per worker, every kind: the CPU time its thread used (`CLOCK_THREAD_CPUTIME_ID`) and the wall-clock time it ran, both measured by the race around the worker's body, its setup included. The two come from different clocks, so they agree only to within their resolution: a thread with a CPU to itself shows them about equal, one that waited, or shared a CPU with another runnable thread, shows CPU well below wall. Two SMT siblings each show a full CPU, so pinning, not this line, is what keeps busy threads off shared cores.
+The `cpu <worker> <cpu seconds> <wall seconds>` lines, one per worker of every kind, give the CPU time its thread used (`CLOCK_THREAD_CPUTIME_ID`) and the wall-clock time it ran, both measured by the race around the worker's body, its setup included. The two come from different clocks, so they agree only to within their resolution: a thread with a CPU to itself shows them about equal, one that waited, or shared a CPU with another runnable thread, shows CPU well below wall. Two SMT siblings each show a full CPU, so pinning, not this line, is what keeps busy threads off shared cores.
 
 The time bases differ by the setup. The race's clock starts once the model is read and before the race builds its checked model, pool and heuristic model and starts its workers; that setup is charged to the race, in its trace times and its time limit. HiGHS's MIP timer starts after HiGHS's own setup. The difference is small next to 60 s but counts against the race.
 
