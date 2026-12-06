@@ -19,7 +19,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <expected>
-#include <latch>
 #include <mutex>
 #include <span>
 #include <stop_token>
@@ -140,37 +139,87 @@ TEST_CASE("a stop requested before solve starts no race", "[highs][api][race]") 
     CHECK(result.error() == "stopped before the race");
 }
 
-TEST_CASE("a stop requested from another thread ends the race", "[highs][api][race]") {
-    // dcmulti takes seconds per worker; the stop comes from another thread
-    // once the race has recorded its first incumbent.  A race that still
-    // proved optimality first reports it, so the check is one-sided: the
-    // point is that the caller's request reaches the race, which returns,
-    // and, under ThreadSanitizer, that it crosses threads without a race.
+TEST_CASE("a stop requested from another thread during the setup reaches the race",
+          "[highs][api][race]") {
+    // The memory guard's warning comes on the caller's thread before the race
+    // starts; another thread requests the stop from there, so the race's own
+    // stop, which only the caller's token sets, is requested by the time the
+    // setup checks it.  Without the forwarding the race would run.
+    Highs highs;
+    read_into(highs, kInstancesDir + "/flugpl.mps");
+    std::stop_source stop;
+    const Callbacks callbacks{.on_incumbent = {}, .on_log = [&](std::string_view) {
+                                  std::jthread([&stop] { stop.request_stop(); }).join();
+                              }};
+    Options options = small_race();
+    options.memory_limit_mb = 1e-3;
+    const auto result = mip_concurrent::solve(highs, options, stop.get_token(), callbacks);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == "stopped before the race");
+}
+
+TEST_CASE("a stop requested from another thread mid-race ends the race", "[highs][api][race]") {
+    // dcmulti's race takes hundreds of milliseconds to prove optimality
+    // after its first incumbent.  The worker that records that incumbent
+    // waits in `on_incumbent` until another thread's request has returned,
+    // so the race is stopped before it goes on, and only a proof each other
+    // worker completes before its next check of the stop could still end it.
+    // No time limit: a stop that never arrived would leave the race to its
+    // proof, which this test refuses.  Under ThreadSanitizer, the request
+    // crosses threads without a race.
     Highs highs;
     read_into(highs, kInstancesDir + "/dcmulti.mps");
     std::stop_source stop;
-    std::latch found(1);
-    std::atomic_flag counted;
-    const auto count_once = [&] {
-        if (!counted.test_and_set()) {
-            found.count_down();
-        }
-    };
-    const Callbacks callbacks{.on_incumbent = [&](const Incumbent&) { count_once(); },
+    std::atomic_flag requested;
+    const Callbacks callbacks{.on_incumbent =
+                                  [&](const Incumbent&) {
+                                      if (!requested.test_and_set()) {
+                                          std::jthread([&stop] { stop.request_stop(); }).join();
+                                      }
+                                  },
                               .on_log = {}};
-    std::jthread requester([&] {
-        found.wait();
-        stop.request_stop();
-    });
-    Options options = small_race();
-    // A hang guard only: a race that found nothing still releases the
-    // requester once it returns.
-    options.time_limit_s = 60.0;
-    const auto result = mip_concurrent::solve(highs, options, stop.get_token(), callbacks);
-    count_once();
-    requester.join();
+    const auto result = mip_concurrent::solve(highs, small_race(), stop.get_token(), callbacks);
     REQUIRE(result.has_value());
-    CHECK((result->status == RaceStatus::kInterrupted || result->status == RaceStatus::kOptimal));
+    CHECK(requested.test());
+    CHECK(result->status == RaceStatus::kInterrupted);
+}
+
+TEST_CASE("solve on a Highs with rows added since its model was passed", "[highs][api]") {
+    // `addRows` with more nonzeros than the matrix holds leaves it row-wise,
+    // which HiGHS fixes only at its next run.
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    const std::vector<double> lower{0.0, 0.0};
+    const std::vector<double> upper{3.0, 3.0};
+    REQUIRE(highs.addVars(2, lower.data(), upper.data()) == HighsStatus::kOk);
+    const std::vector<HighsInt> columns{0, 1};
+    const std::vector<double> costs{1.0, 1.0};
+    REQUIRE(highs.changeColsCost(2, columns.data(), costs.data()) == HighsStatus::kOk);
+    const std::vector<HighsVarType> integer{HighsVarType::kInteger, HighsVarType::kInteger};
+    REQUIRE(highs.changeColsIntegrality(2, columns.data(), integer.data()) == HighsStatus::kOk);
+    const std::vector<HighsInt> starts{0};
+    const std::vector<double> values{1.0, 1.0};
+    const double row_lower = 1.0;
+    const double row_upper = 2.0;
+    REQUIRE(highs.addRows(1, &row_lower, &row_upper, 2, starts.data(), columns.data(),
+                          values.data()) == HighsStatus::kOk);
+    REQUIRE_FALSE(highs.getModel().lp_.a_matrix_.isColwise());
+    const HighsModel before = highs.getModel();
+
+    // The portfolio's first ten entries hold its LocalMIP worker, whose
+    // model copy, unpresolved, refuses a row-wise matrix.
+    Options options = small_race();
+    options.threads = 10;
+    options.heuristics.local_search_presolve = false;
+    const auto result = mip_concurrent::solve(highs, options);
+    REQUIRE(result.has_value());
+    CHECK(result->status == RaceStatus::kOptimal);
+    CHECK(result->objective == Catch::Approx(1.0));
+    for (const mip_concurrent::WorkerRow& row : result->workers) {
+        INFO(row.seat << ": " << row.detail);
+        CHECK_THAT(row.detail, !Catch::Matchers::ContainsSubstring("column-wise"));
+    }
+    CHECK(highs.getModel() == before);
 }
 
 TEST_CASE("on_incumbent hears exactly the result's trace, in order", "[highs][api][race]") {
@@ -231,25 +280,29 @@ std::string captured_output(Run run) {
 TEST_CASE("on_log hears the setup's warnings, and nothing is written without it", "[highs][api]") {
     Highs highs;
     read_into(highs, kInstancesDir + "/flugpl.mps");
-    // So little memory that the guard drops threads: a warning either way,
-    // whether the race then runs or no HiGHS seat is left.
+    // So little memory that the guard keeps one thread of four and warns.
     Options options = small_race();
     options.memory_limit_mb = 1e-3;
     std::vector<std::string> logged;
     const Callbacks callbacks{.on_incumbent = {}, .on_log = [&](std::string_view message) {
                                   logged.emplace_back(message);
                               }};
-    // The race may run or find no HiGHS seat left; either way, it warned.
-    std::expected<Result, std::string> heard_result;
-    const std::string heard = captured_output(
-        [&] { heard_result = mip_concurrent::solve(highs, options, {}, callbacks); });
+    std::expected<Result, std::string> result;
+    const std::string heard =
+        captured_output([&] { result = mip_concurrent::solve(highs, options, {}, callbacks); });
     CHECK(heard.empty());
+    REQUIRE(result.has_value());
+    CHECK(result->workers.size() == 1);
     REQUIRE_FALSE(logged.empty());
     CHECK_THAT(logged.front(), Catch::Matchers::ContainsSubstring("threads fit"));
 
-    std::expected<Result, std::string> silent_result;
+    // The same warning without `on_log`, the race then stopped before it
+    // starts, so it is not run twice.
+    std::stop_source stop;
+    stop.request_stop();
+    std::expected<Result, std::string> stopped;
     const std::string silent =
-        captured_output([&] { silent_result = mip_concurrent::solve(highs, options); });
+        captured_output([&] { stopped = mip_concurrent::solve(highs, options, stop.get_token()); });
     CHECK(silent.empty());
-    CHECK(silent_result.has_value() == heard_result.has_value());
+    CHECK_FALSE(stopped.has_value());
 }

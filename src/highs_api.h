@@ -31,8 +31,8 @@ namespace mip_concurrent {
 // Races `model` with `options` until a worker proves optimality,
 // infeasibility or unboundedness, the race's gaps are met, its time limit
 // passes, or `stop` is requested from any thread.  The error, with nothing
-// run, is one of: options the command line would refuse (`validate`, the
-// error naming the flag), a model HiGHS refuses, or one with a quadratic
+// run, is one of: options the command line would refuse (the error naming
+// the flag), a model HiGHS refuses, or one with a quadratic
 // objective or no integer variables, an unusable `Options::config_path` or
 // `Options::log_dir`, no HiGHS seat among the threads, or a stop requested
 // before the race starts.  A race whose every HiGHS worker failed is a

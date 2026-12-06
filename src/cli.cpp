@@ -79,9 +79,8 @@ constexpr double kMaxBudget = 1e6;
 std::expected<void, std::string> check_budget(double budget, std::string_view arg, bool positive) {
     if (!std::isfinite(budget) || budget < 0.0 || (positive && budget == 0.0) ||
         budget > kMaxBudget) {
-        return std::unexpected(std::format("{} must be a number {} 0 and at most {:g}, got {:g}",
-                                           arg, positive ? "above" : "of at least", kMaxBudget,
-                                           budget));
+        return std::unexpected(std::format("{} must be a number {} 0 and at most {:g}, got {}", arg,
+                                           positive ? "above" : "of at least", kMaxBudget, budget));
     }
     return {};
 }
@@ -89,13 +88,13 @@ std::expected<void, std::string> check_budget(double budget, std::string_view ar
 // The ranges of `heuristics`' tunables, each named by its flag.
 std::expected<void, std::string> check_tunables(const HeuristicSettings& heuristics) {
     if (std::isnan(heuristics.lns_time_limit_s) || heuristics.lns_time_limit_s <= 0.0) {
-        return std::unexpected(std::format("--lns-time-limit must be a positive number, got {:g}",
+        return std::unexpected(std::format("--lns-time-limit must be a positive number, got {}",
                                            heuristics.lns_time_limit_s));
     }
     if (std::isnan(heuristics.lns_min_improve) || heuristics.lns_min_improve < 0.0 ||
         heuristics.lns_min_improve >= 1.0) {
         return std::unexpected(
-            std::format("--lns-min-improve must be a number of at least 0 and below 1, got {:g}",
+            std::format("--lns-min-improve must be a number of at least 0 and below 1, got {}",
                         heuristics.lns_min_improve));
     }
     for (const auto& [budget, arg, positive] :
@@ -110,7 +109,7 @@ std::expected<void, std::string> check_tunables(const HeuristicSettings& heurist
     if (!std::isfinite(heuristics.root_lp_race_min_nonzeros) ||
         heuristics.root_lp_race_min_nonzeros < 0.0) {
         return std::unexpected(
-            std::format("--root-lp-race-min-nonzeros must be a number of at least 0, got {:g}",
+            std::format("--root-lp-race-min-nonzeros must be a number of at least 0, got {}",
                         heuristics.root_lp_race_min_nonzeros));
     }
     return {};
@@ -197,7 +196,13 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         return set_number(cli.memory_limit_mb.emplace(), arg, value);
     }
     if (arg == "--seed") {
-        return set_number(cli.seed, arg, value);
+        // Its range in the syntax error too: an integer beyond `int` fails
+        // to parse rather than reaching `validate`.
+        if (!set_number(cli.seed, arg, value)) {
+            return std::unexpected(
+                std::format("--seed must be an integer from 0 to 2147483647, got '{}'", value));
+        }
+        return {};
     }
     if (arg == "--mip-rel-gap") {
         return set_number(cli.gaps.relative, arg, value);
@@ -301,15 +306,15 @@ std::expected<void, std::string> check_bound_switches(const Options& options) {
 std::expected<void, std::string> validate(const Options& options) {
     if (std::isnan(options.time_limit_s) || options.time_limit_s <= 0.0) {
         return std::unexpected(
-            std::format("--time-limit must be a positive number, got {:g}", options.time_limit_s));
+            std::format("--time-limit must be a positive number, got {}", options.time_limit_s));
     }
     if (options.seat_threads == 0) {
         return std::unexpected("--seat-threads must be an integer of at least 1, got 0");
     }
     if (options.memory_limit_mb &&
         (!std::isfinite(*options.memory_limit_mb) || *options.memory_limit_mb <= 0.0)) {
-        return std::unexpected(std::format(
-            "--memory-limit must be a positive number of MB, got {:g}", *options.memory_limit_mb));
+        return std::unexpected(std::format("--memory-limit must be a positive number of MB, got {}",
+                                           *options.memory_limit_mb));
     }
     if (options.seed < 0) {
         return std::unexpected(
@@ -319,7 +324,7 @@ std::expected<void, std::string> validate(const Options& options) {
                                    std::pair{options.gaps.absolute, "--mip-abs-gap"}}) {
         if (!std::isfinite(gap) || gap < 0.0) {
             return std::unexpected(
-                std::format("{} must be a non-negative number, got {:g}", arg, gap));
+                std::format("{} must be a non-negative number, got {}", arg, gap));
         }
     }
     if (auto checked = check_tunables(options.heuristics); !checked) {

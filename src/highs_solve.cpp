@@ -275,7 +275,16 @@ std::expected<Result, std::string> solve(const Highs& highs, const Options& opti
     if (auto raceable = check_raceable(model); !raceable) {
         return std::unexpected("the model " + raceable.error());
     }
-    auto solved = solve_race(model.lp_, options, std::move(stop), callbacks);
+    // HiGHS keeps a model column-wise only from `passModel` or a run on:
+    // rows added since leave it row-wise, which the race does not read.
+    auto solved = [&] {
+        if (model.lp_.a_matrix_.isColwise()) {
+            return solve_race(model.lp_, options, std::move(stop), callbacks);
+        }
+        HighsLp colwise = model.lp_;
+        colwise.a_matrix_.ensureColwise();
+        return solve_race(colwise, options, std::move(stop), callbacks);
+    }();
     if (!solved) {
         return std::unexpected(std::move(solved.error()));
     }

@@ -199,7 +199,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     // Off, the workers only published to the pool: their import counts
     // above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
-    // `reconcile` refuses kAll without bound sharing.
+    // `validate` refuses kAll without bound sharing.
     std::println("bound sharing {}{}", bound_sharing_name(bound_sharing),
                  confinement == mip_concurrent::DualConfinement::kAll
                      ? ", every dual reduction confined"

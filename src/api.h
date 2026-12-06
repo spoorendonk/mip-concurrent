@@ -27,21 +27,20 @@ struct GapLimits {
 };
 
 // Which variable bounds the HiGHS workers share through the race's bound
-// pool: none (Stage 4's ablation), the integer columns' only (Stage 4's
-// default), or every column's, exactly, as SCIP shares them (the default,
-// mip-concurrent #43, #63).
+// pool: none, the integer columns' only, or every column's, exactly, as SCIP
+// shares them (the default).
 enum class BoundSharing : std::uint8_t { kOff, kIntegers, kAll };
 
 // What a race sharing bounds confines to its dual worker besides symmetry
-// handling (#46): only the strong dual reductions, which keep only some
-// optimal solutions, as SCIP's concurrent solver confines them (the
-// default; the weak ones keep every optimum, so every seat may run them and
-// its bounds still keep every optimum the dual worker keeps), or every dual presolve
-// reduction (Stage 4's original confinement, `--confine-dual-reductions`).
+// handling: only the strong dual reductions, which keep only some optimal
+// solutions, as SCIP's concurrent solver confines them (the default; the
+// weak ones keep every optimum, so every seat may run them and its bounds
+// still keep every optimum the dual worker keeps), or every dual presolve
+// reduction (`--confine-dual-reductions`).
 enum class DualConfinement : std::uint8_t { kAll, kStrong };
 
-// The point a stalled LocalMIP search restarts from (mip-concurrent #83,
-// mip-heuristics' `RestartPoint`).  Its base is the worker's restart point
+// The point a stalled LocalMIP search restarts from (mip-heuristics'
+// `RestartPoint`).  Its base is the worker's restart point
 // from the race's pool (the best, or with `crossover_restarts` a draw).
 // `kDefault`: the base perturbed, or while the race's pool gives none a draw
 // from LocalMIP's own pool, perturbed.  `kBest`: the base unperturbed,
@@ -58,46 +57,39 @@ enum class HeuristicRestart : std::uint8_t { kDefault, kBest, kHybrid };
 enum class RootLpRace : std::uint8_t { kOff, kOn, kAuto };
 
 // The LNS, LocalMIP and FJ workers' tunables, race-wide; the command line
-// sets them.  The defaults were not tuned on held-out instances: the LNS
-// limit was chosen on the smoke list, and the four budgets are
-// mip-heuristics' presolve defaults at the pinned commit (its
-// `mip_heuristic_<name>_effort` and `_patience` options), which the adapter's
-// tests pin.  bench/README.md says how they are to be tuned.
+// sets them.  The four budgets default to mip-heuristics' presolve defaults
+// (its `mip_heuristic_<name>_effort` and `_patience` options).
 struct HeuristicSettings {
-    // mip-concurrent #97: the side race of the root LP (IPX and PDLP on the
-    // original LP relaxation, the first optimal basis handed to every HiGHS
-    // seat's first root LP).  `kAuto` starts it when the original model has
-    // at least `root_lp_race_min_nonzeros` nonzeros.  Off until measured;
-    // the threshold is provisional until the tuning list sets it (#98).
+    // The side race of the root LP: IPX and PDLP on the original LP
+    // relaxation, the first optimal basis handed to every HiGHS seat's first
+    // root LP.  `kAuto` starts it when the original model has at least
+    // `root_lp_race_min_nonzeros` nonzeros.
     RootLpRace root_lp_race = RootLpRace::kOff;
     double root_lp_race_min_nonzeros = 1e5;
     // One LNS neighbourhood's sub-solve time limit, in seconds; infinity is
     // none, leaving its node limit alone.  Not SCIP's: a sub-SCIP gets
     // whatever is left of the main solve's time, so SCIP has no
-    // per-neighbourhood limit.  A separate HiGHS can spend long in presolve
-    // or the root LP before its node limit means anything, so one
-    // neighbourhood is held to a twelfth of the 60 s smoke race.
+    // per-neighbourhood limit, but a separate HiGHS can spend long in
+    // presolve or the root LP before its node limit means anything.
     double lns_time_limit_s = 5.0;
-    // mip-concurrent #50.  `lns_min_improve`: the share of the gap between
-    // the pool's best and the race's dual bound a neighbourhood must close,
-    // in [0, 1); SCIP ALNS's `minimprove` 0.01 by default.  `lns_pool_bounds`:
-    // a neighbourhood's bounds are clamped to the bound pool's, as SCIP's
+    // `lns_min_improve`: the share of the gap between the pool's best and
+    // the race's dual bound a neighbourhood must close, in [0, 1); SCIP
+    // ALNS's `minimprove` 0.01 by default.  `lns_pool_bounds`: a
+    // neighbourhood's bounds are clamped to the bound pool's, as SCIP's
     // sub-SCIP starts from the main SCIP's global bounds; nothing without
     // bound sharing.  `lns_live_cutoff`: the sub-solve follows the pool's
     // best as its cutoff while it runs, not only at its start; not SCIP's,
-    // so off.  The workstation run decides whether the defaults stay.
+    // so off.
     double lns_min_improve = 0.01;
     bool lns_live_cutoff = false;
     bool lns_pool_bounds = true;
-    // mip-concurrent #54, an extension beyond the paper: the LNS bandit also
-    // chooses SCIP ALNS's RINS (around the root LP solution one HiGHS seat
-    // publishes) and local branching.  Off until measured (#77).
+    // An extension beyond the paper: the LNS bandit also chooses SCIP
+    // ALNS's RINS (around the root LP solution one HiGHS seat publishes) and
+    // local branching.
     bool lns_extended_operators = false;
-    // mip-concurrent #69: the LocalMIP and FJ workers search the model
-    // minimally presolved (`HeuristicModel`), as the paper's local search
-    // does; off, the original model as it is.
+    // The LocalMIP and FJ workers search the model minimally presolved, as
+    // the paper's local search does; off, the original model as it is.
     bool local_search_presolve = true;
-    // mip-concurrent #52, both the paper's (section 2.3) by default.
     // `crossover_restarts`: a stalled LocalMIP or FJ search restarts from a
     // crossover of pooled solutions or a pooled copy drawn towards the better
     // ones, not from the pool's best alone.  `lns_least_violated_start`:
@@ -106,7 +98,7 @@ struct HeuristicSettings {
     // pool's first solution.
     bool crossover_restarts = false;
     bool lns_least_violated_start = true;
-    // mip-concurrent #83, mip-heuristics' defaults: what a stalled LocalMIP
+    // mip-heuristics' defaults: what a stalled LocalMIP
     // search restarts from, and `local_mip_restart_weights`, which starts a
     // restarted LocalMIP search's weights, with probability one half, at
     // draws from {1, 2} instead of 1 (CP-SAT's restart weight draw).
@@ -131,8 +123,8 @@ struct HeuristicSettings {
 // The race's options: every flag of the `mip-concurrent` command line but
 // the model and `--help`, each with the command line's default, so a
 // default-constructed `Options` runs the race `mip-concurrent <model>` runs.
-// The command line's parser fills one (`CliArgs`); `docs/options.md` has
-// what each flag does.
+// The command line's parser fills one; its options page has what each flag
+// does.
 struct Options {
     // `--time-limit`: the race's wall-clock limit in seconds, its setup
     // included; infinity is none.
