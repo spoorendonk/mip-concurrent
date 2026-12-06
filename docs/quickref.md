@@ -8,10 +8,9 @@ brew install cmake ccache coreutils
 
 # Build the command-line solver (fetches mip-heuristics and HiGHS; a C++23 compiler and CMake 3.25+).
 git clone https://github.com/spoorendonk/mip-concurrent && cd mip-concurrent
-# GPU (Linux, NVIDIA): with a CUDA 13 toolkit and CUDA_HOME exported, configure builds
-# mip-heuristics' GPU heuristics in, and says so ("CUDA: on"); -DMIP_CONCURRENT_CUDA=OFF
-# builds without them, =ON fails when no toolkit is usable.
-export CUDA_HOME=/usr/local/cuda
+# GPU (Linux, NVIDIA GPU, CUDA 13 toolkit) only: export CUDA_HOME=/usr/local/cuda first,
+# and configure builds mip-heuristics' GPU heuristics in, saying so ("CUDA: on");
+# -DMIP_CONCURRENT_CUDA=OFF builds without them, =ON fails when no toolkit is usable.
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_BUILD_TESTS=OFF
 cmake --build build -j"$(nproc)"
 

@@ -79,13 +79,20 @@ if(MIP_CONCURRENT_TSAN)
 endif()
 
 # CUDA: builds the fetched mip-heuristics with MIP_HEURISTICS_CUDA, its GPU
-# paths (the GPU FJ race, Scylla's GPU PDLP).  AUTO turns it on when a toolkit
-# mip-heuristics accepts is there: CUDA_HOME set (HiGHS's FindCUDAConf reads
-# it), its nvcc present and CUDA 13 or later; mip-heuristics' cmake/FetchHiGHS
-# checks the same, fatally, so ON with no usable toolkit fails there.  Never
-# for the wheel, which ships no CUDA runtime beside the module.
+# paths (the GPU FJ race, Scylla's GPU PDLP).  AUTO turns it on when the
+# toolkit is one mip-heuristics is known to build with and there is a GPU to
+# build for: CUDA_HOME set (HiGHS's FindCUDAConf reads it), its bin/nvcc CUDA
+# 13 or later (mip-heuristics' README: its suite is green on 13.1, and 13.0
+# fails CMake's nvcc check on glibc 2.42), and nvidia-smi listing a device
+# (mip-heuristics builds for arch `native` unless MIP_HEURISTICS_CUDA_
+# ARCHITECTURES names one).  That nvcc becomes CMAKE_CUDA_COMPILER unless one
+# is given, since CMake would otherwise take the first on PATH.  ON skips
+# these checks: mip-heuristics' cmake/FetchHiGHS fails at once without
+# CUDA_HOME, its bin/nvcc or a CUDA compiler, but checks no version.  Never
+# for the wheel, which ships no CUDA runtime beside the module, nor under
+# TSan, whose -fsanitize=thread would reach nvcc.
 set(MIP_CONCURRENT_CUDA AUTO CACHE STRING
-    "Build mip-heuristics with CUDA: AUTO (when a CUDA 13 toolkit is usable), ON or OFF")
+    "Build mip-heuristics with CUDA: AUTO (when a CUDA 13 toolkit and a GPU are there), ON or OFF")
 set_property(CACHE MIP_CONCURRENT_CUDA PROPERTY STRINGS AUTO ON OFF)
 string(TOUPPER "${MIP_CONCURRENT_CUDA}" _cuda_mode)
 if(NOT _cuda_mode MATCHES "^(AUTO|ON|OFF|TRUE|FALSE|YES|NO|1|0)$")
@@ -96,6 +103,8 @@ if(_cuda_mode STREQUAL "AUTO")
     set(_nvcc "$ENV{CUDA_HOME}/bin/nvcc")
     if(MIP_CONCURRENT_PYTHON)
         set(_cuda_why "the Python module is CPU-only")
+    elseif(MIP_CONCURRENT_TSAN)
+        set(_cuda_why "MIP_CONCURRENT_TSAN is on, and nvcc takes no -fsanitize=thread")
     elseif(NOT DEFINED ENV{CUDA_HOME})
         find_program(_nvcc_on_path nvcc)
         if(_nvcc_on_path)
@@ -115,8 +124,29 @@ if(_cuda_mode STREQUAL "AUTO")
         elseif(CMAKE_MATCH_1 LESS 13)
             set(_cuda_why "${_nvcc} is CUDA ${CMAKE_MATCH_1}.${CMAKE_MATCH_2}; mip-heuristics needs 13 or later")
         else()
-            set(MIP_HEURISTICS_CUDA ON)
-            set(_cuda_why "CUDA ${CMAKE_MATCH_1}.${CMAKE_MATCH_2} at ${_nvcc}")
+            set(_cuda_release "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+            set(_cuda_gpu TRUE)
+            if(NOT DEFINED MIP_HEURISTICS_CUDA_ARCHITECTURES
+                    OR MIP_HEURISTICS_CUDA_ARCHITECTURES STREQUAL "native")
+                execute_process(COMMAND nvidia-smi -L
+                    OUTPUT_VARIABLE _smi_out RESULT_VARIABLE _smi_rc ERROR_QUIET)
+                if(NOT _smi_rc EQUAL 0 OR NOT _smi_out MATCHES "GPU [0-9]+:")
+                    set(_cuda_gpu FALSE)
+                endif()
+                unset(_smi_out)
+                unset(_smi_rc)
+            endif()
+            if(NOT _cuda_gpu)
+                set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}, but nvidia-smi lists no GPU to build for; set MIP_HEURISTICS_CUDA_ARCHITECTURES and MIP_CONCURRENT_CUDA=ON to build anyway")
+            else()
+                set(MIP_HEURISTICS_CUDA ON)
+                set(_cuda_why "CUDA ${_cuda_release} at ${_nvcc}")
+                if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+                    set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "CUDA compiler")
+                endif()
+            endif()
+            unset(_cuda_release)
+            unset(_cuda_gpu)
         endif()
         unset(_nvcc_out)
         unset(_nvcc_rc)
@@ -126,6 +156,9 @@ if(_cuda_mode STREQUAL "AUTO")
 elseif(MIP_CONCURRENT_CUDA)
     if(MIP_CONCURRENT_PYTHON)
         message(FATAL_ERROR "MIP_CONCURRENT_CUDA=ON with MIP_CONCURRENT_PYTHON: the module is CPU-only.")
+    endif()
+    if(MIP_CONCURRENT_TSAN)
+        message(FATAL_ERROR "MIP_CONCURRENT_CUDA=ON with MIP_CONCURRENT_TSAN: nvcc takes no -fsanitize=thread.")
     endif()
     set(MIP_HEURISTICS_CUDA ON)
     set(_cuda_why "MIP_CONCURRENT_CUDA=ON")
