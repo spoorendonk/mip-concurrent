@@ -233,6 +233,13 @@ if(MIP_HEURISTICS_CUDA)
 else()
     message(STATUS "CUDA: off (${_cuda_why})")
 endif()
+# What was decided, for bench/stages.py's manifest (a CUDA build's first seat
+# runs the long-lived GPU arm where a device is visible).
+if(MIP_HEURISTICS_CUDA)
+    set(MIP_CONCURRENT_CUDA_BUILD ON CACHE INTERNAL "mip-heuristics built with CUDA")
+else()
+    set(MIP_CONCURRENT_CUDA_BUILD OFF CACHE INTERNAL "mip-heuristics built with CUDA")
+endif()
 unset(_cuda_mode)
 unset(_cuda_why)
 

@@ -428,6 +428,49 @@ def build_checkout(build_dir: str) -> dict[str, object]:
     die(f"no CMakeCache.txt naming its source in {build_dir}")
 
 
+def build_cuda(build_dir: str) -> bool:
+    """Whether a configured build built mip-heuristics with CUDA (the root
+    CMakeLists.txt's MIP_CONCURRENT_CUDA_BUILD); a build from before the
+    switch never did."""
+    with (
+        contextlib.suppress(OSError),
+        open(os.path.join(build_dir, "CMakeCache.txt")) as f,
+    ):
+        for ln in f:
+            if ln.startswith("MIP_CONCURRENT_CUDA_BUILD:INTERNAL="):
+                return ln.split("=", 1)[1].strip() == "ON"
+    return False
+
+
+def gpu_device() -> str | None:
+    """The GPU CUDA would give a process started here, by nvidia-smi's name
+    for it, honouring CUDA_VISIBLE_DEVICES (its first entry; a UUID is kept
+    as is); None when there is none or the variable hides every device."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    first = None if visible is None else visible.split(",")[0].strip()
+    if first is not None and (not first or first.startswith("-")):
+        return None
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    names = dict(
+        (i.strip(), n.strip())
+        for i, n in (ln.split(",", 1) for ln in out.splitlines() if "," in ln)
+    )
+    if not names:
+        return None
+    if first is None:
+        return next(iter(names.values()))
+    return names.get(first, first if not first.isdigit() else None)
+
+
 def built_binary(build_dir: str, arm: str) -> str:
     """The binary a configured build provides for a new `arm`."""
     if arm == "all":
@@ -775,6 +818,10 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
             "root_lp_threads": root_lp_threads(arm),
             "mip_heuristics": build["mip_heuristics"],
             "mip_concurrent": build["mip_concurrent"],
+            # A CUDA build's first seat runs the long-lived GPU arm where a
+            # device is visible (mip-concurrent #139).
+            "cuda": build["cuda"],
+            "gpu": gpu_device() if build["cuda"] else None,
         }
     else:
         record["threads"] = highs_threads(workers)
@@ -1099,6 +1146,7 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         "mip_concurrent": build_checkout(args.build_dir)
         if any(a in RACE_ARMS for a in built)
         else None,
+        "cuda": build_cuda(args.build_dir) if built else False,
     }
     staged = {
         a: staged_path(harness, a, b) if a in new else b for a, b in binaries.items()
@@ -1585,6 +1633,16 @@ def declared_busy(records: dict, arm: str) -> str:
     return f"{busy}+{burst}" if burst else str(busy)
 
 
+def declared_gpu(records: dict, arm: str) -> str | None:
+    """Whether an arm ran on a GPU: a race arm whose manifest record names a
+    device (a CUDA build's first seat runs the long-lived GPU arm, #139),
+    `vanilla` never; None for `all`, whose GPU use mip-heuristics' own
+    harness reports."""
+    if arm in RACE_ARMS:
+        return "GPU" if (records.get(arm) or {}).get("gpu") else "CPU"
+    return "CPU" if arm == "vanilla" else None
+
+
 def cmd_measure(args: argparse.Namespace) -> None:
     """`stages.py measure`, the wrapper `run` puts round each harness process:
     run the command to its end, record the CPU seconds (user + system) it and
@@ -2035,6 +2093,7 @@ def print_paired(
     pairs: list[tuple[str, str]],
     instances: list[str],
     busy: dict[str, str],
+    gpu: dict[str, str | None],
 ) -> None:
     """Each pair's paired per-instance log-ratio of the primal integral.
 
@@ -2046,7 +2105,8 @@ def print_paired(
     an arm cannot gain by losing its bad runs unseen.  `paired` gives the
     ratio, its t_{n-1} interval and p, the median ratio and the sign test.
     A pair whose arms keep different numbers of threads busy is labelled
-    with both: its difference includes the CPU each arm had.
+    with both: its difference includes the CPU each arm had; likewise a
+    pair of which one arm ran on a GPU and the other did not.
     """
     shift = ar.MIPFEAS_SHIFT
     rows, per_instance = [], {}
@@ -2076,6 +2136,8 @@ def print_paired(
             verdict += ", unequal seeds"
         if busy[a] != busy[b]:
             verdict += f", busy threads {busy[a]}/{busy[b]}"
+        if gpu[a] and gpu[b] and gpu[a] != gpu[b]:
+            verdict += f", {gpu[a]}/{gpu[b]}"
         span = f"{min(seeds)}" + (f"-{max(seeds)}" if max(seeds) > min(seeds) else "")
         rows.append(
             f"| {label} | {st.n} | {span} | {st.ratio:.3f} "
@@ -2096,7 +2158,8 @@ def print_paired(
         "  Verdict: better or worse when the interval excludes 1, else undecided;"
         " `unequal seeds`: the arms ran different seeds on some instance (a failed"
         " or missing run), compared on the common ones; `busy threads A/B`: the"
-        " arms keep A and B threads busy (see Busy threads).  An A/A pair runs one"
+        " arms keep A and B threads busy (see Busy threads); `GPU/CPU`: one arm ran"
+        " on a GPU (a CUDA build's long-lived GPU arm), the other did not.  An A/A pair runs one"
         " binary under two labels at different seeds: its interval is the noise.\n"
     )
     print(
@@ -2238,6 +2301,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     # What each arm ran, from the manifest of a tree `run` made.
     records = manifest.get("arms", {})
     busy = {a: declared_busy(records, a) for a in arms}
+    gpu = {a: declared_gpu(records, a) for a in arms}
     print_paired(
         ar,
         results,
@@ -2245,10 +2309,13 @@ def cmd_report(args: argparse.Namespace) -> None:
         pairs,
         instances,
         busy,
+        gpu,
     )
     if records:
         print("\n### Binaries\n")
-        print("| arm | binary sha256 | built from | busy threads |\n|---|---|---|---|")
+        print(
+            "| arm | binary sha256 | built from | busy threads | GPU |\n|---|---|---|---|---|"
+        )
         for a in arms:
             rec = records.get(a)
             if rec is None:
@@ -2262,7 +2329,10 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = f"mip-heuristics {rec['mip_heuristics'][:12]}"
             else:
                 origin = rec["binary"]
-            print(f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} |")
+            print(
+                f"| {a} | {rec['sha256'][:12]} | {origin} | {busy[a]} "
+                f"| {rec.get('gpu') or '-'} |"
+            )
     if manifest:
         print_hardware(manifest)
     print_busy(output, arms, instances, busy, bool(manifest))

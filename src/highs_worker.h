@@ -141,6 +141,17 @@ void drop_seat_local_search(std::span<WorkerConfig> configs);
 // Every other worker is left alone.
 void use_dfs_seats(std::span<WorkerConfig> configs);
 
+// Gives mip-heuristics' long-lived GPU arm to one seat.  A CUDA build's HiGHS
+// turns it on by default where CUDA finds a device: a GPU FJ race beside the
+// whole solve, and two CPU threads of long-lived heuristics.  Every worker
+// starts from the CPU defaults (`cpu_long_lived`); where the build's defaults
+// are the GPU ones (`heuristics::long_lived_gpu_default`), the first MIP
+// worker of `configs` gets the race back (`mip_heuristic_long_lived` and
+// `mip_heuristic_fj_gpu` true) without the CPU threads (`_threads` stays 0).
+// Prepended to its options, so a seat's or a config's own setting wins.
+// Every race runs it; a build or host without a device changes nothing by it.
+void confine_gpu_arm(std::span<WorkerConfig> configs);
+
 // Solves a copy of `model` with one HiGHS instance on the calling thread and
 // `config.threads` - 1 more of its own (HiGHS's parallel tree search above
 // one thread, joined before it returns), until it finishes, `stop` is

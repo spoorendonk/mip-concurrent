@@ -6,6 +6,7 @@
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_portfolio.h"
+#include "highs_run.h"
 #include "highs_worker.h"
 #include "instances.h"
 #include "portfolio.h"
@@ -17,8 +18,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -279,4 +282,45 @@ TEST_CASE("check_portfolio checks every seat, not only the first K", "[portfolio
     // A portfolio without seats.
     CHECK_FALSE(check("threads = 4\n"));
     CHECK(check("presolve = off\n"));
+}
+
+TEST_CASE("confine_gpu_arm leaves the long-lived GPU arm to the first MIP worker",
+          "[highs][portfolio]") {
+    std::vector<WorkerConfig> configs(5);
+    configs[0].kind = WorkerKind::kLocalMip;
+    configs[2].options.push_back({.name = "mip_heuristic_fj_gpu", .value = "true"});
+    configs[3].kind = WorkerKind::kLns;
+    mip_concurrent::confine_gpu_arm(configs);
+    CHECK(configs[0].options.empty());
+    CHECK(configs[3].options.empty());
+    // A worker's long-lived switch, slot threads and GPU race, as its options
+    // leave them in the linked HiGHS, from the CPU defaults every worker
+    // starts from (`cpu_long_lived`), or from the build's with `build`.
+    const auto arm = [](std::span<const OptionSetting> options, bool build = false) {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        if (!build) {
+            mip_concurrent::cpu_long_lived(highs).value();
+        }
+        for (const OptionSetting& option : options) {
+            REQUIRE(highs.setOptionValue(option.name, option.value) == HighsStatus::kOk);
+        }
+        bool long_lived = false;
+        HighsInt threads = -1;
+        bool fj_gpu = false;
+        REQUIRE(highs.getOptionValue("mip_heuristic_long_lived", long_lived) == HighsStatus::kOk);
+        REQUIRE(highs.getOptionValue("mip_heuristic_long_lived_threads", threads) ==
+                HighsStatus::kOk);
+        REQUIRE(highs.getOptionValue("mip_heuristic_fj_gpu", fj_gpu) == HighsStatus::kOk);
+        return std::tuple{long_lived, threads, fj_gpu};
+    };
+    const auto defaults = arm({}, true);
+    // The first MIP worker keeps the build's defaults, less the CPU threads.
+    CHECK(arm(configs[1].options) ==
+          std::tuple{std::get<0>(defaults), HighsInt{0}, std::get<2>(defaults)});
+    // Every other one runs none of it, unless its own options say otherwise.
+    CHECK(arm(configs[4].options) == std::tuple{false, HighsInt{0}, false});
+    CHECK(arm(configs[2].options) == std::tuple{false, HighsInt{0}, true});
+    CHECK(configs[4].options.empty());
+    CHECK(mip_concurrent::check_options(configs[1].options).has_value());
 }

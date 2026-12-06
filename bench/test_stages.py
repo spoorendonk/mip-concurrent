@@ -1117,6 +1117,29 @@ class Hardware(unittest.TestCase):
                 busy({"vanilla": vanilla_rec}, "vanilla"), "1", vanilla_rec
             )
 
+    def test_gpu(self) -> None:
+        # A race arm ran on a GPU when its record names a device; a record
+        # from before mip-concurrent #142 names none; `all`'s is unknown here.
+        gpu = stages_py.declared_gpu
+        self.assertEqual(gpu({"stage4": {"cuda": True, "gpu": "RTX"}}, "stage4"), "GPU")
+        self.assertEqual(gpu({"stage4": {"cuda": True, "gpu": None}}, "stage4"), "CPU")
+        self.assertEqual(gpu({"stage4": {"busy_threads": 16}}, "stage4"), "CPU")
+        self.assertEqual(gpu({}, "vanilla"), "CPU")
+        self.assertIsNone(gpu({}, "all"))
+        # The build says whether it is a CUDA one; a build from before the
+        # switch is not.
+        with tempfile.TemporaryDirectory() as build:
+            self.assertFalse(stages_py.build_cuda(build))
+            cache = os.path.join(build, "CMakeCache.txt")
+            for value, cuda in (("ON", True), ("OFF", False)):
+                with open(cache, "w") as f:
+                    f.write(f"MIP_CONCURRENT_CUDA_BUILD:INTERNAL={value}\n")
+                self.assertEqual(stages_py.build_cuda(build), cuda)
+        # CUDA_VISIBLE_DEVICES hiding every device leaves none, whatever the host.
+        for hidden in ("", "-1"):
+            with unittest.mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": hidden}):
+                self.assertIsNone(stages_py.gpu_device())
+
 
 class RootLp(unittest.TestCase):
     def setUp(self) -> None:

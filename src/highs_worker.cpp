@@ -19,6 +19,7 @@
 #include "rng.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -73,7 +74,7 @@ std::expected<void, std::string> apply_options(Highs& highs,
 // parallelism off at one thread and HiGHS's choice above it (its parallel
 // tree search, #118).  The optimality gaps are the race's, the same for
 // every worker.  mip-heuristics' long-lived arm is off unless the config's
-// options turn it on (`cpu_long_lived`).
+// options turn it on (`cpu_long_lived`; `confine_gpu_arm` does for one seat).
 std::expected<void, std::string> configure(Highs& highs, const WorkerConfig& config,
                                            const GapLimits& gaps) {
     const auto threads = static_cast<HighsInt>(config.threads);
@@ -353,6 +354,19 @@ void use_dfs_seats(std::span<WorkerConfig> configs) {
     }
 }
 
+void confine_gpu_arm(std::span<WorkerConfig> configs) {
+    if (!heuristics::long_lived_gpu_default()) {
+        return;
+    }
+    const auto first = std::ranges::find(configs, WorkerKind::kMip, &WorkerConfig::kind);
+    if (first == configs.end()) {
+        return;
+    }
+    const std::array<OptionSetting, 2> arm{{{.name = "mip_heuristic_long_lived", .value = "true"},
+                                            {.name = "mip_heuristic_fj_gpu", .value = "true"}}};
+    first->options.insert(first->options.begin(), arm.begin(), arm.end());
+}
+
 namespace {
 
 // A seat's side of the side race (#97), with its row order; null without one.
@@ -577,6 +591,7 @@ std::vector<double> mip_tolerances(std::span<const WorkerConfig> configs,
 std::vector<WorkerConfig> race_configs(std::span<const WorkerConfig> configs, bool share_bounds,
                                        DualConfinement confinement) {
     std::vector<WorkerConfig> race(configs.begin(), configs.end());
+    confine_gpu_arm(race);
     if (share_bounds) {
         const auto exporting_dual = std::ranges::count_if(race, [](const WorkerConfig& config) {
             return config.kind == WorkerKind::kMip && config.dual_worker && config.exports_bounds;
