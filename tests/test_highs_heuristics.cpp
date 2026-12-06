@@ -200,9 +200,12 @@ TEST_CASE("an FJ worker that does not read the pool hands over on its own soluti
     // effort) gives a cap of one unit, so an attempt finds at most once; the
     // hand-over is polled every other attempt, so at most one more attempt
     // runs after FJ's first find.  At the default cap FJ can find any number
-    // of times before the hand-over.  The one outcome assumed: LocalMIP
-    // improves twice on egout from FJ's point, far above egout's optimum; a
-    // pin that broke that would show as a hang, at ctest's timeout.
+    // of times before the hand-over.  Two outcomes assumed, either of which a
+    // pin could break, showing as a hang at ctest's timeout: FJ finds within
+    // one callback period of a fresh start (the tiny effort clamps its
+    // patience too, so a worker that has not found by its first callback is
+    // rebuilt), and LocalMIP improves twice on egout from FJ's point, far
+    // above egout's optimum.
     Race race(read(kInstancesDir + "/egout.mps"));
     WorkerConfig config = heuristic(WorkerKind::kFj);
     config.reads_pool = false;
@@ -293,12 +296,11 @@ private:
 }  // namespace
 
 // The race's own FJ hands FJ each equality row as HiGHS's
-// `mip_heuristic_fj_native_equal` has it, as the seats' presolve and
-// long-lived FJ do, not as the core's own default (the split): the FJ
-// worker at the option's default, so a pin that moves it moves the worker,
-// and a seat's local search at the seat's own option.
-TEST_CASE("the race's FJ takes equality rows as mip-heuristics' option default",
-          "[heuristics][race]") {
+// `mip_heuristic_fj_native_equal` has it, not as the core's own default
+// (the split): the FJ worker, which takes no seat options, at the option's
+// default, so a pin that moves the default moves the worker; a seat's local
+// search at the seat's own option, as its presolve and long-lived FJ.
+TEST_CASE("the race's FJ takes equality rows as HiGHS's FJ option has them", "[heuristics][race]") {
     // min x + y  s.t.  x + y = 3,  x, y integer in [0, 5]: one equality row.
     const HighsLp lp = two_integer_mip(ObjSense::kMinimize, 3.0, 3.0, 5.0);
     const bool whole = HighsOptions{}.mip_heuristic_fj_native_equal;
@@ -312,7 +314,7 @@ TEST_CASE("the race's FJ takes equality rows as mip-heuristics' option default",
         REQUIRE(run.result.detail == "fj");
         CHECK(observed.sides() == sides(whole));
     }
-    // A seat's own option, as `run_worker` hands it over, either way.
+    // A seat's own option, as `run_highs_worker` hands it over, either way.
     for (const bool native : {whole, !whole}) {
         DYNAMIC_SECTION("the seats' local search, its option " << native) {
             const std::function<bool(const std::vector<double>&, bool)> keep =

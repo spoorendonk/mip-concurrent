@@ -614,8 +614,9 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
         // solution exchange until FJ found one itself: the terminator is
         // polled between attempts.
         // Each equality row whole, or split in two, as the HiGHS option's
-        // default has it: the seats' FJ workers read that option, the core's
-        // own default is the split.
+        // default has it (the core's own default is the split).  A heuristic
+        // worker takes no seat options, so a portfolio that sets the option
+        // moves its seats' FJ, not this one.
         const bool reads_pool = config.reads_pool;
         const ExecutionContext fj_exec{
             .num_workers = 1,
