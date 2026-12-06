@@ -9,7 +9,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "mip-concurrent"
-version = "0.0.0"
+# `kVersion` in src/version.h, the project's one version (CMakeLists.txt).
+dynamic = ["version"]
 description = "Concurrent MIP solving: diversified HiGHS solvers racing one model, exchanging solutions and bounds"
 readme = "README.md"
 license = "MIT"
@@ -37,6 +38,11 @@ wheel.packages = ["python/mip_concurrent"]
 install.components = ["python"]
 build.targets = ["_core"]
 cmake.build-type = "Release"
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "src/version.h"
+regex = 'kVersion = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)";'
 
 [tool.scikit-build.cmake.define]
 MIP_CONCURRENT_PYTHON = "ON"

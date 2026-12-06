@@ -1,0 +1,23 @@
+# mip-concurrent's CMake package: `mip_concurrent::mip_concurrent`, whose
+# `highs_api.h` is the header a caller includes, over the patched HiGHS
+# installed beside it (`highs::highs`, with mip-heuristics' core).
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+# A CUDA build's HiGHS links the CUDA runtime's imported targets.
+if(@_package_cuda@)
+    find_dependency(CUDAToolkit)
+endif()
+# The HiGHS from this prefix alone: another HiGHS on the caller's prefix path
+# would lack the patch and mip-heuristics' core, and clash with it at link.
+find_dependency(highs CONFIG PATHS "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/cmake/highs"
+                NO_DEFAULT_PATH)
+if(NOT TARGET highs::mip_heuristics_core)
+    set(mip_concurrent_FOUND FALSE)
+    set(mip_concurrent_NOT_FOUND_MESSAGE
+        "The highs package found (${highs_DIR}) is not the patched HiGHS installed with "
+        "mip-concurrent: it has no highs::mip_heuristics_core.")
+    return()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/mip_concurrent-targets.cmake")

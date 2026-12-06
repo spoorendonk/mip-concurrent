@@ -1,15 +1,35 @@
 cmake_minimum_required(VERSION 3.25)
-project(mip-concurrent LANGUAGES CXX)
+# The one version: `kVersion` in src/version.h, which the project, the CMake
+# package's version file and the wheel (pyproject.toml's regex) all read.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/src/version.h" _version_line
+     REGEX "kVersion = \"[0-9]+\\.[0-9]+\\.[0-9]+\";")
+if(NOT _version_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+    message(FATAL_ERROR "Cannot read kVersion from src/version.h: keep its line exactly "
+                        "'inline constexpr std::string_view kVersion = \"<x.y.z>\";'.")
+endif()
+project(mip-concurrent VERSION ${CMAKE_MATCH_1} LANGUAGES CXX)
+unset(_version_line)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# As a subproject (FetchContent or add_subdirectory) the project defines its
+# libraries and their install rules, `mip_concurrent::mip_concurrent`, and the
+# patched `highs::highs` it fetches: no executable, tests, lint or docs gates,
+# bench tests, git hooks or wheel.  The parent declares no HiGHS of its own
+# before it, and its own `Highs` solves then run this patched HiGHS.
 option(MIP_CONCURRENT_INSTALL_GIT_HOOKS
-       "Point this checkout's core.hooksPath at the tracked .githooks/" ON)
+       "Point this checkout's core.hooksPath at the tracked .githooks/" ${PROJECT_IS_TOP_LEVEL})
 # The Python wheel (pyproject.toml) turns the tests off and the module on.
 option(MIP_CONCURRENT_BUILD_TESTS
-       "Build the tests, the lint gates and the Python wheel the tests install" ON)
+       "Build the tests, the lint gates and the Python wheel the tests install"
+       ${PROJECT_IS_TOP_LEVEL})
+# `cmake --install` names only the files it changes, the dependencies' too:
+# the consumer build below re-installs this tree on every library rebuild.
+if(PROJECT_IS_TOP_LEVEL AND NOT DEFINED CMAKE_INSTALL_MESSAGE)
+    set(CMAKE_INSTALL_MESSAGE LAZY)
+endif()
 option(MIP_CONCURRENT_PYTHON "Build the Python module mip_concurrent._core" OFF)
 # The module is a shared object over the static libraries, HiGHS's included,
 # so every target compiles position-independent.  Set before the fetch, so
@@ -348,6 +368,7 @@ unset(_patch_version_line)
 # `SolutionPool` behind a pointer: linked privately, so no HiGHS or
 # mip-heuristics header reaches a target through `mip_concurrent`'s own
 # headers.
+include(GNUInstallDirs)
 add_library(mip_concurrent STATIC
     src/api.h
     src/bound_pool.cpp
@@ -370,37 +391,16 @@ add_library(mip_concurrent STATIC
     src/race_board.h
     src/version.h
 )
-target_include_directories(mip_concurrent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(mip_concurrent PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/mip_concurrent>)
 target_link_libraries(mip_concurrent PRIVATE mip_heuristics_core)
+# The installed headers are C++23 (`std::expected`), so a caller compiles
+# with it too.
+target_compile_features(mip_concurrent PUBLIC cxx_std_23)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_concurrent PRIVATE -Werror=unused-result -Werror=switch)
 endif()
-
-# Compile-only guard for that boundary: every public header, built with
-# `mip_concurrent`'s usage requirements alone.  The private link carries no
-# include directories, so a stray HiGHS or mip-heuristics include in a public
-# header fails here.  Built by default, so the push gate's build catches it.
-# Every `src/*.h` is public except the worker adapter's, which are named
-# `highs_*.h` and may include HiGHS; the translation unit is generated from
-# that glob, so a new public header is covered without being listed.
-file(GLOB MIP_CONCURRENT_PUBLIC_HEADERS CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
-list(FILTER MIP_CONCURRENT_PUBLIC_HEADERS EXCLUDE REGEX "/highs_[^/]*\\.h$")
-set(_public_headers_tu "")
-# By file name, found through `mip_concurrent`'s include directory: an
-# absolute path would make the file differ per checkout, so ccache would miss
-# it in every fresh push-gate worktree.  Angle brackets, so a file of the same
-# name in the build directory, beside this one, is never taken instead.
-foreach(_header IN LISTS MIP_CONCURRENT_PUBLIC_HEADERS)
-    get_filename_component(_header "${_header}" NAME)
-    string(APPEND _public_headers_tu "#include <${_header}>\n")
-endforeach()
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp"
-     CONTENT "${_public_headers_tu}" @ONLY)
-add_library(mip_concurrent_public_headers OBJECT
-    "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp")
-target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
-set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 
 # The worker adapter: the one library that links HiGHS.
 add_library(mip_concurrent_highs STATIC
@@ -424,25 +424,55 @@ add_library(mip_concurrent_highs STATIC
     src/highs_worker.h
 )
 target_link_libraries(mip_concurrent_highs PUBLIC mip_concurrent highs::highs mip_heuristics_core)
+set_target_properties(mip_concurrent_highs PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mip_concurrent_highs PRIVATE -Werror=unused-result -Werror=switch)
+endif()
 
-add_executable(mip-concurrent src/main.cpp)
-target_link_libraries(mip-concurrent PRIVATE mip_concurrent_highs)
-
-# The exchange pool's microbenchmark (#62), built only on request: it times
-# publishes and pulls on a large synthetic model, which no test should.
-add_executable(mip_concurrent_pool_bench EXCLUDE_FROM_ALL bench/pool_bench.cpp)
-target_link_libraries(mip_concurrent_pool_bench PRIVATE mip_concurrent)
-# The bound pool's, the feasibility check's and the race board's (#49).
-add_executable(mip_concurrent_bound_bench EXCLUDE_FROM_ALL bench/bound_bench.cpp)
-target_link_libraries(mip_concurrent_bound_bench PRIVATE mip_concurrent)
-
-foreach(_target mip_concurrent_highs mip-concurrent mip_concurrent_pool_bench
-        mip_concurrent_bound_bench)
-    set_target_properties(${_target} PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${_target} PRIVATE -Werror=unused-result -Werror=switch)
-    endif()
-endforeach()
+# --- The C++ library, as a consumer sees it ---
+# `mip_concurrent::mip_concurrent` is the worker adapter (its `highs_api.h`
+# is the one header a caller includes), `mip_concurrent::race` the race
+# beneath it, which the adapter links: an alias each as a subproject, and
+# the same names from the installed package (`find_package(mip_concurrent)`,
+# cmake/mip_concurrent-config.cmake.in).  The package's HiGHS is the patched
+# `highs` package installed beside it, with mip-heuristics' core, which the
+# race links privately.
+add_library(mip_concurrent::mip_concurrent ALIAS mip_concurrent_highs)
+add_library(mip_concurrent::race ALIAS mip_concurrent)
+set_target_properties(mip_concurrent_highs PROPERTIES EXPORT_NAME mip_concurrent)
+set_target_properties(mip_concurrent PROPERTIES EXPORT_NAME race)
+include(CMakePackageConfigHelpers)
+set(_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/mip_concurrent")
+install(TARGETS mip_concurrent mip_concurrent_highs
+    EXPORT mip_concurrent-targets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT libs)
+install(FILES src/api.h src/highs_api.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mip_concurrent
+    COMPONENT libs)
+install(EXPORT mip_concurrent-targets
+    NAMESPACE mip_concurrent::
+    DESTINATION ${_package_dir}
+    COMPONENT libs)
+if(MIP_HEURISTICS_CUDA)
+    set(_package_cuda ON)
+else()
+    set(_package_cuda OFF)
+endif()
+configure_package_config_file(cmake/mip_concurrent-config.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config.cmake"
+    INSTALL_DESTINATION ${_package_dir}
+    NO_SET_AND_CHECK_MACRO NO_CHECK_REQUIRED_COMPONENTS_MACRO)
+# 0.y.z: a minor version may break the API, so only the same minor matches.
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config-version.cmake"
+    COMPATIBILITY SameMinorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/mip_concurrent-config-version.cmake"
+    DESTINATION ${_package_dir}
+    COMPONENT libs)
+unset(_package_cuda)
+unset(_package_dir)
 
 # --- Python module ---
 # `mip_concurrent._core`, the command line's race (`solve_cli`) for the
@@ -461,9 +491,60 @@ if(MIP_CONCURRENT_PYTHON)
     install(TARGETS _core LIBRARY DESTINATION mip_concurrent COMPONENT python)
 endif()
 
+if(NOT PROJECT_IS_TOP_LEVEL)
+    return()
+endif()
+
+add_executable(mip-concurrent src/main.cpp)
+target_link_libraries(mip-concurrent PRIVATE mip_concurrent_highs)
+install(TARGETS mip-concurrent RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT cli)
+
+# The exchange pool's microbenchmark (#62), built only on request: it times
+# publishes and pulls on a large synthetic model, which no test should.
+add_executable(mip_concurrent_pool_bench EXCLUDE_FROM_ALL bench/pool_bench.cpp)
+target_link_libraries(mip_concurrent_pool_bench PRIVATE mip_concurrent)
+# The bound pool's, the feasibility check's and the race board's (#49).
+add_executable(mip_concurrent_bound_bench EXCLUDE_FROM_ALL bench/bound_bench.cpp)
+target_link_libraries(mip_concurrent_bound_bench PRIVATE mip_concurrent)
+
+foreach(_target mip-concurrent mip_concurrent_pool_bench mip_concurrent_bound_bench)
+    set_target_properties(${_target} PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${_target} PRIVATE -Werror=unused-result -Werror=switch)
+    endif()
+endforeach()
+
 if(NOT MIP_CONCURRENT_BUILD_TESTS)
     return()
 endif()
+
+# Compile-only guard for the HiGHS boundary: every public header, built with
+# `mip_concurrent`'s usage requirements alone.  The private link carries no
+# include directories, so a stray HiGHS or mip-heuristics include in a public
+# header fails here.  Built by default, so the push gate's build catches it.
+# Every `src/*.h` is public except the worker adapter's, which are named
+# `highs_*.h` and may include HiGHS; the translation unit is generated from
+# that glob, so a new public header is covered without being listed.  The
+# consumer build below compiles the installed headers again from the install
+# prefix alone.
+file(GLOB MIP_CONCURRENT_PUBLIC_HEADERS CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
+list(FILTER MIP_CONCURRENT_PUBLIC_HEADERS EXCLUDE REGEX "/highs_[^/]*\\.h$")
+set(_public_headers_tu "")
+# By file name, found through `mip_concurrent`'s include directory: an
+# absolute path would make the file differ per checkout, so ccache would miss
+# it in every fresh push-gate worktree.  Angle brackets, so a file of the same
+# name in the build directory, beside this one, is never taken instead.
+foreach(_header IN LISTS MIP_CONCURRENT_PUBLIC_HEADERS)
+    get_filename_component(_header "${_header}" NAME)
+    string(APPEND _public_headers_tu "#include <${_header}>\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp"
+     CONTENT "${_public_headers_tu}" @ONLY)
+add_library(mip_concurrent_public_headers OBJECT
+    "${CMAKE_CURRENT_BINARY_DIR}/check_public_headers.cpp")
+target_link_libraries(mip_concurrent_public_headers PRIVATE mip_concurrent)
+set_target_properties(mip_concurrent_public_headers PROPERTIES LINK_LIBRARIES_ONLY_TARGETS ON)
 
 # --- Tests ---
 set(MIP_CONCURRENT_INSTANCES_DIR "${highs_SOURCE_DIR}/check/instances")
@@ -623,6 +704,73 @@ if(NOT MIP_CONCURRENT_TSAN)
                 --executable "$<TARGET_FILE:mip-concurrent>"
                 --instances "${MIP_CONCURRENT_INSTANCES_DIR}")
     set_tests_properties(python_smoke PROPERTIES LABELS python TIMEOUT 120)
+endif()
+
+# The C++ consumer (tests/consumer, label `consumer`): this tree installed
+# into a prefix inside it, and the example program built against that prefix
+# alone with find_package, both in the build step, so ctest only runs the
+# program on flugpl.  Its build also compiles each installed header from the
+# prefix, with no build-tree include path.  The prefix's -I path is under the
+# build directory, which ccache's base_dir rewrites.  Not under TSan: an
+# uninstrumented consumer cannot link instrumented libraries.
+#
+# Beside it, a configure-only FetchContent subproject check
+# (tests/subproject) over this checkout and the sources fetched above: no
+# clone, no second HiGHS compile.
+if(NOT MIP_CONCURRENT_TSAN)
+    set(_consumer_dir "${CMAKE_BINARY_DIR}/consumer")
+    set(_consumer_deps mip-concurrent mip_concurrent_highs)
+    if(TARGET highs-bin)
+        list(APPEND _consumer_deps highs-bin)
+    endif()
+    set(_tool_args
+        -G "${CMAKE_GENERATOR}"
+        "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
+        "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+        -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF)
+    add_custom_command(
+        OUTPUT "${_consumer_dir}/consumer.stamp"
+        COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --prefix "${_consumer_dir}/prefix"
+        COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer"
+                -B "${_consumer_dir}/build" ${_tool_args}
+                "-DCMAKE_PREFIX_PATH=${_consumer_dir}/prefix" -DMIP_CONCURRENT_CHECK_HEADERS=ON
+        COMMAND "${CMAKE_COMMAND}" --build "${_consumer_dir}/build"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_consumer_dir}/consumer.stamp"
+        DEPENDS ${_consumer_deps}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/CMakeLists.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/solve_model.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mip_concurrent-config.cmake.in"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/api.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/highs_api.h"
+        COMMENT "Installing this tree and building the C++ consumer against it"
+        VERBATIM)
+    add_custom_target(mip_concurrent_consumer ALL DEPENDS "${_consumer_dir}/consumer.stamp")
+    add_test(NAME cpp_consumer
+        COMMAND "${_consumer_dir}/build/solve_model" "${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps")
+    set_tests_properties(cpp_consumer PROPERTIES LABELS consumer TIMEOUT 120
+        PASS_REGULAR_EXPRESSION "status optimal\nobjective 1201500\n")
+
+    add_custom_command(
+        OUTPUT "${CMAKE_BINARY_DIR}/subproject/subproject.stamp"
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CMAKE_BINARY_DIR}/subproject/build"
+        COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/subproject"
+                -B "${CMAKE_BINARY_DIR}/subproject/build" ${_tool_args}
+                "-DFETCHCONTENT_SOURCE_DIR_MIP_CONCURRENT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DFETCHCONTENT_SOURCE_DIR_MIP_HEURISTICS=${mip_heuristics_SOURCE_DIR}"
+                "-DFETCHCONTENT_SOURCE_DIR_HIGHS=${highs_SOURCE_DIR}"
+                -DMIP_CONCURRENT_CUDA=OFF
+        COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/subproject/subproject.stamp"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/subproject/CMakeLists.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        COMMENT "Configuring mip-concurrent as a FetchContent subproject"
+        VERBATIM)
+    add_custom_target(mip_concurrent_subproject ALL
+        DEPENDS "${CMAKE_BINARY_DIR}/subproject/subproject.stamp")
+    unset(_consumer_deps)
+    unset(_tool_args)
 endif()
 
 # docs/options.md carries `mip-concurrent --help` verbatim; the test fails
