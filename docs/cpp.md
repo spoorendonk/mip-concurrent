@@ -51,7 +51,12 @@ cmake -S my-program -B my-program/build -DCMAKE_PREFIX_PATH="$HOME/opt/mip-concu
 ```
 
 `MIP_CONCURRENT_INSTALL_GIT_HOOKS=OFF` leaves the clone's git hooks alone
-(on, configure points them at the project's own). The prefix holds the two
+(on, configure points them at the project's own). With `CUDA_HOME` exported
+and a GPU present, configure builds mip-heuristics' GPU heuristics in: the
+package then needs the CUDA toolkit wherever a program configures against it,
+and your own `Highs` solves on a machine with a GPU default to its GPU
+heuristics, which are not deterministic. `-DMIP_CONCURRENT_CUDA=OFF` builds a
+CPU-only library. The prefix holds the two
 libraries, the headers under `include/mip_concurrent`, the `mip_concurrent`
 package, the HiGHS it was built with and the `mip-concurrent` executable; `find_package(mip_concurrent)` takes HiGHS from that prefix
 alone, never from another HiGHS on the system.
