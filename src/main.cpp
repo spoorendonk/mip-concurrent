@@ -52,7 +52,8 @@ void print_workers(std::span<const mip_concurrent::WorkerResult> workers,
 // imported, then when each began its search, then every worker's
 // whole exchange time, then with bound sharing each HiGHS worker's bounds and
 // the bound pool's statistics, then each LNS worker's neighbourhoods, then
-// every worker's CPU and wall time (the formats are in `kUsage`).
+// every worker's CPU and wall time, and the process's (the formats are in
+// bench/README.md, The race's log).
 void print_worker_stats(const mip_concurrent::RaceResult& race) {
     // Each HiGHS worker's exchange overhead: seconds applying the pool's
     // cutoffs and importing, beside its run time, its imports' repair LPs,
@@ -165,7 +166,7 @@ std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
 // The worker table (`print_workers`), then the race's result and whether its
 // workers shared solutions and bounds, then each worker's statistics
 // (`print_worker_stats`), then the race's incumbent trace (the formats are in
-// `kUsage`).
+// bench/README.md, The race's log).
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
                   bool exchange, mip_concurrent::BoundSharing bound_sharing,
                   mip_concurrent::DualConfinement confinement) {

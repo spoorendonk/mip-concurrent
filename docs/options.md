@@ -190,61 +190,8 @@ LocalMIP or FJ worker whose effort comes to no work on the model (below
   --root-lp-race-min-nonzeros n
                   the nonzeros 'auto' needs (default: 100000)
 
-LNS, LocalMIP and FJ workers run until the race ends, which it does when its
-last HiGHS worker returns if nothing ends it before.
-
-Output: a line per worker, then the race's status, objective, dual bound, gap,
-time (s), setup (s: from the race's start until its workers start), exchange,
-bound sharing and winner, then a line per HiGHS worker with the seconds it
-spent applying the pool's cutoffs and importing its solutions, and its run
-time (zero overhead without the exchange; polls that find the pool unchanged,
-one atomic load each, are not timed):
-  overhead    <worker> <cutoff seconds> <import seconds> <run seconds>
-each followed by one with the pooled solutions it sent to the repair LP, those
-the LP reported feasible, imported or not (one no better than its incumbent,
-or failing the check after the LP, is rejected), and the seconds of those
-imports, part of the import seconds (zero without --repair-imports):
-  repair      <worker> <repairs> <repaired> <seconds>
-and one with the seconds HiGHS then spent adopting the upper limit those
-imports and cutoffs improved (propagation, reduced-cost fixing, the objective's
-cliques, pruning the node queue: what it does after its own incumbents too),
-in none of the seconds above:
-  adopt       <worker> <seconds>
-then a line per HiGHS worker with the seconds from the race's start until it
-began its search (presolve, setup, trivial heuristics and the mip-heuristics
-pre-root chain done; root node starting), '-' if it never did:
-  search      <worker> <seconds since the race started | ->
-then a line per worker with the seconds it spent publishing (the pool's check
-and insert) and reading pool entries, its whole exchange time (those, the
-cutoffs, imports and bound exchange; waits for a pool's lock included) and the
-wall-clock seconds its thread ran:
-  exchtime    <worker> <publish s> <pool read s> <total s> <wall s>
-then, with bound sharing, a line per HiGHS worker with the bounds it exported
-and imported, the pulls that left it infeasible and the seconds spent on each,
-followed by those its root node handed over and imported (handed over: kept
-counting after the pool refused one of its solutions, when the worker stops
-exporting), and one with the bound pool's publishes, tightenings, pulls past
-its version check, shard locks, locks that found the shard held and seconds
-blocked:
-  bounds      <worker> <exported> <imported> <infeasible> <export s> <import s>
-  rootbounds  <worker> <exported> <imported>
-  boundpool   <publishes> <tightenings> <pulls> <locks> <waits> <blocked s>
-then a line per LNS worker and operator (mutation, crossover) with the
-neighbourhoods it tried and how many improved the pool, proved nothing better
-or hit their limit:
-  lns         <worker> <operator> <tried> <improved> <no-better> <limit>
-then a line per worker with the CPU seconds its thread used and the wall-clock
-seconds it ran, setup included, from two clocks (CPU well below wall: the thread
-waited, or shared a CPU with another runnable thread):
-  cpu         <worker> <cpu seconds> <wall seconds>
-then, with --root-lp-race running, a line per HiGHS worker that ran with whether its
-first root LP took the side race's basis ('taken', 'own', or '-' when no root
-LP asked), that LP's simplex iterations, and the seconds from the race's start
-until the worker was past its root (its root LP solution, or its end); the
-race's lines above say 'root LP race off', 'none' or '<ipx|pdlp> <seconds>':
-  root basis  <worker> <taken|own|-> <iterations> <seconds>
-then one line per improvement of the race's best objective, in order, the last
-one the objective reported:
+Output: a line per worker; the race's status, objective, dual bound, gap, time
+and winner; per-worker statistics; then a line per new best objective:
   incumbent   <seconds since the race started> <objective> <worker>
 
 Exit status: 0 when at least one HiGHS worker ended without an error, 1 when
