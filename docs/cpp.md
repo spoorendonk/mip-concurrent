@@ -14,9 +14,9 @@ each one in full.
 ## Example
 
 The program below reads a model file with HiGHS, races it on four threads,
-prints each new incumbent as the race finds it, then prints the result. It is
-the program the build installs the library for, compiles against the
-installed package and runs on one of HiGHS's bundled models.
+prints each new incumbent as the race finds it, then prints the result.
+mip-concurrent's own tests build it against the installed package and run it
+on one of HiGHS's bundled models.
 
 ```{literalinclude} ../tests/consumer/solve_model.cpp
 :language: cpp
@@ -43,20 +43,22 @@ From a clone (a C++23 compiler and CMake 3.25 or later), in one of two ways.
 program's configure at the prefix:
 
 ```bash
-cmake -S mip-concurrent -B mip-concurrent/build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_BUILD_TESTS=OFF
+cmake -S mip-concurrent -B mip-concurrent/build -DCMAKE_BUILD_TYPE=Release \
+      -DMIP_CONCURRENT_BUILD_TESTS=OFF -DMIP_CONCURRENT_INSTALL_GIT_HOOKS=OFF
 cmake --build mip-concurrent/build -j"$(nproc)"
 cmake --install mip-concurrent/build --prefix "$HOME/opt/mip-concurrent"
 cmake -S my-program -B my-program/build -DCMAKE_PREFIX_PATH="$HOME/opt/mip-concurrent"
 ```
 
-The prefix holds the two libraries, the headers under
-`include/mip_concurrent`, the `mip_concurrent` package and the HiGHS it was
-built with; `find_package(mip_concurrent)` takes HiGHS from that prefix
+`MIP_CONCURRENT_INSTALL_GIT_HOOKS=OFF` leaves the clone's git hooks alone
+(on, configure points them at the project's own). The prefix holds the two
+libraries, the headers under `include/mip_concurrent`, the `mip_concurrent`
+package, the HiGHS it was built with and the `mip-concurrent` executable; `find_package(mip_concurrent)` takes HiGHS from that prefix
 alone, never from another HiGHS on the system.
 
 **As a subproject.** The program's own build compiles mip-concurrent, which
-fetches its HiGHS itself, and defines only the two library targets (no
-executable, tests or git hooks):
+fetches its HiGHS itself, and defines only its two library targets besides
+that HiGHS (no executable, tests or git hooks):
 
 ```cmake
 include(FetchContent)
@@ -130,7 +132,8 @@ requested.
 `stop` is a `std::stop_token`, from a `std::stop_source` the caller keeps.
 `request_stop()` on it, from any thread, ends the race: the workers stop at
 their next check, `solve` returns the best solution found so far, and the
-status is `kInterrupted` (or the proof, when one came first).
+status is `kInterrupted`, unless a proof, the time limit or every MIP
+worker's error came first.
 
 ```cpp
 std::stop_source source;  // kept where another thread can reach it
