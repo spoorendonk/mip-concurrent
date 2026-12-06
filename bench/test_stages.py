@@ -805,6 +805,50 @@ class Resume(StagesCase):
         proc = self.stages_run("--wall-time-budget", "0", "--workers", "3")
         self.assertFails(proc, "all threads: tree has 10, this run has 5")
 
+    def test_cuda_all_counts_its_long_lived_threads(self) -> None:
+        # A CUDA build's `all` on a host that sees a device runs mip-
+        # heuristics' GPU defaults, two long-lived CPU threads beside its 10
+        # (#145): declared 12, the device recorded, and a resume that sees
+        # none refused.  Without a device it is the CPU build's 10.
+        build = self.fake_build()
+        with open(os.path.join(build, "CMakeCache.txt"), "a") as f:
+            f.write("MIP_CONCURRENT_CUDA_BUILD:INTERNAL=ON\n")
+        bin_dir = os.path.join(self.dir, "fakebin")
+        os.makedirs(bin_dir)
+        smi = os.path.join(bin_dir, "nvidia-smi")
+        with open(smi, "w") as f:
+            f.write("#!/bin/sh\necho '0, RTX 3060'\n")
+        os.chmod(smi, 0o755)
+        env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+        env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        out = os.path.join(self.dir, "cuda")
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            proc = self.stages_run(
+                "--wall-time-budget", "0", build_dir=build, output=out
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(out, "_harness", "manifest.json")) as f:
+            arms = json.load(f)["arms"]
+        self.assertEqual(arms["all"]["threads"], 10)
+        self.assertEqual(arms["all"]["busy_threads"], 12)
+        self.assertEqual((arms["all"]["cuda"], arms["all"]["gpu"]), (True, "RTX 3060"))
+        self.assertEqual(arms["vanilla"]["busy_threads"], 10)
+        self.assertEqual(stages_py.declared_busy(arms, "all"), "12")
+        self.assertEqual(stages_py.declared_gpu(arms, "all"), "GPU")
+        with unittest.mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
+            proc = self.stages_run(
+                "--wall-time-budget", "0", build_dir=build, output=out
+            )
+            self.assertFails(proc, "all gpu: tree has 'RTX 3060', this run has None")
+            hidden = os.path.join(self.dir, "hidden")
+            proc = self.stages_run(
+                "--wall-time-budget", "0", build_dir=build, output=hidden
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(hidden, "_harness", "manifest.json")) as f:
+            record = json.load(f)["arms"]["all"]
+        self.assertEqual((record["busy_threads"], record["gpu"]), (10, None))
+
     def test_refuses_a_modified_staged_race_binary(self) -> None:
         self.arms = ("stage1",)
         proc = self.stages_run("--wall-time-budget", "0")
@@ -1125,7 +1169,27 @@ class Hardware(unittest.TestCase):
         self.assertEqual(gpu({"stage4": {"cuda": True, "gpu": None}}, "stage4"), "CPU")
         self.assertEqual(gpu({"stage4": {"busy_threads": 16}}, "stage4"), "CPU")
         self.assertEqual(gpu({}, "vanilla"), "CPU")
+        # `all`'s record names the device it saw (#145); one from before
+        # names none and is unknown.
+        self.assertEqual(gpu({"all": {"cuda": True, "gpu": "RTX"}}, "all"), "GPU")
+        self.assertEqual(gpu({"all": {"cuda": True, "gpu": None}}, "all"), "CPU")
+        self.assertIsNone(gpu({"all": {"cuda": True}}, "all"))
         self.assertIsNone(gpu({}, "all"))
+        # A pinned run warns when an arm keeps more threads busy throughout
+        # than the pinned cores: a CUDA build's `all` that sees a device.
+        for seen, warned in (("RTX", True), (None, False)):
+            manifest = {
+                "pinning": list(range(10)),
+                "arms": {"all": {"cuda": True, "gpu": seen}, "stage4": {}},
+                "invocations": [{"frequency": {"turbo": False}}],
+            }
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                stages_py.warn_hardware(manifest, ["all", "stage4"], 8)
+            self.assertEqual(
+                "12 busy threads on 10 pinned cores" in err.getvalue(), warned
+            )
+            self.assertEqual("warning" in err.getvalue(), warned, err.getvalue())
         # The build says whether it is a CUDA one; a build from before the
         # switch is not.
         with tempfile.TemporaryDirectory() as build:

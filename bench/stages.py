@@ -41,7 +41,8 @@ list), and the HiGHS arms run with `threads` set to that sum, so a single HiGHS 
 equal threads.  Equal threads are not always equal busy threads: a race
 and a HiGHS arm (HiGHS's defaults, so its parallel tree search, mip-concurrent
 #116) keep every thread busy, and an ablation without the heuristic
-workers two fewer; the manifest records each arm's busy threads, `run`
+workers two fewer, and a CUDA build's `all` on a host with a visible GPU
+two more (mip-heuristics' long-lived threads, #145); the manifest records each arm's busy threads, `run`
 measures every solve's CPU time, and `report` labels the pairs that differ.  `--pin` pins every
 solve to one CPU per physical core.
 
@@ -208,6 +209,13 @@ HEURISTIC_THREADS = 2
 # a race arm that turns it on keeps them busy beyond its own while its seats
 # are at their roots (`root_lp_threads`).
 ROOT_LP_RACE_THREADS = 2
+# The long-lived CPU heuristic threads mip-heuristics' HiGHS patch starts
+# beside branch and bound for the whole solve in a CUDA build where CUDA
+# finds a device when the options are made (`mip_heuristic_long_lived_threads`
+# defaults to 0/2 there, `heuristics::long_lived_gpu_default()`): `all` runs
+# HiGHS's defaults, so it keeps them busy beyond its `threads` (#145).  A
+# race arm's seats start from the CPU defaults and run none.
+CUDA_LONG_LIVED_THREADS = 2
 # The share of the time limit past which an instance's root LP bounds it
 # (`print_root_lp`, #98): 10%, 6 s of the smoke run's 60.
 ROOT_LP_BOUND_SHARE = 0.1
@@ -645,13 +653,19 @@ def highs_threads(workers: int) -> int:
     return workers + HEURISTIC_THREADS
 
 
-def busy_threads(arm: str, workers: int) -> int:
+def busy_threads(arm: str, workers: int, gpu: str | None = None) -> int:
     """The threads an arm keeps busy throughout: every race thread, or every
     HiGHS thread.  A HiGHS arm runs HiGHS's defaults (mip-concurrent #116):
     since v1.16.0 `parallel` "choose" searches the tree on all `threads`
-    (`HighsMipSolver::getMaxNumWorkers`), and `all`'s heuristics run on the
-    same task pool, so they add no thread."""
-    return race_threads(arm, workers) if arm in RACE_ARMS else highs_threads(workers)
+    (`HighsMipSolver::getMaxNumWorkers`), and `all`'s presolve heuristics run
+    on the same task pool, so they add no thread.  `all` in a CUDA build that
+    sees a device (`gpu`, its record's) adds the long-lived CPU threads,
+    `CUDA_LONG_LIVED_THREADS`; the GPU race's host thread mostly sleeps and
+    is left to the measured CPU time."""
+    if arm in RACE_ARMS:
+        return race_threads(arm, workers)
+    long_lived = CUDA_LONG_LIVED_THREADS if arm == "all" and gpu else 0
+    return highs_threads(workers) + long_lived
 
 
 def root_lp_threads(arm: str) -> int:
@@ -677,8 +691,8 @@ def check_resume(
 
     What decides a run's numbers must match, per arm already in the tree: its
     binary byte for byte (the staged copy, or the vanilla binary), for a
-    race arm its flags and worker count, and for a CUDA build's race arm the
-    GPU its first seat sees; and tree-wide the time limit and the
+    race arm its flags and worker count, and for a CUDA build's arm the GPU
+    it sees (a race's first seat, `all`'s defaults); and tree-wide the time limit and the
     HiGHS arms' threads, which --workers sets, so no race joins a tree whose
     HiGHS arms ran at another thread count, and the CPUs every solve is
     pinned to (none for a tree from before --pin).  What
@@ -701,14 +715,16 @@ def check_resume(
         if known is None:
             continue
         compare(f"{arm} sha256", known["sha256"], sha256(binary))
+        # A CUDA build's arm uses the device it sees (#142): a race's first
+        # seat races FJ on it, and `all` runs mip-heuristics' GPU defaults
+        # and their long-lived threads (#145).  A resume that sees another,
+        # or none, runs another arm.  An `all` record from before #145 names
+        # no device and is not held to one.
+        if known.get("cuda") and (arm in RACE_ARMS or "gpu" in known):
+            compare(f"{arm} gpu", known.get("gpu"), gpu_device())
         if arm in RACE_ARMS:
             compare(f"{arm} args", known["args"], list(RACE_ARMS[arm]))
             compare(f"{arm} workers", known["workers"], workers)
-            if known.get("cuda"):
-                # A CUDA build's first seat races FJ on the device it sees
-                # (#142): a resume that sees another, or none, runs another
-                # race.
-                compare(f"{arm} gpu", known.get("gpu"), gpu_device())
             if own is not None:
                 # A record from before the A/A control has no offset: 0.
                 compare(
@@ -838,18 +854,22 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
             "gpu": gpu_device() if build["cuda"] else None,
         }
     else:
+        # A CUDA build's `all` runs mip-heuristics' GPU defaults where a
+        # device is visible, two long-lived CPU threads among them (#145).
+        gpu = gpu_device() if arm == "all" and build["cuda"] else None
         record["threads"] = highs_threads(workers)
-        record["busy_threads"] = busy_threads(arm, workers)
-        # No heuristic threads beyond the search's: `all`'s run on the same
-        # pool.  Kept so `declared_busy` tells a 1.15.1 record (without it)
-        # from today's.
+        record["busy_threads"] = busy_threads(arm, workers, gpu)
+        # No heuristic bursts beyond the search's: `all`'s presolve
+        # heuristics run on the same pool, and its long-lived threads run
+        # throughout, so `busy_threads` counts them.  Kept so
+        # `declared_busy` tells a 1.15.1 record (without it) from today's.
         record["heuristic_threads"] = 0
         if arm == "all":
             record["mip_heuristics"] = build["mip_heuristics"]
-            # A CUDA build's `all` runs mip-heuristics' GPU defaults where a
-            # device is visible; whether it did is its harness's to report
-            # (mip-heuristics #463), so the record keeps the build alone.
             record["cuda"] = build["cuda"]
+            # What was visible, as for a race arm: whether HiGHS's own
+            # probe agreed is its harness's to report (mip-heuristics #463).
+            record["gpu"] = gpu
     return record
 
 
@@ -1070,14 +1090,25 @@ def pinned_cpus(args: argparse.Namespace) -> list[int] | None:
 def warn_hardware(manifest: dict, arms: list[str], workers: int) -> None:
     """Warn where the hardware protocol (bench/README.md) is not met: the
     busiest arm's threads, a side root LP race's included, on fewer physical
-    cores, unpinned, or turbo on."""
-    busy = max(busy_threads(a, workers) + root_lp_threads(a) for a in arms)
-    # The cores this process may use (taskset, cgroups), not the machine's.
-    cores = allowed_cores(cpu_topology(), allowed_cpus())
-    if manifest.get("pinning") is None and 0 < cores < busy:
+    cores, unpinned; pinned, an arm keeping more threads busy throughout
+    than the pinned cores (a CUDA build's `all`, #145); or turbo on."""
+    records = manifest["arms"]
+    throughout = {a: busy_threads(a, workers, records[a].get("gpu")) for a in arms}
+    pinning = manifest.get("pinning")
+    if pinning is None:
+        busy = max(throughout[a] + root_lp_threads(a) for a in arms)
+        # The cores this process may use (taskset, cgroups), not the machine's.
+        cores = allowed_cores(cpu_topology(), allowed_cpus())
+        if 0 < cores < busy:
+            print(
+                f"stages: warning: {busy} busy threads on {cores} physical cores: "
+                "threads share cores",
+                file=sys.stderr,
+            )
+    elif (busy := max(throughout.values())) > len(pinning):
         print(
-            f"stages: warning: {busy} busy threads on {cores} physical cores: "
-            "threads share cores",
+            f"stages: warning: {busy} busy threads on {len(pinning)} pinned "
+            "cores: threads share cores",
             file=sys.stderr,
         )
     if manifest["invocations"][-1]["frequency"]["turbo"]:
@@ -1653,11 +1684,12 @@ def declared_busy(records: dict, arm: str) -> str:
 
 def declared_gpu(records: dict, arm: str) -> str | None:
     """Whether an arm ran on a GPU: a race arm whose manifest record names a
-    device (a CUDA build's first seat runs the long-lived GPU arm, #139),
-    `vanilla` never; None for `all`, whose GPU use mip-heuristics' own
-    harness reports."""
-    if arm in RACE_ARMS:
-        return "GPU" if (records.get(arm) or {}).get("gpu") else "CPU"
+    device (a CUDA build's first seat runs the long-lived GPU arm, #139), or
+    `all` (mip-heuristics' GPU defaults, #145), `vanilla` never; None for an
+    `all` record from before #145, which names no device."""
+    rec = records.get(arm) or {}
+    if arm in RACE_ARMS or (arm == "all" and "gpu" in rec):
+        return "GPU" if rec.get("gpu") else "CPU"
     return "CPU" if arm == "vanilla" else None
 
 
@@ -2347,7 +2379,8 @@ def cmd_report(args: argparse.Namespace) -> None:
                 origin = f"mip-heuristics {rec['mip_heuristics'][:12]}"
             else:
                 origin = rec["binary"]
-            # `?` where this harness cannot tell (`all`, a CUDA build's).
+            # `?` where the record cannot tell (a CUDA build's `all` from
+            # before #145).
             device = rec.get("gpu") or (
                 "?" if gpu[a] is None and rec.get("cuda") else "-"
             )
