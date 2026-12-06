@@ -613,6 +613,9 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
         // FJ until the pool holds a solution, from any worker, or without
         // solution exchange until FJ found one itself: the terminator is
         // polled between attempts.
+        // Each equality row whole, or split in two, as the HiGHS option's
+        // default has it: the seats' FJ workers read that option, the core's
+        // own default is the split.
         const bool reads_pool = config.reads_pool;
         const ExecutionContext fj_exec{
             .num_workers = 1,
@@ -621,7 +624,8 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
             .log_options = options.log_options,
             .terminator = [&pool, &sink,
                            reads_pool] { return reads_pool ? pool.version() > 0 : sink.found(); },
-            .stop = &stopped};
+            .stop = &stopped,
+            .fj_native_equal = options.mip_heuristic_fj_native_equal};
         static_cast<void>(
             fj::run_until_stopped(view, *fj_budget, fj_exec, /*worker=*/0, from_pool, sink));
         ran_fj = true;

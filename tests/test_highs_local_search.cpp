@@ -455,7 +455,8 @@ std::vector<std::vector<double>> fj_solutions(const HighsLp& model,
                                 .deadline = {},
                                 .log_options = quiet.log_options,
                                 .terminator = [] { return false; },
-                                .stop = &stop};
+                                .stop = &stop,
+                                .fj_native_equal = quiet.mip_heuristic_fj_native_equal};
     Recording recording(*view);
     const RestartSource source = [&start](Rng& /*rng*/, std::vector<double>& out) {
         out = start;

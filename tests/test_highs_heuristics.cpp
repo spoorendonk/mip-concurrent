@@ -1,16 +1,19 @@
 // The heuristic workers against a real pool: what they publish is checked
 // and feasible, the race's stop ends them and nothing is published after
-// it, FJ hands over to LocalMIP once the pool has a solution, and results
-// are in the model's own sense.  Stops are requested from the worker's own
+// it, FJ hands over to LocalMIP once the pool has a solution, results are
+// in the model's own sense, and the race's FJ takes equality rows as HiGHS's
+// option default has it.  Stops are requested from the worker's own
 // `on_new_best` hook or before it starts, never after a sleep, so no case
 // depends on the clock.
 
 #include "exchange_pool.h"
 #include "feasibility.h"
+#include "fj_worker.h"
 #include "heuristic_context.h"
 #include "Highs.h"
 #include "highs_heuristic_worker.h"
 #include "highs_lns_worker.h"
+#include "highs_local_search.h"
 #include "highs_original_model.h"
 #include "highs_run.h"
 #include "highs_worker.h"
@@ -29,7 +32,9 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
@@ -188,21 +193,32 @@ TEST_CASE("an FJ worker that does not read the pool hands over on its own soluti
           "[heuristics][race]") {
     // mip-concurrent #68's ablation: the FJ phase ends on FJ's own first
     // solution, not on the pool's, and LocalMIP restarts from the worker's
-    // own best.  The stop comes from the worker's second new best, which only
-    // LocalMIP can publish: FJ ends at its first.
+    // own best.  The stop comes from the worker's third new best, which only
+    // LocalMIP can publish: FJ publishes at most two.  An FJ attempt ends at
+    // the first callback past its cap, each FJ find is a callback, and an FJ
+    // effort of about ten units on egout's nonzeros (`nnz << 10` times the
+    // effort) gives a cap of one unit, so an attempt finds at most once; the
+    // hand-over is polled every other attempt, so at most one more attempt
+    // runs after FJ's first find.  At the default cap FJ can find any number
+    // of times before the hand-over.
     Race race(read(kInstancesDir + "/egout.mps"));
     WorkerConfig config = heuristic(WorkerKind::kFj);
     config.reads_pool = false;
+    mip_concurrent::HeuristicSettings settings;
+    const auto nnz = static_cast<double>(race.heuristics.view().model->a_matrix_.numNz());
+    settings.fj_effort = 10.0 / (nnz * 1024.0);
     std::stop_source stop;
     int new_bests = 0;
     WorkerResult result;
     std::jthread([&] {
-        result = mip_concurrent::run_heuristic_worker(race.heuristics, config, stop.get_token(),
-                                                      race.pool, /*worker=*/0, [&] {
-                                                          if (++new_bests == 2) {
-                                                              stop.request_stop();
-                                                          }
-                                                      });
+        result = mip_concurrent::run_heuristic_worker(
+            race.heuristics, config, stop.get_token(), race.pool, /*worker=*/0,
+            [&] {
+                if (++new_bests == 3) {
+                    stop.request_stop();
+                }
+            },
+            settings);
     }).join();
     INFO(result.detail);
     CHECK(result.status == WorkerStatus::kStopped);
@@ -242,6 +258,67 @@ TEST_CASE("a heuristic worker reports a maximization in its own sense", "[heuris
     CHECK(run.result.primal_bound == Catch::Approx(race.pool.best_objective()));
     CHECK(run.result.primal_bound >= 0.0);
     CHECK(run.result.dual_bound == kInf);
+}
+
+namespace {
+
+// The constraint sides FJ was last handed, through `FjWorker`'s test
+// observer: side 2r is row r's lower side, or the whole of an equality row
+// taken whole, and 2r + 1 its upper side.  The observer runs on the worker's
+// thread, which each case starts and joins inside the observer's lifetime.
+class FjSides {
+public:
+    FjSides() {
+        FjWorker::set_weights_observer_for_test([this](const FjAppliedWeightsForTest& applied) {
+            const std::scoped_lock lock(mutex_);
+            sides_.assign(applied.constraint_side.begin(), applied.constraint_side.end());
+        });
+    }
+    FjSides(const FjSides&) = delete;
+    FjSides& operator=(const FjSides&) = delete;
+    ~FjSides() { FjWorker::set_weights_observer_for_test({}); }
+
+    [[nodiscard]] std::vector<std::int32_t> sides() {
+        const std::scoped_lock lock(mutex_);
+        return sides_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::int32_t> sides_;
+};
+
+}  // namespace
+
+// The race's own FJ, the FJ worker's and the seats' local search's, hands FJ
+// each equality row as HiGHS's `mip_heuristic_fj_native_equal` default has
+// it, as the seats' presolve and long-lived FJ do, not as the core's own
+// default (the split): a pin that moves the option moves the race's FJ with
+// it.
+TEST_CASE("the race's FJ takes equality rows as mip-heuristics' option default",
+          "[heuristics][race]") {
+    // min x + y  s.t.  x + y = 3,  x, y integer in [0, 5]: one equality row.
+    const HighsLp lp = two_integer_mip(ObjSense::kMinimize, 3.0, 3.0, 5.0);
+    const bool whole = HighsOptions{}.mip_heuristic_fj_native_equal;
+    const std::vector<std::int32_t> expected =
+        whole ? std::vector<std::int32_t>{0} : std::vector<std::int32_t>{0, 1};
+    FjSides observed;
+    SECTION("the FJ worker") {
+        Race race(lp);
+        const StoppedRun run = run_until_first_new_best(race, heuristic(WorkerKind::kFj));
+        REQUIRE(run.result.detail == "fj");
+    }
+    SECTION("the seats' local search") {
+        const std::function<bool(const std::vector<double>&, bool)> keep =
+            [](const std::vector<double>& /*x*/, bool /*local_mip*/) { return true; };
+        const std::function<bool()> never = [] { return false; };
+        std::jthread([&] {
+            mip_concurrent::SeatLocalSearch search(0, kFeasTol, kSmallMatrixValue,
+                                                   mip_concurrent::TreeLocalSearch::kFj);
+            search.run(lp, lp.col_lower_, lp.col_upper_, {}, /*depth=*/1, never, keep);
+        }).join();
+    }
+    CHECK(observed.sides() == expected);
 }
 
 // Until held-out tuning gives the race defaults of its own, its budgets and

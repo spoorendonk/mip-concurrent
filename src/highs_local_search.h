@@ -61,6 +61,8 @@ namespace mip_concurrent {
 //   reads the 10% against the count at the counter's last restart, not the
 //   fewest seen, so a LocalMIP restart, which raises the count, must cut
 //   below that again.
+// - FJ takes each equality row whole, as mip-heuristics' FJ does by default
+//   (`mip_heuristic_fj_native_equal`'s default), where HiGHS's splits it.
 // - The presolved model's rows stand in for SCIP's LP rows, so no cuts.
 // - LocalMIP never restarts from where the previous call ended (SCIP's
 //   `useterminalsol`): the core does not hand that point back.

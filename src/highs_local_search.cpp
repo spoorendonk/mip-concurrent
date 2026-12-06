@@ -150,7 +150,8 @@ void SeatLocalSearch::run(const HighsLp& model, const std::vector<double>& col_l
                                 .deadline = {},
                                 .log_options = quiet_.log_options,
                                 .terminator = stopped,
-                                .stop = &done_};
+                                .stop = &done_,
+                                .fj_native_equal = quiet_.mip_heuristic_fj_native_equal};
 
     if (run_fj) {
         arm();
