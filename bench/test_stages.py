@@ -785,8 +785,9 @@ class Resume(StagesCase):
         )
         self.assertEqual(arms["all"]["threads"], 10)  # the default race: 8 seats + 2
         # A HiGHS arm searches the tree on all its threads (HiGHS's
-        # defaults, #116); `all`'s heuristics share them.
-        self.assertEqual(arms["all"]["busy_threads"], 10)
+        # defaults, #116); `all`'s heuristics share them, but for a CUDA
+        # build's two long-lived ones where it sees a device (#145).
+        self.assertEqual(arms["all"]["busy_threads"], 12 if arms["all"]["gpu"] else 10)
         self.assertEqual(arms["vanilla"]["busy_threads"], 10)
         self.assertEqual(arms["all"]["heuristic_threads"], 0)
         self.assertEqual(arms["vanilla"]["heuristic_threads"], 0)
@@ -977,7 +978,9 @@ class Resume(StagesCase):
             self.skipTest("10 or more usable physical cores, or no topology")
         proc = self.stages_run("--wall-time-budget", "0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(f"10 busy threads on {cores} physical cores", proc.stderr)
+        # 12 for a CUDA build's `all` that sees a device (#145).
+        busy = self.manifest()["arms"]["all"]["busy_threads"]
+        self.assertIn(f"{busy} busy threads on {cores} physical cores", proc.stderr)
 
     def test_refuses_another_pinning(self) -> None:
         manifest = self.manifest()
@@ -2587,10 +2590,13 @@ class EndToEnd(StagesCase):
         self.assertEqual(list(rows), ["vanilla", "all", *RACE_ARMS])
         for arm, cells in rows.items():
             self.assertEqual(cells[1], "2", arm)
-        # Each searches on its 4 threads (#116); measured on both instances
-        # from their process CPU.
+        # Each searches on its 4 threads (#116), and a CUDA build's `all` that
+        # sees a device two long-lived ones beside them (#145); measured on
+        # both instances from their process CPU.
+        with open(os.path.join(out, "_harness", "manifest.json")) as f:
+            gpu = json.load(f)["arms"]["all"]["gpu"]
         busy = proc.stdout.split("### Busy threads", 1)[1].split("###", 1)[0]
-        for arm, declared in (("all", "4"), ("vanilla", "4")):
+        for arm, declared in (("all", "6" if gpu else "4"), ("vanilla", "4")):
             self.assertRegex(
                 busy,
                 rf"(?m)^\| {arm} \| 0 \| {declared} \| 2 \| [\d.]+ \| [\d.]+ \| - \|$",
