@@ -74,7 +74,8 @@ endif()
 #            one raises the bound (#130).
 # Version 26: re-anchored on HiGHS v1.16.1; a MIP solve keeps its
 #            objective_bound (#141).
-set(PATCH_VERSION "26")
+# Version 27: randomized rounding and shifting poll the race's stop (#153).
+set(PATCH_VERSION "27")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -3085,4 +3086,36 @@ if(_found EQUAL -1)
     message(STATUS "Applied the workers' solutions before the bound (#130) to HighsMipSolver.cpp")
 else()
     message(STATUS "Workers' solutions before the bound (#130) already in HighsMipSolver.cpp, skipping")
+endif()
+
+# ── HighsPrimalHeuristics.cpp: the root's rounding heuristics poll the stop (#153) ──
+# The root runs randomized rounding and, where it is on, shifting on its first
+# LP's point, and again in each separation round while there is no incumbent,
+# with no limit check before them: a stop that ended the root LP still ran
+# both to their end on its point.  Neither polled the stop, and on a large
+# dense model (square41, square47) a seat returned minutes after it:
+#   - randomized rounding fixes and propagates each integral column in turn;
+#     it now polls before each column;
+#   - shifting makes up to one pass per integral column, each a scan of an
+#     infeasible row's entries against the fractional columns plus a
+#     recomputation of every row's activity; it now polls before each pass.
+# Either, once stopped, returns there and tries no solution, as ziRound (#65).
+set(_key "mip-concurrent #153")
+file(READ "${MIP_DIR}/HighsPrimalHeuristics.cpp" ROUNDING_CONTENT)
+string(FIND "${ROUNDING_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  for (HighsInt i : intcols) {\n    double intval;\n")
+    mc_replace_once(ROUNDING_CONTENT "${_anchor}"
+        "  for (HighsInt i : intcols) {\n    // ${_key}: each fixing and its propagation first polls the stop.\n    if (mipsolver.mipdata_->terminatorTerminated()) return;\n    double intval;\n"
+        "the poll in randomizedRounding (#153)")
+    set(_anchor "    t++;\n    bool fractionalIntegersReduced = false;\n")
+    mc_replace_once(ROUNDING_CONTENT "${_anchor}"
+        "    // ${_key}: each pass first polls the stop.\n    if (mipsolver.mipdata_->terminatorTerminated()) return;\n${_anchor}"
+        "the poll in shifting (#153)")
+    mc_expect("${ROUNDING_CONTENT}" "${_key}" 2 "HighsPrimalHeuristics.cpp"
+        "the rounding heuristics' poll of the stop (#153)")
+    file(WRITE "${MIP_DIR}/HighsPrimalHeuristics.cpp" "${ROUNDING_CONTENT}")
+    message(STATUS "Applied the rounding heuristics' poll of the stop (#153) to HighsPrimalHeuristics.cpp")
+else()
+    message(STATUS "Rounding heuristics' poll of the stop (#153) already in HighsPrimalHeuristics.cpp, skipping")
 endif()

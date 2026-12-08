@@ -959,6 +959,80 @@ TEST_CASE("clique merging ends on a stopped terminator", "[highs][termination]")
     CHECK(merged[3].cliques == 3);
 }
 
+TEST_CASE("the root's rounding heuristics try no solution once stopped", "[highs][termination]") {
+    // The root runs randomized rounding (a fixing and a propagation per
+    // integral column) and shifting (up to one pass per integral column, each
+    // a scan of a row against the fractional columns and a recomputation of
+    // every row's activity) on its first LP's point even when the stop ended
+    // that LP, and neither polled the stop: on a large dense model a seat
+    // returned minutes after the race's stop.  Both now poll the MIP solver's
+    // terminator, per column fixed and per pass.  A solve of market-split
+    // stopped by its node limit after the root leaves its solver data live and
+    // its domain feasible; with its cutoff lifted, an unstopped call of each
+    // from the LP relaxation's point tries a solution (the slacks make every
+    // rounding feasible), reported to the MIP solution callback, and a stopped
+    // one tries none and records the stop.
+    const HighsLp model = market_split(5, 40);
+    std::atomic<HighsModelStatus> record{HighsModelStatus::kNotset};
+    struct Call {
+        int solutions = 0;
+        HighsModelStatus termination = HighsModelStatus::kNotset;
+    };
+    std::vector<Call> calls;
+    std::jthread([&] {
+        WorkerMip mip(model, record, 1, [](const std::string& /*message*/) {});
+        mip.highs.setOptionValue("presolve", "off");
+        HighsMipSolver& solver = *mip.solver;
+        solver.run();
+        REQUIRE(solver.modelstatus_ == HighsModelStatus::kSolutionLimit);
+        REQUIRE_FALSE(solver.mipdata_->workers.empty());
+        HighsMipWorker& worker = solver.mipdata_->workers[0];
+        REQUIRE_FALSE(worker.getGlobalDomain().infeasible());
+        // Shifting takes the fractional columns from the LP relaxation, so
+        // the point is its solution, as in a root separation round.
+        HighsLpRelaxation& lp = worker.getLpRelaxation();
+        REQUIRE_FALSE(lp.getFractionalIntegers().empty());
+        const std::vector<double> point = lp.getLpSolver().getSolution().col_value;
+        REQUIRE(point.size() == static_cast<std::size_t>(solver.numCol()));
+        int solutions = 0;
+        mip.callback.user_callback = [&solutions](int type, const std::string& /*message*/,
+                                                  const HighsCallbackOutput* /*out*/,
+                                                  HighsCallbackInput* /*in*/, void* /*data*/) {
+            if (type == kCallbackMipSolution) {
+                ++solutions;
+            }
+        };
+        mip.callback.active[kCallbackMipSolution] = true;
+        for (const bool stop : {false, true}) {
+            for (const bool shifting : {false, true}) {
+                // The cutoff would prune every rounded point, the solve's or
+                // the last call's.
+                solver.mipdata_->upper_bound = kHighsInf;
+                solver.mipdata_->upper_limit = kHighsInf;
+                solver.mipdata_->optimality_limit = kHighsInf;
+                solutions = 0;
+                solver.termination_status_ = HighsModelStatus::kNotset;
+                record.store(stop ? HighsModelStatus::kHighsInterrupt : HighsModelStatus::kNotset,
+                             std::memory_order_release);
+                if (shifting) {
+                    solver.mipdata_->heuristics.shifting(worker, point);
+                } else {
+                    solver.mipdata_->heuristics.randomizedRounding(worker, point);
+                }
+                calls.push_back({solutions, solver.termination_status_});
+            }
+        }
+    }).join();
+    REQUIRE(calls.size() == 4);
+    for (std::size_t i = 0; i < 2; ++i) {
+        CAPTURE(i);  // 0 randomized rounding, 1 shifting
+        CHECK(calls[i].solutions > 0);
+        CHECK(calls[i].termination == HighsModelStatus::kNotset);
+        CHECK(calls[2 + i].solutions == 0);
+        CHECK(calls[2 + i].termination == HighsModelStatus::kHighsInterrupt);
+    }
+}
+
 namespace {
 
 // A small general-integer model (14 columns in [0, 5], 3 rows, minimised):
