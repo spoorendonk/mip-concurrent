@@ -65,7 +65,7 @@ about `mipfeas` as a whole.
 - The race had a GPU and HiGHS did not, so the ratio includes the GPU too.
 - The runs had turbo on, against the benchmark protocol's turbo off.
 - HiGHS's runs were made a day or two before the race's, not interleaved with
-  them; two of them, rerun after the race's, took within 3% of their first
+  them; two of them, rerun after the race's, took about as long as the first
   time.
 
 ## Reproduce
