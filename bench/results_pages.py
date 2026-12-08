@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Write the results tables of README.md and docs/results.md from committed runs.
 
-The extract is `bench/hard25/runs.csv`: one row per solve of the hard run, as
-`bench/stages.py report` writes it into a results tree (`runs.csv`), copied
-here unchanged.  This script builds every results number on the two pages
-from it, between `<!-- <name>:start -->` and `<!-- <name>:end -->` markers,
-with the pinned harness's own statistics (`analyze_results.paired`,
-`MIPFEAS_SHIFT`), so the pages cannot drift from the report:
+The extract is `bench/hard25/runs.csv`: one row per solve of every hard run
+kept, each a results tree's rows as `bench/stages.py report` writes them
+(`runs.csv`), unchanged but for a leading `run` column naming the run (the
+issue that reported it; bench/README.md records each run's provenance).  This
+script builds every results number on the two pages from run `RUN`'s rows,
+between `<!-- <name>:start -->` and `<!-- <name>:end -->` markers, with the
+pinned harness's own statistics (`analyze_results.paired`, `MIPFEAS_SHIFT`),
+so the pages cannot drift from the report:
 
-    bench/results_pages.py            # rewrite the tables in place
-    bench/results_pages.py --check    # exit 1 when a page differs (ctest)
+    bench/results_pages.py                          # rewrite the tables in place
+    bench/results_pages.py --check                  # exit 1 when a page differs (ctest)
+    bench/results_pages.py --add <tree>/runs.csv --run <id>   # append a run's rows
 
 Standard library only, as the rest of bench/.
 """
@@ -36,6 +39,8 @@ PAGES = {
 DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 # The race's arm and the comparator, as stages.py names them.
 RACE, HIGHS = "stage4", "vanilla"
+# The run the pages show: HiGHS v1.16.1, the race's CUDA build.
+RUN = "147"
 
 
 def load_harness(bench: Path) -> ModuleType:
@@ -47,18 +52,39 @@ def load_harness(bench: Path) -> ModuleType:
     return importlib.import_module("analyze_results")
 
 
-def read_runs(path: Path) -> dict[str, dict[str, dict[str, str]]]:
-    """Each arm's rows by instance; one seed per instance."""
+def read_runs(path: Path, run: str) -> dict[str, dict[str, dict[str, str]]]:
+    """Run `run`'s rows of each arm by instance; one seed per instance."""
     runs: dict[str, dict[str, dict[str, str]]] = {}
     with path.open(newline="") as f:
         for row in csv.DictReader(f):
+            if row["run"] != run:
+                continue
             arm = runs.setdefault(row["config"], {})
             if row["instance"] in arm:
                 sys.exit(
                     f"results_pages: {path}: two {row['config']} rows for {row['instance']}"
+                    f" in run {run}"
                 )
             arm[row["instance"]] = row
+    if not runs:
+        sys.exit(f"results_pages: {path} has no run {run}")
     return runs
+
+
+def add_run(path: Path, tree_runs: Path, run: str) -> None:
+    """Append a results tree's `runs.csv` to the extract as run `run`."""
+    with path.open(newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        if any(row[0] == run for row in reader):
+            sys.exit(f"results_pages: {path} already has run {run}")
+    with tree_runs.open(newline="") as f:
+        reader = csv.reader(f)
+        if ["run", *next(reader)] != header:
+            sys.exit(f"results_pages: {tree_runs}'s columns are not {path}'s")
+        rows = [[run, *row] for row in reader]
+    with path.open("a", newline="") as f:
+        csv.writer(f, lineterminator="\n").writerows(rows)
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
@@ -127,9 +153,23 @@ def main() -> int:
         default=DEFAULT_HARNESS,
         help="the pinned mip-heuristics bench/ directory (default: the build's)",
     )
+    parser.add_argument(
+        "--add",
+        type=Path,
+        metavar="RUNS_CSV",
+        help="append a results tree's runs.csv to the extract (with --run), then stop",
+    )
+    parser.add_argument(
+        "--run", help="the appended run's name: the issue that reported it"
+    )
     args = parser.parse_args()
+    if (args.add is None) != (args.run is None):
+        parser.error("--add and --run go together")
+    if args.add is not None:
+        add_run(RUNS, args.add, args.run)
+        return 0
     ar = load_harness(args.harness)
-    runs = read_runs(RUNS)
+    runs = read_runs(RUNS, RUN)
     blocks = {"results": summary(ar, runs), "per-instance": per_instance(runs)}
     stale = []
     for page, names in PAGES.items():

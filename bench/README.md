@@ -171,6 +171,10 @@ bench/stages.py report --suite hard25 --output <tree>   # wins against vanilla, 
 
 All five chunks ran one race binary from before #129 (sha256 54e8b21336de, built at c008b7f): 14 of its races returned more than the 1 s grace past the 600 s stop, the latest by 323.3 s (square41). Every table of the report but the harness's summary reads a late run cut at 600 s, so the overruns reach neither the arms table nor the paired comparison.
 
+**Result at HiGHS v1.16.1** (#147, [report](https://github.com/spoorendonk/mip-concurrent/issues/147#issuecomment-7512003656)): `stage4` from mip-concurrent 463e473, a CUDA build (sha256 1848137a9858), its first seat running mip-heuristics' GPU FJ race on the host's RTX 5070 Ti, against stock HiGHS v1.16.1 (sha256 ac192b5d49e4) with no GPU, the label GPU/CPU; vanilla is mip-heuristics#463's arm, reused (same host, binary and protocol; run 2026-12-06/07, stage4 2026-12-08, a vanilla rerun of two instances after stage4 within 2.1%). Same host, pinning, 16 threads, 600 s and seed 0 as #124, turbo on. Paired primal-integral ratio 0.316 (95% interval [0.168, 0.596], p 0.001), 15/8/2 better/tied/worse (sign test p 0.002); feasible by 600 s: vanilla 6/25, stage4 16/25; busy threads median 2.90 and 15.75. 13 races returned more than 1 s late, square41 at 910.9 s and square47 at 854.4 s (#153), cut at 600 s as above.
+
+[`hard25/runs.csv`](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/hard25/runs.csv) keeps both runs: each tree's `runs.csv` rows unchanged, behind a leading `run` column naming the run by its issue (`124` at HiGHS v1.16.0, `147` at v1.16.1). `bench/results_pages.py --add <tree>/runs.csv --run <issue>` appends a run, and the run its `RUN` names fills the README's and `docs/results.md`'s tables (`bench/results_pages.py`; ctest `results_pages` checks them).
+
 ## What `run` does
 
 0. **Checks** every binary, the MIPLIB directory and the instance list, using the harness's own `check_binary`, `resolve_data_dir` and `find_instance_file`, before anything is staged. `--dry-run` stops here and prints one harness command per pending instance and one race command per pending race.

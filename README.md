@@ -53,12 +53,12 @@ The paired primal integral of the race over stock HiGHS at equal threads (below 
 <!-- results:start -->
 | Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / HiGHS | Busy threads: race / HiGHS |
 |---|---|---|---|---|---|---|
-| Hardest `mipfeas` | 25 | 0.469 | [0.260, 0.848] | 10 / 12 / 3 | 13 / 6 | 15.8 / 3.0 |
+| Hardest `mipfeas` | 25 | 0.316 | [0.168, 0.596] | 15 / 8 / 2 | 16 / 6 | 15.8 / 2.9 |
 <!-- results:end -->
 
-Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on): the race's first 16 entries against HiGHS v1.16.0's parallel tree search.
+Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on) with an NVIDIA GeForce RTX 5070 Ti: the race's first 16 entries, its first also running mip-heuristics' GPU feasibility-jump race, against HiGHS v1.16.1's parallel tree search, which uses no GPU.
 The list was picked for HiGHS's poor showing, so the ratio leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
-Known issue: equal threads are not equal busy threads (the table's last column), so the ratio includes the CPU each side used.
+Known issue: equal threads are not equal busy threads (the table's last column), and only the race had a GPU, so the ratio includes the CPU and GPU each side used.
 
 ## Usage
 
