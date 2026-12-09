@@ -80,7 +80,9 @@ as a whole.
 - SCIP's LP solver is SoPlex, the others' HiGHS's own.
 - SCIP's incumbent times are generous to it: they are those of whichever
   solver found the solution, which its deterministic mode does not report
-  until a synchronisation round.
+  until a synchronisation round; and where the solution SCIP returned was
+  never timed, as it was found after a better one another solver kept, it
+  is dated at the earliest time it can have been found.
 - The runs had turbo on, against the benchmark protocol's turbo off.
 - HiGHS's runs were made a day or two before the race's, and SCIP's a day
   after, not interleaved with them; a few of the earlier runs, rerun after

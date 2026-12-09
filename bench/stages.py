@@ -1941,7 +1941,8 @@ def scip_as_returned(ph: ModuleType, r, path: str) -> None:
     the driver's trace times every solver's new best, so on a run where a
     losing solver found better, the trace holds solutions SCIP never gave
     back.  Every trace incumbent better than SCIP's final primal bound (by
-    more than 1e-6 relative) is dropped; all of them when it returned none.
+    more than 1e-6 relative) is dropped; all of them when it returned none,
+    though a killed run that returned nothing is left as it is.
     When the returned objective is then not among the kept incumbents, the
     trace's improving filter hid it, which happens only if it was found after
     the first dropped incumbent, so it is put in at that incumbent's time: the
@@ -1955,6 +1956,10 @@ def scip_as_returned(ph: ModuleType, r, path: str) -> None:
         return abs(v - z) <= 1e-6 * max(1.0, abs(z))
 
     if not r.incumbents or (math.isfinite(z) and same(r.incumbents[-1].objective)):
+        return
+    # Killed before it returned: nothing to score against (and a killed
+    # driver prints no trace anyway).
+    if r.killed and not math.isfinite(z):
         return
     if math.isfinite(z):
         with open(path) as f:

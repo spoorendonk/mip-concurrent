@@ -1965,6 +1965,11 @@ class RaceScoring(unittest.TestCase):
             stages_py.scip_as_returned(ph, r, path)
             got = [(i.time, i.objective) for i in r.incumbents]
             self.assertEqual(got, want, (sense, trace, returned))
+        # Killed before it returned: its trace is kept.
+        r = ph.SolveResult(killed=True)
+        r.incumbents = [ph.Incumbent(10, 75, "", 0)]
+        stages_py.scip_as_returned(ph, r, path)
+        self.assertEqual(len(r.incumbents), 1)
 
     def test_report_cuts_a_late_race_at_the_limit(self) -> None:
         # The race reaches all's 302 only after the limit, proves it, and
