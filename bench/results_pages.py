@@ -124,7 +124,7 @@ def add_run(runs_csv: Path | None, traces_csv: Path | None, run: str) -> None:
         _, traces = run_rows(TRACES, traces_csv, run)
     if traces is not None:
         held = runs
-        if held is None:
+        if held is None and RUNS.exists():
             with RUNS.open(newline="") as f:
                 held = [row for row in csv.reader(f) if row[0] == run]
         if not held:
@@ -135,6 +135,13 @@ def add_run(runs_csv: Path | None, traces_csv: Path | None, run: str) -> None:
             sys.exit(
                 f"results_pages: {traces_csv} has solves run {run}'s rows lack: {stray[:3]}"
             )
+        # Every arm and seed of the run traced (a solve itself may have no
+        # rows: a killed run that found nothing).
+        missing = sorted(
+            {tuple(r[1:3]) for r in held} - {tuple(r[1:3]) for r in traces}
+        )
+        if missing:
+            sys.exit(f"results_pages: {traces_csv} lacks run {run}'s {missing}")
     if runs is not None:
         append(RUNS, runs, runs_header)
     if traces is not None:
