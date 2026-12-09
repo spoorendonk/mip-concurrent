@@ -315,6 +315,9 @@ RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+
 # The SCIP driver's lines after the race's (bench/scip/scip_trace.cpp).
 SCIP_PRESOLVE_RE = re.compile(r"^presolve\s+(\S+)$", re.MULTILINE)
 SCIP_CHECK_RE = re.compile(r"^trace check (\S+)$", re.MULTILINE)
+# SCIP's own problem statistics: the objective sense, which the race's lines
+# do not carry.
+SCIP_SENSE_RE = re.compile(r"^\s*Objective\s*:\s*(minimize|maximize)", re.MULTILINE)
 # A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
 # Polls that find the pool unchanged (one atomic load each) are not timed.
 OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
@@ -1673,13 +1676,17 @@ def clip_late_runs(
     but its win count reads a finished run's final primal bound, which a run
     that returned late may have improved after the limit (#129: a race's HiGHS
     seats returned up to 233 s past a 600 s stop), as may any run scored at a
-    `tl` shorter than it ran at.  Such a run's primal bound becomes its last
-    incumbent by `tl`, in place, so the arms, paired and per-instance tables
-    and the per-run CSV read it so; the harness's own summary, printed first
-    from its own reading of the logs, does not.  Its dual bound and gap are
-    left as logged: no table here reads them.  A killed run without a report
-    has no solve time and is not cut: the arms table's killed column counts
-    it, and the harness already reads it off its incumbents.
+    `tl` shorter than it ran at.  Such a run is cut in place to its state at
+    `tl`, so every table here and the per-run CSV read that state; the
+    harness's own summary, printed first from its own reading of the logs,
+    does not.  Its incumbents are those by `tl` and its grace, its primal
+    bound the last of them; its status, a status it reached after `tl`, is
+    the time limit; its dual bound, gap and P-D integral, which its log gives
+    only as of its return, are unknown (the parser's unset values).  Its solve
+    time stays as logged, for the late list and the SCIP table's lateness: the
+    harness scores a run that is not `Optimal` at `tl` anyway.  A killed run
+    without a report has no solve time and is not cut: the arms table's killed
+    column counts it, and the harness already reads it off its incumbents.
 
     Returns (arm, seed, instance, returned at) for each run of the `shown`
     instances that returned past `ran_at`, the limit the tree ran at, and its
@@ -1696,8 +1703,13 @@ def clip_late_runs(
                     late.append((arm, seed, inst, r.solve_time))
                 if r.solve_time <= tl + grace:
                     continue
+                unset = ph.SolveResult()
+                r.incumbents = [i for i in r.incumbents if i.time < tl + grace]
                 last = r.last_incumbent_at(tl)
-                r.primal_bound = float("inf") if last is None else last
+                r.primal_bound = unset.primal_bound if last is None else last
+                r.status = RACE_STATUS["time limit"]
+                r.dual_bound, r.gap = unset.dual_bound, unset.gap
+                r.pd_integral = unset.pd_integral
     return late
 
 
@@ -1711,8 +1723,9 @@ def print_late(
     print(
         f"Runs that returned more than the {grace:g} s grace past the {ran_at:g} s"
         " limit they ran at.  Every table of this report but the harness's"
-        " summary reads them cut at the report's limit (primal bound, proof,"
-        " time).\n"
+        " summary, and the per-run CSV, reads them cut at the report's limit:"
+        " incumbents, primal bound, status (the time limit), proof and time;"
+        " their dual bound and gap are unknown there.\n"
     )
     print(
         "| arm | seed | instance | returned at [s] | late by [s] |\n|---|---|---|---|---|"
@@ -1913,7 +1926,54 @@ def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
             for f in sorted(os.listdir(logs))
             if f.endswith(".log")
         }
+        if arm == SCIP_ARM:
+            for f, r in out[seed].items():
+                scip_as_returned(ph, r, os.path.join(logs, f"{f}.log"))
     return out
+
+
+def scip_as_returned(ph: ModuleType, r, path: str) -> None:
+    """Score a `scip` run on the solutions SCIP returned, in place (#155).
+
+    SCIP's concurrent solve returns only the winning solver's solutions, but
+    the driver's trace times every solver's new best, so on a run where a
+    losing solver found better, the trace holds solutions SCIP never gave
+    back.  Every trace incumbent better than SCIP's final primal bound (by
+    more than 1e-6 relative) is dropped; all of them when it returned none.
+    When the returned objective is then not among the kept incumbents, the
+    trace's improving filter hid it, which happens only if it was found after
+    the first dropped incumbent, so it is put in at that incumbent's time: the
+    earliest it can have been found.  The kept incumbents keep their trace
+    times, from whichever solver found them, which deterministic mode does not
+    show while it runs: generous to SCIP, as the inserted time is.
+    """
+    z = r.primal_bound
+
+    def same(v: float) -> bool:
+        return abs(v - z) <= 1e-6 * max(1.0, abs(z))
+
+    if not r.incumbents or (math.isfinite(z) and same(r.incumbents[-1].objective)):
+        return
+    if math.isfinite(z):
+        with open(path) as f:
+            sense = SCIP_SENSE_RE.search(f.read())
+        if sense is None:
+            die(f"{path}: no objective sense in SCIP's log")
+        sign = 1.0 if sense[1] == "minimize" else -1.0
+        dropped = [
+            k
+            for k, i in enumerate(r.incumbents)
+            if sign * i.objective < sign * z and not same(i.objective)
+        ]
+    else:
+        dropped = list(range(len(r.incumbents)))
+    if not dropped:
+        return
+    kept = [i for k, i in enumerate(r.incumbents) if k not in dropped]
+    if math.isfinite(z) and not any(same(i.objective) for i in kept):
+        first = dropped[0]
+        kept.insert(first, ph.Incumbent(r.incumbents[first].time, z, "", 0))
+    r.incumbents = kept
 
 
 def print_overhead(output: str, arms: list[str], instances: list[str]) -> None:
@@ -2299,8 +2359,9 @@ def print_scip(
         "The scip arm: SCIP's concurrent solve through bench/scip/scip_trace.cpp,"
         " a driver that times each new best solution any of its solvers finds."
         "  Presolve: SCIP's presolve, run once and serially before its solvers"
-        " start.  Over: seconds past the limit it returned.  Trace check: whether"
-        " the trace's last objective is SCIP's final primal bound.\n"
+        " start.  Over: seconds past the limit it returned.  Incumbents: those"
+        " by the report's limit.  Trace check: whether the trace's last"
+        " objective is SCIP's final primal bound, as the run returned.\n"
     )
     print(
         "| instance | seed | presolve [s] | time [s] | over [s] | incumbents "
@@ -2516,6 +2577,14 @@ def cmd_report(args: argparse.Namespace) -> None:
     # `tl` does not change; every run is still read cut at `tl`.
     ran_at = (read_manifest(output) or {}).get("time_limit")
     late = clip_late_runs(ph, results, tl, ran_at, set(instances))
+    late_harness = sum(arm in harness_arms for arm, *_ in late)
+    if late_harness:
+        print(
+            f"\nThe harness's summary above reads its logs uncut: {late_harness}"
+            " of its runs returned late (Late returns below), and their"
+            " final values there are as of their return.  The tables below"
+            " read them cut at the limit."
+        )
     z = ar.parse_mipfeas_z(os.path.join(bench, "mipfeas_optimal_objective.csv"))
     agg = ar.aggregate_results(results, arms, tl)
     ref = args.reference if args.reference in arms else None

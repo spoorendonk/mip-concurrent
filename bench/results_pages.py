@@ -37,10 +37,13 @@ PAGES = {
     ROOT / "docs" / "results.md": ("results", "per-instance"),
 }
 DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
-# The race's arm and the comparator, as stages.py names them.
-RACE, HIGHS = "stage4", "vanilla"
-# The run the pages show: HiGHS v1.16.1, the race's CUDA build.
-RUN = "147"
+# The race's arm and each comparator's, as stages.py names them, with the
+# comparator's name on the pages.
+RACE = "stage4"
+OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent"}
+# The run the pages show: HiGHS v1.16.1 and the race's CUDA build (#147's
+# runs), and SCIP 10.1.0 scored as returned.
+RUN = "155"
 
 
 def load_harness(bench: Path) -> ModuleType:
@@ -88,50 +91,60 @@ def add_run(path: Path, tree_runs: Path, run: str) -> None:
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
-    """The aggregate table: the paired primal-integral ratio, feasible counts
-    and each arm's median busy threads (CPU time over wall time)."""
+    """The aggregate table, a row per comparator: the race's paired
+    primal-integral ratio over it, feasible counts and each arm's median busy
+    threads (CPU time over wall time)."""
     instances = sorted(runs[RACE])
-    if sorted(runs[HIGHS]) != instances:
-        sys.exit("results_pages: the two arms ran different instances")
-    race = [float(runs[RACE][i]["primal_integral"]) for i in instances]
-    highs = [float(runs[HIGHS][i]["primal_integral"]) for i in instances]
-    st = ar.paired(race, highs, ar.MIPFEAS_SHIFT)
-    feasible = [
-        sum(runs[arm][i]["feasible"] == "True" for i in instances)
-        for arm in (RACE, HIGHS)
-    ]
-    busy = []
-    for arm in (RACE, HIGHS):
-        measured = [runs[arm][i]["busy_threads"] for i in instances]
+    for arm in (RACE, *OTHERS):
+        if sorted(runs.get(arm, ())) != instances:
+            sys.exit(f"results_pages: {arm} did not run the race's instances")
+
+    def column(arm: str, key: str) -> list[str]:
+        return [runs[arm][i][key] for i in instances]
+
+    def busy(arm: str) -> float:
+        measured = column(arm, "busy_threads")
         if "" in measured:
             sys.exit(f"results_pages: a {arm} run has no busy_threads")
-        busy.append(statistics.median(map(float, measured)))
-    return (
-        "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse "
-        "| Feasible: race / HiGHS | Busy threads: race / HiGHS |\n"
-        "|---|---|---|---|---|---|---|\n"
-        f"| Hardest `mipfeas` | {st.n} | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] "
-        f"| {st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} "
-        f"| {busy[0]:.1f} / {busy[1]:.1f} |\n"
-    )
+        return statistics.median(map(float, measured))
+
+    race = [float(v) for v in column(RACE, "primal_integral")]
+    lines = [
+        (
+            "| Race against | n | Primal-integral ratio | 95% CI | Better / tied / worse "
+            "| Feasible: race / other | Busy threads: race / other |"
+        ),
+        "|---|---|---|---|---|---|---|",
+    ]
+    for arm, name in OTHERS.items():
+        other = [float(v) for v in column(arm, "primal_integral")]
+        st = ar.paired(race, other, ar.MIPFEAS_SHIFT)
+        feasible = [column(a, "feasible").count("True") for a in (RACE, arm)]
+        lines.append(
+            f"| {name} | {st.n} | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] "
+            f"| {st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} "
+            f"| {busy(RACE):.1f} / {busy(arm):.1f} |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def per_instance(runs: dict[str, dict[str, dict[str, str]]]) -> str:
     """One row per instance: each arm's primal integral and first solution."""
+    arms = (RACE, *OTHERS)
 
     def first(row: dict[str, str]) -> str:
         return f"{float(row['t_first']):.1f}" if row["feasible"] == "True" else "-"
 
+    names = " | ".join(OTHERS.values())
     lines = [
-        "| Instance | Primal integral: race | HiGHS | First solution [s]: race | HiGHS |",
-        "|---|---|---|---|---|",
+        f"| Instance | Primal integral: race | {names} | First solution [s]: race | {names} |",
+        "|---" * (1 + 2 * len(arms)) + "|",
     ]
     for i in sorted(runs[RACE]):
-        r, h = runs[RACE][i], runs[HIGHS][i]
-        lines.append(
-            f"| `{i}` | {float(r['primal_integral']):.3f} | {float(h['primal_integral']):.3f} "
-            f"| {first(r)} | {first(h)} |"
-        )
+        rows = [runs[a][i] for a in arms]
+        pis = " | ".join(f"{float(r['primal_integral']):.3f}" for r in rows)
+        firsts = " | ".join(first(r) for r in rows)
+        lines.append(f"| `{i}` | {pis} | {firsts} |")
     return "\n".join(lines) + "\n"
 
 

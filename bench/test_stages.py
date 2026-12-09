@@ -1886,8 +1886,11 @@ class RaceScoring(unittest.TestCase):
         # The SCIP driver's log is SCIP's own output, then the race's lines
         # and its own: scored by the race's parser, with the same numbers.
         os.makedirs(os.path.join(self.tree, "scip", "seed0"))
-        # cbs-cta returns 20 s late, its last incumbent before the limit.
-        late = {"cbs-cta": (RACE_RUNS["cbs-cta"][0], "time limit", T + 20)}
+        # cbs-cta returns 20 s late, optimal with an incumbent found after the
+        # limit: cut there, as stage1's run, with neither.
+        late = {
+            "cbs-cta": ([*RACE_RUNS["cbs-cta"][0], (T + 10, -1)], "optimal", T + 20)
+        }
         for inst, run in (RACE_RUNS | late).items():
             with open(
                 os.path.join(self.tree, "scip", "seed0", f"{inst}.log"), "w"
@@ -1907,6 +1910,8 @@ class RaceScoring(unittest.TestCase):
             self.assertEqual(row["opt_proven"], str(proven), inst)
             self.assertEqual(float(row["solve_time"]), t, inst)
         self.assertEqual(got["scip", "neos-911970"]["status"], "Killed (timeout)")
+        self.assertEqual(got["scip", "cbs-cta"]["status"], "Time limit reached")
+        self.assertEqual(float(got["scip", "cbs-cta"]["primal_bound"]), 0)
         # Its driver's CPU record, as a HiGHS run's.
         self.assertEqual(got["scip", "air05"]["busy_threads"], "15.000")
         self.assertEqual(arm_rows(proc.stdout)["scip"], arm_rows(proc.stdout)["stage1"])
@@ -1924,6 +1929,42 @@ class RaceScoring(unittest.TestCase):
         self.assertRegex(
             table, r"(?m)^\| neos-911970 \| 0 \| - \| - \| - \| 0 \| - \|$"
         )
+
+    def test_scip_scores_as_returned(self) -> None:
+        # The trace's incumbents better than what SCIP returned are dropped,
+        # and a returned objective the trace's improving filter hid goes in at
+        # the first dropped incumbent's time.
+        ph = stages_py.import_harness(os.path.join(MH_SRC, "bench"), "parse_highs_log")
+        path = os.path.join(self.tree, "scip.log")
+        for sense, trace, returned, want in (
+            # square41's shape: 73 hidden behind 52, put in at 149.4 s.
+            (
+                "minimize",
+                [(148.7, 75), (149.4, 52), (284.5, 26)],
+                73,
+                [(148.7, 75), (149.4, 73)],
+            ),
+            # The returned 52 is in the trace; 26 after it is dropped.
+            (
+                "minimize",
+                [(148.7, 75), (149.4, 52), (284.5, 26)],
+                52,
+                [(148.7, 75), (149.4, 52)],
+            ),
+            # Within 1e-6 relative of the returned objective: kept.
+            ("minimize", [(10, 75), (20, 52 - 1e-6)], 52, [(10, 75), (20, 52 - 1e-6)]),
+            # Maximizing: better is larger.
+            ("maximize", [(10, 5), (20, 9)], 7, [(10, 5), (20, 7)]),
+            # Nothing returned: nothing kept.
+            ("minimize", [(10, 75)], math.inf, []),
+        ):
+            with open(path, "w") as f:
+                f.write(f"  Objective        : {sense}, 3 non-zeros\n")
+            r = ph.SolveResult(primal_bound=returned)
+            r.incumbents = [ph.Incumbent(t, z, "", 0) for t, z in trace]
+            stages_py.scip_as_returned(ph, r, path)
+            got = [(i.time, i.objective) for i in r.incumbents]
+            self.assertEqual(got, want, (sense, trace, returned))
 
     def test_report_cuts_a_late_race_at_the_limit(self) -> None:
         # The race reaches all's 302 only after the limit, proves it, and
@@ -1956,6 +1997,9 @@ class RaceScoring(unittest.TestCase):
         with open(os.path.join(self.tree, "runs.csv")) as f:
             got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
         self.assertEqual(float(got["stage1", "30n20b8"]["primal_bound"]), 604)
+        # It proved optimality only after the limit: at the limit it was
+        # still running.
+        self.assertEqual(got["stage1", "30n20b8"]["status"], "Time limit reached")
 
         # Scored at 2T, the run is not cut, but it was late at the T it ran
         # at, so it is still listed.
