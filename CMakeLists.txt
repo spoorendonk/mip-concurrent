@@ -476,7 +476,7 @@ unset(_package_cuda)
 unset(_package_dir)
 
 # --- Python module ---
-# `mip_concurrent._core`, the command line's race (`solve_cli`) for the
+# `mip_concurrent._core`, the C++ entry point (`highs_api.h`) for the
 # package in python/mip_concurrent.  pybind11 comes from the wheel's build
 # requirements.  Installed as component `python` alone, which the wheel
 # installs, so the dependencies' install rules stay out of it.

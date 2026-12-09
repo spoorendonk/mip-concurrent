@@ -1,7 +1,7 @@
 #pragma once
 
 // Worker-adapter side: the race's setup, which the C++ entry points
-// (`highs_api.h`), the executable and the Python module all run.
+// (`highs_api.h`, which the Python module calls) and the executable run.
 
 #include "api.h"
 #include "race.h"
@@ -38,7 +38,7 @@ struct SolvedRace {
 std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options options,
                                                   std::stop_token stop, const Callbacks& callbacks);
 
-// The command line's race, which the executable and the Python module run:
+// The executable's race:
 // `cli`'s model read (`read_model`), then `solve_race` with the setup's
 // warnings on stderr.
 std::expected<SolvedRace, std::string> solve_cli(const CliArgs& cli, std::stop_token stop);

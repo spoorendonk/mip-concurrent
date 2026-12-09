@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -113,6 +114,58 @@ def test_usage_error_is_value_error() -> None:
     # True on an option that takes a value is a missing value, wherever it is.
     with pytest.raises(ValueError, match="needs a value"):
         mip_concurrent.solve(FLUGPL, log_dir=True, no_heuristics=True)
+
+
+def test_a_keyword_per_flag() -> None:
+    usage = subprocess.run(
+        [EXECUTABLE, "--help"], capture_output=True, text=True, check=True
+    ).stdout
+    flags = set(re.findall(r"--[a-z][a-z-]*", usage)) - {"--help"}
+    assert {"--" + name.replace("_", "-") for name in _core.keywords} == flags
+
+
+def test_value_of_the_wrong_kind_is_value_error() -> None:
+    for keywords, message in (
+        ({"threads": "2"}, "--threads must be an integer"),
+        ({"threads": 0}, "--threads must be an integer"),
+        ({"lns_time_limit": "3"}, "--lns-time-limit needs a number"),
+        ({"no_heuristics": 1}, "--no-heuristics is a switch"),
+        ({"local_mip_restart": "worst"}, "--local-mip-restart must be one of"),
+        ({"seed": 2**31}, "--seed must be an integer"),
+        ({"no_bound_sharing": True, "integer_bounds_only": True}, "shares bounds"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            mip_concurrent.solve(FLUGPL, **keywords)
+
+
+def test_trace_and_callback_agree() -> None:
+    seen: list[mip_concurrent.Incumbent] = []
+    result = mip_concurrent.solve(
+        FLUGPL, threads=2, time_limit=10, mip_rel_gap=0, on_incumbent=seen.append
+    )
+    assert result.status == "optimal"
+    assert result.trace
+    assert seen == result.trace
+    times = [entry.time for entry in result.trace]
+    assert times == sorted(times)
+    objectives = [entry.objective for entry in result.trace]
+    assert objectives == sorted(objectives, reverse=True)  # flugpl minimizes
+    assert objectives[-1] == pytest.approx(result.objective, rel=1e-9)
+    assert all(0 <= entry.worker < len(result.workers) for entry in result.trace)
+
+
+def test_callback_exception_is_raised() -> None:
+    # Mid-race it stops the race as Ctrl-C does; flugpl may be solved before
+    # the first poll, which hands the trace over after the race.
+    calls: list[float] = []
+
+    def refuse(entry: mip_concurrent.Incumbent) -> None:
+        calls.append(entry.objective)
+        raise LookupError(entry.objective)
+
+    with pytest.raises(LookupError):
+        mip_concurrent.solve(FLUGPL, threads=2, time_limit=10, on_incumbent=refuse)
+    assert len(calls) == 1
 
 
 def test_gap_defaults_are_the_executables() -> None:

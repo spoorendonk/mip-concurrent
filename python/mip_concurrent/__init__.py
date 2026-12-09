@@ -9,12 +9,26 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from . import _core
 
-__all__ = ["Result", "WorkerRow", "solve"]
+__all__ = ["Incumbent", "Result", "WorkerRow", "solve"]
+
+
+@dataclass(frozen=True)
+class Incumbent:
+    """One improvement of the race's best objective: a line of the
+    executable's incumbent trace."""
+
+    time: float
+    """Wall-clock seconds since the race started."""
+    objective: float
+    """The new best objective, offset included."""
+    worker: int
+    """The worker that found it."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +83,9 @@ class Result:
     """Wall-clock seconds of the race."""
     workers: list[WorkerRow]
     """One row per worker."""
+    trace: list[Incumbent]
+    """Every improvement of the best objective, in order, the last one the
+    objective reported (up to a relative 1e-9); empty without a solution."""
 
 
 # What solve() calls on a model object, as highspy's Highs has them.
@@ -82,10 +99,6 @@ _HIGHS_CALLS = (
 )
 
 
-def _flag(name: str) -> str:
-    return "--" + name.replace("_", "-")
-
-
 def solve(
     model: str | os.PathLike[str] | object,
     /,
@@ -96,6 +109,7 @@ def solve(
     config: str | os.PathLike[str] | None = None,
     mip_rel_gap: float = 1e-4,
     mip_abs_gap: float = 1e-6,
+    on_incumbent: Callable[[Incumbent], object] | None = None,
     **switches: object,
 ) -> Result:
     """Run the race on ``model``, as ``mip-concurrent`` does.
@@ -107,9 +121,11 @@ def solve(
     fresh, silent object of its type, which writes it to a temporary MPS file
     that is raced and deleted: HiGHS writes every number at 17 significant
     digits, so the race reads the same numbers, and the file is read back
-    first to check that every column kept its integrality.  The race runs mip-concurrent's own HiGHS, not the
-    object's, and leaves the object, its names included, as it was.  To hand
-    the race's solution back to it::
+    first to check that every column kept its integrality.  The race runs
+    mip-concurrent's own HiGHS, not the object's: highspy is a module of its
+    own around its own HiGHS, whose objects this one cannot take, hence the
+    file.  The object, its names included, is left as it was.  To hand the
+    race's solution back to it::
 
         if result.solution:
             n = len(result.solution)
@@ -119,11 +135,17 @@ def solve(
     ``time_limit`` is ``--time-limit`` (``None``: no limit), ``threads`` is
     ``--threads`` (``None``: the physical cores), and so on.  Every other
     option is a keyword in ``switches``, its flag's name with underscores:
-    ``True`` gives a flag alone (``no_heuristics=True`` is
-    ``--no-heuristics``; on an option that takes a value it is a usage error),
-    ``None`` or ``False`` leaves it out (the default stays), and any other
-    value is the flag's argument (``lns_time_limit=3`` is
-    ``--lns-time-limit 3``, ``log_dir="logs"`` writes each worker's log there).
+    ``True`` sets a switch (``no_heuristics=True`` is ``--no-heuristics``; on
+    an option that takes a value it is a usage error), ``None`` or ``False``
+    leaves it out (the default stays), and any other value is the flag's
+    value: a number, a path or text, as the flag takes (``lns_time_limit=3``
+    is ``--lns-time-limit 3``, ``log_dir="logs"`` writes each worker's log
+    there).
+
+    ``on_incumbent``, when given, is called with each :class:`Incumbent` of
+    the trace, in order, on the calling thread, at most a tenth of a second
+    after the race found it and the rest before ``solve`` returns.  An
+    exception from it stops the race and is raised.
 
     The GIL is released while the race runs; Ctrl-C stops it and raises
     :class:`KeyboardInterrupt` (during the model's read, once the read ends).
@@ -136,27 +158,24 @@ def solve(
             integrality changed, included), or a race whose every
             HiGHS worker failed (its exit status 1).
     """
-    args = ["--seed", str(seed)]
-    args += ["--mip-rel-gap", repr(float(mip_rel_gap))]
-    args += ["--mip-abs-gap", repr(float(mip_abs_gap))]
-    if time_limit is not None:
-        args += ["--time-limit", repr(float(time_limit))]
-    if threads is not None:
-        args += ["--threads", str(threads)]
-    if config is not None:
-        args += ["--config", os.fspath(config)]
-    for name, value in switches.items():
-        if value is None or value is False:
-            continue
-        args.append(_flag(name))
-        if value is not True:
-            args.append(
-                os.fspath(value) if isinstance(value, os.PathLike) else str(value)
-            )
+    options: dict[str, object] = {
+        "seed": seed,
+        "mip_rel_gap": mip_rel_gap,
+        "mip_abs_gap": mip_abs_gap,
+        "time_limit": time_limit,
+        "threads": threads,
+        "config": config,
+    }
+    options.update(switches)
+    hand_over = (
+        None
+        if on_incumbent is None
+        else lambda time, objective, worker: on_incumbent(
+            Incumbent(time, objective, worker)
+        )
+    )
     if isinstance(model, (str, os.PathLike)):
-        path = os.fspath(model)
-        # A leading dash would read as a flag.
-        return _race(["./" + path if path.startswith("-") else path, *args])
+        return _race(os.fspath(model), options, hand_over)
     if not all(callable(getattr(model, name, None)) for name in _HIGHS_CALLS):
         raise TypeError(
             "solve() takes a model file's path or a highspy Highs (an object "
@@ -165,7 +184,7 @@ def solve(
     with tempfile.TemporaryDirectory(prefix="mip_concurrent_") as directory:
         path = os.path.join(directory, "model.mps")
         _write_mps(model, path)
-        return _race([path, *args])
+        return _race(path, options, hand_over)
 
 
 def _write_mps(model: Any, path: str) -> None:
@@ -201,12 +220,12 @@ def _integer_columns(integrality: Any) -> dict[int, int]:
     return {j: int(kind) for j, kind in enumerate(integrality) if int(kind)}
 
 
-def _race(args: list[str]) -> Result:
-    raw = _core.solve(args)
+def _race(
+    path: str,
+    options: dict[str, object],
+    on_incumbent: Callable[[float, float, int], object] | None,
+) -> Result:
+    raw = _core.solve(path, options, on_incumbent)
     workers = [WorkerRow(**row) for row in raw.pop("workers")]
-    winner = raw["winner"]
-    return Result(
-        **raw,
-        winner_seat=None if winner is None else workers[winner].seat,
-        workers=workers,
-    )
+    trace = [Incumbent(*entry) for entry in raw.pop("trace")]
+    return Result(**raw, workers=workers, trace=trace)

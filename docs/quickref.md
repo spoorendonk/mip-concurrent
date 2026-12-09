@@ -48,6 +48,9 @@ print(result.status, result.reason, result.objective, result.dual_bound, result.
 print(result.winner_seat, len(result.solution))
 for row in result.workers:
     print(row.worker, row.seat, row.status, row.primal_bound, row.dual_bound)
+# Each new best objective in order; on_incumbent=print hears them as they come.
+for entry in result.trace:
+    print(entry.time, entry.objective, entry.worker)
 
 # A highspy Highs object's model (pip install highspy), raced by
 # mip-concurrent's own HiGHS: written to a temporary MPS file at 17
