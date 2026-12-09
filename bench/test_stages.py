@@ -1117,6 +1117,46 @@ class ScipArm(StagesCase):
         proc = self.stages_run(time_limit="5", scip=other, instances=one)
         self.assertFails(proc, "scip sha256: tree has")
 
+    def test_resume_holds_the_version_of_the_same_bytes(self) -> None:
+        # A SCIP rebuilt under the driver's rpath: same bytes, another line.
+        driver = fake_scip(os.path.join(self.dir, "rpath"), tpi='$(cat "$0.tpi")')
+        with open(driver + ".tpi", "w") as f:
+            f.write("tinycthread 1.2\n")
+        one = self.instance_list("flugpl")
+        proc = self.stages_run(time_limit="5", scip=driver, instances=one)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        with open(driver + ".tpi", "w") as f:
+            f.write("openmp\n")
+        proc = self.stages_run(
+            time_limit="5", scip=driver, instances=self.instance_list("egout")
+        )
+        self.assertFails(proc, "scip version: tree has")
+
+    def test_a_failed_solve_is_recorded(self) -> None:
+        broken = os.path.join(self.dir, "broken")
+        with open(broken, "w") as f:
+            f.write(
+                "#!/bin/sh\n"
+                'if [ "$1" = --version ]; then\n'
+                f'  echo "{SCIP_VERSION}"; echo "tpi tinycthread 1.2"; exit 0\n'
+                "fi\n"
+                "echo 'SCIP Error (-1)' >&2; exit 1\n"
+            )
+        os.chmod(broken, 0o755)
+        proc = self.stages_run(
+            time_limit="5", scip=broken, instances=self.instance_list("flugpl")
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("flugpl scip seed0: FAILED", proc.stdout)
+        err = os.path.join(self.dir, "out", "scip", "seed0", "flugpl.log.err")
+        with open(err) as f:
+            text = f.read()
+        self.assertIn("SCIP Error (-1)", text)
+        self.assertIn("exited 1", text)
+        log = os.path.join(self.dir, "out", "scip", "seed0", "flugpl.log")
+        self.assertFalse(os.path.exists(log))
+        self.assertFalse(os.path.exists(log + ".stdout"))
+
 
 def fake_sysfs(
     root: str, siblings: dict[int, int], list_name: str = "core_cpus_list", **files: str

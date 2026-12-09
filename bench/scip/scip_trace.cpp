@@ -18,9 +18,11 @@
 // (src/main.cpp's `print_result`), which bench/stages.py reads with the
 // race's parser: status, objective, dual bound, gap, time and one
 // `incumbent <s> <objective> <solver>` line per improvement of the best
-// over all solvers, solver 0 being the main SCIP; then `presolve <s>`,
-// `scip time <s>` (SCIP's own solving time) and `trace check <ok|mismatch>`,
-// whether the trace's last objective is SCIP's final primal bound.
+// over all solvers, solver 0 being the main SCIP (its presolve only); then
+// `presolve <s>`, `scip time <s>` (SCIP's own solving time) and
+// `trace check <ok|mismatch>`, whether the trace's last objective is SCIP's
+// final primal bound: a check of the solvers' retransformed values, since
+// the main SCIP's copy of the winner's solutions is left out of the trace.
 
 #include <scip/scip.h>
 #include <scip/scipdefplugins.h>
@@ -84,6 +86,12 @@ SCIP_DECL_EVENTEXEC(record_best) {
         std::chrono::duration<double>(Clock::now() - data->recorder->start).count();
     const double objective = SCIPgetSolOrigObj(scip, SCIPeventGetSol(event));
     const std::lock_guard lock(data->recorder->mutex);
+    // Once the solvers are copied the main SCIP searches no more: its best
+    // solutions then are the winner's, copied back at the end, which would
+    // stand in for the solvers' own (retransformed) values in the check.
+    if (data->solver == 0 && data->recorder->copies > 0) {
+        return SCIP_OKAY;
+    }
     data->recorder->found.push_back({time_s, objective, data->solver});
     return SCIP_OKAY;
 }
@@ -203,9 +211,10 @@ SCIP_RETCODE solve(const char* model, int threads, double time_limit, int seed) 
     for (const Found& f : recorder.found) {
         const double objective =
             f.solver == 0 ? f.objective : SCIPretransformObj(scip, f.objective);
-        // Better by more than SCIP's epsilon: the main SCIP's copy of a
-        // solver's solution, retransformed, can differ in the last digits.
-        if (std::isinf(best) || SCIPisLT(scip, sense * objective, sense * best)) {
+        // Better by more than SCIP's epsilon, relative to the objective's
+        // size: two solvers' equal values, retransformed, can differ in the
+        // last digits.
+        if (std::isinf(best) || SCIPisRelLT(scip, sense * objective, sense * best)) {
             best = objective;
             std::printf("incumbent   %.3f %.17g %d\n", f.time_s, objective, f.solver);
         }

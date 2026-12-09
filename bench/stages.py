@@ -75,6 +75,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -1124,9 +1125,15 @@ def run_scip(
                 stderr=err,
                 pass_fds=() if lock_fd is None else (lock_fd,),
             )
+            fired = threading.Event()
+
+            def kill() -> None:
+                fired.set()
+                proc.kill()
+
             # A daemon, cancelled on the way out: an interrupted wait must
             # not leave the driver waiting on the timer to exit.
-            timer = threading.Timer(kill_after, proc.kill)
+            timer = threading.Timer(kill_after, kill)
             timer.daemon = True
             timer.start()
             try:
@@ -1139,7 +1146,13 @@ def run_scip(
                 timer.cancel()
             wall = time.monotonic() - started
             # Reaped here; tell Popen, so it never waits on the pid again.
-            proc.returncode = os.waitstatus_to_exitcode(status)
+            # The code is read from `status`: a timer firing just after the
+            # reap polls the pid, and Popen then sets its own returncode.
+            returncode = os.waitstatus_to_exitcode(status)
+            proc.returncode = returncode
+            # Killed by the timer, not by anything else (an out-of-memory
+            # kill is a failure, as for a race).
+            killed = fired.is_set() and returncode == -signal.SIGKILL
             out.seek(0)
             err.seek(0)
             stdout, stderr = out.read(), err.read()
@@ -1150,13 +1163,13 @@ def run_scip(
     os.makedirs(os.path.dirname(cpu_file), exist_ok=True)
     with open(cpu_file, "w") as f:
         f.write(f"cpu {usage.ru_utime + usage.ru_stime:.17g} {wall:.17g}\n")
-    if wall >= kill_after:
+    if killed:
         rb.record_partial(log, header + stdout, kill_after)
         return False
     output = header + stdout + ("\n--- stderr ---\n" + stderr if stderr else "")
-    if proc.returncode != 0 or not re.search(r"(?m)^status\s", stdout):
+    if returncode != 0 or not re.search(r"(?m)^status\s", stdout):
         rb.record_failure(
-            log, output + f"\n--- runner ---\n{binary} exited {proc.returncode}\n"
+            log, output + f"\n--- runner ---\n{binary} exited {returncode}\n"
         )
         return False
     rb.write_log(log, output)
