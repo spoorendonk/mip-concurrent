@@ -41,6 +41,8 @@ DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 # comparator's name on the pages.
 RACE = "stage4"
 OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent"}
+# The summary's rows, in order.
+ARMS = {"vanilla": OTHERS["vanilla"], RACE: "The race", "scip": OTHERS["scip"]}
 # The run the pages show: HiGHS v1.16.1 and the race's CUDA build (#147's
 # runs), and SCIP 10.1.0 scored as returned.
 RUN = "155"
@@ -91,16 +93,23 @@ def add_run(path: Path, tree_runs: Path, run: str) -> None:
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
-    """The aggregate table, a row per comparator: the race's paired
-    primal-integral ratio over it, feasible counts and each arm's median busy
-    threads (CPU time over wall time)."""
+    """The aggregate table, a row per arm: `stages.py report`'s arms table
+    (its SGMs with the same shifts, from the same rows), each arm's median
+    busy threads (CPU time over wall time), and on a comparator's row the
+    race's paired primal-integral ratio over it."""
     instances = sorted(runs[RACE])
-    for arm in (RACE, *OTHERS):
+    for arm in ARMS:
         if sorted(runs.get(arm, ())) != instances:
             sys.exit(f"results_pages: {arm} did not run the race's instances")
 
     def column(arm: str, key: str) -> list[str]:
         return [runs[arm][i][key] for i in instances]
+
+    def floats(arm: str, key: str) -> list[float]:
+        return [float(v) for v in column(arm, key)]
+
+    def count(arm: str, key: str) -> int:
+        return column(arm, key).count("True")
 
     def busy(arm: str) -> float:
         measured = column(arm, "busy_threads")
@@ -108,22 +117,42 @@ def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
             sys.exit(f"results_pages: a {arm} run has no busy_threads")
         return statistics.median(map(float, measured))
 
-    race = [float(v) for v in column(RACE, "primal_integral")]
+    race = floats(RACE, "primal_integral")
     lines = [
         (
-            "| Race against | n | Primal-integral ratio | 95% CI | Better / tied / worse "
-            "| Feasible: race / other | Busy threads: race / other |"
+            "| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] "
+            "| First solution SGM [s] | Gap SGM | Killed | Busy threads "
+            "| Race / arm: PI ratio [95% CI] | Race better / tied / worse |"
         ),
-        "|---|---|---|---|---|---|---|",
+        "|---" * 11 + "|",
     ]
-    for arm, name in OTHERS.items():
-        other = [float(v) for v in column(arm, "primal_integral")]
-        st = ar.paired(race, other, ar.MIPFEAS_SHIFT)
-        feasible = [column(a, "feasible").count("True") for a in (RACE, arm)]
+    for arm in ARMS:
+        ms = floats(arm, "primal_integral")
+        # The time to the first solution over the runs feasible by the limit,
+        # as the report's arms table reads it.
+        t1s = [
+            float(r["t_first"])
+            for r in (runs[arm][i] for i in instances)
+            if r["feasible"] == "True"
+        ]
+        first = f"{ar.shifted_geomean(t1s, 1.0):.1f}" if t1s else "-"
+        if arm == RACE:
+            paired = "- | -"
+        else:
+            st = ar.paired(race, ms, ar.MIPFEAS_SHIFT)
+            if st.n != len(instances):
+                sys.exit(f"results_pages: the race and {arm} pair on {st.n} instances")
+            paired = (
+                f"{st.ratio:.3f} [{st.ci_lo:.3f}, {st.ci_hi:.3f}] "
+                f"| {st.better} / {st.tied} / {st.worse}"
+            )
         lines.append(
-            f"| {name} | {st.n} | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] "
-            f"| {st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} "
-            f"| {busy(RACE):.1f} / {busy(arm):.1f} |"
+            f"| {ARMS[arm]} | {ar.shifted_geomean(ms, ar.MIPFEAS_SHIFT):.4f} "
+            f"| {count(arm, 'feasible')} "
+            f"| {count(arm, 'opt_found')} / {count(arm, 'opt_proven')} "
+            f"| {ar.shifted_geomean(floats(arm, 'solve_time'), 1.0):.1f} | {first} "
+            f"| {ar.shifted_geomean(floats(arm, 'primal_gap'), 0.001):.4f} "
+            f"| {count(arm, 'killed')} | {busy(arm):.1f} | {paired} |"
         )
     return "\n".join(lines) + "\n"
 

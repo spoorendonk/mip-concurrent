@@ -48,18 +48,19 @@ Details, the portfolio and pseudocode: [Method](docs/method.md).
 
 ## Results
 
-The paired primal integral of the race over stock HiGHS and over SCIP's concurrent solve, at equal threads (below 1: the race ahead):
+The race, stock HiGHS and SCIP's concurrent solve at equal threads, with the race's paired primal-integral ratio over each of the other two (below 1: the race ahead):
 
 <!-- results:start -->
-| Race against | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / other | Busy threads: race / other |
-|---|---|---|---|---|---|---|
-| Stock HiGHS | 25 | 0.316 | [0.168, 0.596] | 15 / 8 / 2 | 16 / 6 | 15.8 / 2.9 |
-| SCIP concurrent | 25 | 0.344 | [0.168, 0.705] | 14 / 9 / 2 | 16 / 8 | 15.8 / 14.1 |
+| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] | First solution SGM [s] | Gap SGM | Killed | Busy threads | Race / arm: PI ratio [95% CI] | Race better / tied / worse |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 553.2 | 117.3 | 0.3668 | 1 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
+| The race | 0.4339 | 16 | 4 / 4 | 416.4 | 10.5 | 0.1031 | 0 | 15.8 | - | - |
+| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 557.4 | 47.3 | 0.6946 | 1 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
 <!-- results:end -->
 
 Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on) with an NVIDIA GeForce RTX 5070 Ti: the race's first 16 entries, its first also running mip-heuristics' GPU feasibility-jump race, against HiGHS v1.16.1's parallel tree search and against SCIP 10.1.0's concurrent solve (16 solvers, SoPlex 8.1.0), neither of which uses a GPU.
 The list was picked for HiGHS's poor showing, so the ratio over HiGHS leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
-Known issues: equal threads are not equal busy threads (the table's last column), and only the race had a GPU, so each ratio includes the CPU and GPU each side used. SCIP ran in its default deterministic mode through a small driver over its library that times each new best solution of its solvers, and is scored on the solutions it returned.
+Known issues: equal threads are not equal busy threads (the table's busy threads column), and only the race had a GPU, so each ratio includes the CPU and GPU each side used. SCIP ran in its default deterministic mode through a small driver over its library that times each new best solution of its solvers, and is scored on the solutions it returned.
 
 ## Usage
 

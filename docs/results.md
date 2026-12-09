@@ -24,14 +24,25 @@ stock HiGHS in mip-heuristics' 600 s run.
   the per-instance ratios, each integral shifted by 0.001, with a 95%
   confidence interval (below 1: the race ahead). A run that returned more
   than 1 s after 600 s is read as it stood at 600 s.
-- **Busy threads:** each run's CPU time over its wall time, the median over
-  the instances.
+- **Columns:** PI SGM is the shifted geometric mean of the primal integrals
+  (shift 0.001); feasible, the runs with a solution by 600 s; optima found and
+  proven, the runs whose solution at 600 s reached `mipfeas`'s reference
+  objective and those that proved optimality by then; time SGM, the solve
+  time (shift 1 s; a run that proved nothing counts 600 s); first solution
+  SGM, the time to the first solution over the feasible runs (shift 1 s); gap
+  SGM, the primal gap at 600 s (shift 0.001); killed, the runs the harness
+  killed for not returning; busy threads, each run's CPU
+  time over its wall time, the median over the instances. The last two
+  columns pair the race with the row's solver: the race's primal-integral
+  ratio over it and the instances where the race's integral is lower, equal
+  or higher.
 
 <!-- results:start -->
-| Race against | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible: race / other | Busy threads: race / other |
-|---|---|---|---|---|---|---|
-| Stock HiGHS | 25 | 0.316 | [0.168, 0.596] | 15 / 8 / 2 | 16 / 6 | 15.8 / 2.9 |
-| SCIP concurrent | 25 | 0.344 | [0.168, 0.705] | 14 / 9 / 2 | 16 / 8 | 15.8 / 14.1 |
+| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] | First solution SGM [s] | Gap SGM | Killed | Busy threads | Race / arm: PI ratio [95% CI] | Race better / tied / worse |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 553.2 | 117.3 | 0.3668 | 1 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
+| The race | 0.4339 | 16 | 4 / 4 | 416.4 | 10.5 | 0.1031 | 0 | 15.8 | - | - |
+| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 557.4 | 47.3 | 0.6946 | 1 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
 <!-- results:end -->
 
 A tie is an instance where neither found a solution. The list was picked for
