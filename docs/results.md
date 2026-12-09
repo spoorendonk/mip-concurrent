@@ -22,8 +22,8 @@ stock HiGHS in mip-heuristics' 600 s run.
   `mipfeas` defines it (see [Problem](index.md#problem)); each ratio is the
   race's over the other solver's, paired by instance: the geometric mean of
   the per-instance ratios, each integral shifted by 0.001, with a 95%
-  confidence interval (below 1: the race ahead). A run that returned after
-  600 s is read as it stood at 600 s.
+  confidence interval (below 1: the race ahead). A run that returned more
+  than 1 s after 600 s is read as it stood at 600 s.
 - **Busy threads:** each run's CPU time over its wall time, the median over
   the instances.
 

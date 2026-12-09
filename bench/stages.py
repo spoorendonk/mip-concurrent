@@ -1704,9 +1704,11 @@ def clip_late_runs(
                 if r.solve_time <= tl + grace:
                     continue
                 unset = ph.SolveResult()
+                # The cutoff `last_incumbent_at` reads the primal bound at.
                 r.incumbents = [i for i in r.incumbents if i.time < tl + grace]
-                last = r.last_incumbent_at(tl)
-                r.primal_bound = unset.primal_bound if last is None else last
+                r.primal_bound = (
+                    r.incumbents[-1].objective if r.incumbents else unset.primal_bound
+                )
                 r.status = RACE_STATUS["time limit"]
                 r.dual_bound, r.gap = unset.dual_bound, unset.gap
                 r.pd_integral = unset.pd_integral
@@ -2360,7 +2362,8 @@ def print_scip(
         " a driver that times each new best solution any of its solvers finds."
         "  Presolve: SCIP's presolve, run once and serially before its solvers"
         " start.  Over: seconds past the limit it returned.  Incumbents: those"
-        " by the report's limit.  Trace check: whether the trace's last"
+        " scored, as returned (see bench/README.md) and by the report's limit."
+        "  Trace check: whether the trace's last"
         " objective is SCIP's final primal bound, as the run returned.\n"
     )
     print(
@@ -2577,11 +2580,18 @@ def cmd_report(args: argparse.Namespace) -> None:
     # `tl` does not change; every run is still read cut at `tl`.
     ran_at = (read_manifest(output) or {}).get("time_limit")
     late = clip_late_runs(ph, results, tl, ran_at, set(instances))
-    late_harness = sum(arm in harness_arms for arm, *_ in late)
-    if late_harness:
+    # The harness's runs the cut changed: returned past `tl` and its grace.
+    cut = sum(
+        r.solve_time > tl + ph.MIPFEAS_LIMIT_GRACE_S
+        for a in harness_arms
+        for runs in results[a].values()
+        for i, r in runs.items()
+        if i in instances
+    )
+    if cut:
         print(
-            f"\nThe harness's summary above reads its logs uncut: {late_harness}"
-            " of its runs returned late (Late returns below), and their"
+            f"\nThe harness's summary above reads its logs uncut: {cut} of its"
+            f" runs returned past the {tl:g} s limit and its grace, and their"
             " final values there are as of their return.  The tables below"
             " read them cut at the limit."
         )
