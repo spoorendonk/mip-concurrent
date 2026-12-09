@@ -64,6 +64,7 @@ import concurrent.futures
 import contextlib
 import csv
 import fcntl
+import functools
 import hashlib
 import importlib
 import io
@@ -735,6 +736,10 @@ def check_resume(
         if known is None:
             continue
         compare(f"{arm} sha256", known["sha256"], sha256(binary))
+        if arm == SCIP_ARM:
+            # The driver links libscip by rpath: a SCIP rebuilt under the
+            # same prefix keeps the driver's bytes, not its version line.
+            compare(f"{arm} version", known.get("version"), scip_version(binary))
         # A CUDA build's arm uses the device it sees (#142): a race's first
         # seat races FJ on it, and `all` runs mip-heuristics' GPU defaults
         # and their long-lived threads (#145).  A resume that sees another,
@@ -924,6 +929,7 @@ def probe_race_binary(path: str) -> None:
         )
 
 
+@functools.cache
 def scip_version(path: str) -> str:
     """The SCIP driver's `--version`: SCIP's version line and its threading
     library, `<version line>; tpi <library>`.  Refuses a binary that is not
@@ -1106,29 +1112,41 @@ def run_scip(
     cmd = scip_command(binary, model, args, seed)
     header = "$ " + shlex.join(cmd) + "\n"
     kill_after = args.time_limit * 1.5 + 120
-    with (
-        open(log + ".stdout", "w+") as out,
-        open(log + ".stderr", "w+") as err,
-    ):
-        started = time.monotonic()
-        proc = subprocess.Popen(
-            cmd,
-            stdout=out,
-            stderr=err,
-            pass_fds=() if lock_fd is None else (lock_fd,),
-        )
-        timer = threading.Timer(kill_after, proc.kill)
-        timer.start()
-        _, status, usage = os.wait4(proc.pid, 0)
-        timer.cancel()
-        wall = time.monotonic() - started
-        # Reaped here; tell Popen, so it never waits on the pid again.
-        proc.returncode = os.waitstatus_to_exitcode(status)
-        out.seek(0)
-        err.seek(0)
-        stdout, stderr = out.read(), err.read()
-    os.remove(log + ".stdout")
-    os.remove(log + ".stderr")
+    try:
+        with (
+            open(log + ".stdout", "w+") as out,
+            open(log + ".stderr", "w+") as err,
+        ):
+            started = time.monotonic()
+            proc = subprocess.Popen(
+                cmd,
+                stdout=out,
+                stderr=err,
+                pass_fds=() if lock_fd is None else (lock_fd,),
+            )
+            # A daemon, cancelled on the way out: an interrupted wait must
+            # not leave the driver waiting on the timer to exit.
+            timer = threading.Timer(kill_after, proc.kill)
+            timer.daemon = True
+            timer.start()
+            try:
+                _, status, usage = os.wait4(proc.pid, 0)
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                timer.cancel()
+            wall = time.monotonic() - started
+            # Reaped here; tell Popen, so it never waits on the pid again.
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            out.seek(0)
+            err.seek(0)
+            stdout, stderr = out.read(), err.read()
+    finally:
+        for path in (log + ".stdout", log + ".stderr"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
     os.makedirs(os.path.dirname(cpu_file), exist_ok=True)
     with open(cpu_file, "w") as f:
         f.write(f"cpu {usage.ru_utime + usage.ru_stime:.17g} {wall:.17g}\n")

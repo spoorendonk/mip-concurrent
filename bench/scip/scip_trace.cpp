@@ -52,11 +52,12 @@ struct Found {
     int solver;
 };
 
-// Shared by every handler.  `start` is written once before the solve;
-// `found` and `copies` are written by the solvers' threads and the main
-// thread's copies under `mutex`, and read after the solve, when every
+// Shared by every handler.  `main` and `start` are written once before the
+// solve; `found` and `copies` are written by the solvers' threads and the
+// main thread's copies under `mutex`, and read after the solve, when every
 // solver thread has joined.
 struct Recorder {
+    SCIP* main = nullptr;
     Clock::time_point start;
     std::mutex mutex;
     std::vector<Found> found;
@@ -103,13 +104,18 @@ SCIP_DECL_EVENTFREE(free_data) {
     return SCIP_OKAY;
 }
 
-// Only the main SCIP's handler copies itself: into each concurrent solver,
-// numbered in copy order (and into a sub-MIP of the main SCIP, should one
-// run, whose solutions are in the same space).  A copy's handler does not:
-// its own copies are its heuristics' sub-MIPs, whose original space is the
-// copy's presolved one, not the main SCIP's.
+// Only the main SCIP's handler copies itself, and only into the concurrent
+// solvers, numbered in copy order: SCIPsolveConcurrent copies them once the
+// main SCIP's presolve is done (stage PRESOLVED).  A copy made while it
+// presolves is a presolver's sub-SCIP (cons_components solves each
+// component in one), whose solutions cover part of the problem.  A copy's
+// handler does not copy itself: its own copies are its heuristics'
+// sub-MIPs, whose original space is the copy's presolved one.
 SCIP_DECL_EVENTCOPY(copy_handler) {
     Recorder* recorder = SCIPeventhdlrGetData(eventhdlr)->recorder;
+    if (SCIPgetStage(recorder->main) != SCIP_STAGE_PRESOLVED) {
+        return SCIP_OKAY;
+    }
     int solver = 0;
     {
         const std::lock_guard lock(recorder->mutex);
@@ -170,6 +176,7 @@ SCIP_RETCODE solve(const char* model, int threads, double time_limit, int seed) 
     Recorder recorder;
     SCIP* scip = nullptr;
     SCIP_CALL(SCIPcreate(&scip));
+    recorder.main = scip;
     SCIP_CALL(SCIPincludeDefaultPlugins(scip));
     SCIP_CALL(include_handler(scip, &recorder, 0));
     SCIPprintVersion(scip, nullptr);

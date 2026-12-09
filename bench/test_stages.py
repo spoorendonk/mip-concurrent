@@ -1846,7 +1846,9 @@ class RaceScoring(unittest.TestCase):
         # The SCIP driver's log is SCIP's own output, then the race's lines
         # and its own: scored by the race's parser, with the same numbers.
         os.makedirs(os.path.join(self.tree, "scip", "seed0"))
-        for inst, run in RACE_RUNS.items():
+        # cbs-cta returns 20 s late, its last incumbent before the limit.
+        late = {"cbs-cta": (RACE_RUNS["cbs-cta"][0], "time limit", T + 20)}
+        for inst, run in (RACE_RUNS | late).items():
             with open(
                 os.path.join(self.tree, "scip", "seed0", f"{inst}.log"), "w"
             ) as f:
@@ -1874,6 +1876,9 @@ class RaceScoring(unittest.TestCase):
         )
         self.assertRegex(
             table, r"(?m)^\| air05 \| 0 \| 1\.2 \| 100\.0 \| 0\.0 \| 0 \| ok \|$"
+        )
+        self.assertRegex(
+            table, r"(?m)^\| cbs-cta \| 0 \| 1\.2 \| 120\.0 \| 20\.0 \| 2 \| ok \|$"
         )
         # A killed run has no driver lines.
         self.assertRegex(
