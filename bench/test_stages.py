@@ -1811,6 +1811,19 @@ def arm_rows(stdout: str) -> dict[str, list[str]]:
     }
 
 
+def traces(tree: str) -> dict[tuple[str, str], list[tuple[str, float, float]]]:
+    """The report's traces.csv beside its runs.csv: (event, time, primal) by
+    (arm, instance), an empty primal as infinity."""
+    out: dict[tuple[str, str], list[tuple[str, float, float]]] = {}
+    with open(os.path.join(tree, "traces.csv")) as f:
+        for r in csv.DictReader(f):
+            primal = float(r["primal"]) if r["primal"] else math.inf
+            out.setdefault((r["config"], r["instance"]), []).append(
+                (r["event"], float(r["time"]), primal)
+            )
+    return out
+
+
 class RaceScoring(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -1912,6 +1925,12 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(got["scip", "neos-911970"]["status"], "Killed (timeout)")
         self.assertEqual(got["scip", "cbs-cta"]["status"], "Time limit reached")
         self.assertEqual(float(got["scip", "cbs-cta"]["primal_bound"]), 0)
+        # Its trace is as recorded: the incumbent after the limit stays, and a
+        # killed run, without a return, has no end.
+        trace = traces(self.tree)
+        self.assertIn(("incumbent", T + 10, -1), trace["scip", "cbs-cta"])
+        self.assertEqual(trace["scip", "cbs-cta"][-1][:2], ("end", T + 20))
+        self.assertNotIn("end", [e for e, *_ in trace.get(("scip", "neos-911970"), [])])
         # Its driver's CPU record, as a HiGHS run's.
         self.assertEqual(got["scip", "air05"]["busy_threads"], "15.000")
         self.assertEqual(arm_rows(proc.stdout)["scip"], arm_rows(proc.stdout)["stage1"])
@@ -2005,6 +2024,11 @@ class RaceScoring(unittest.TestCase):
         # It proved optimality only after the limit: at the limit it was
         # still running.
         self.assertEqual(got["stage1", "30n20b8"]["status"], "Time limit reached")
+        # Its trace is as it returned, uncut: every incumbent, then its end.
+        self.assertEqual(
+            traces(self.tree)["stage1", "30n20b8"],
+            [("incumbent", 10, 604), ("incumbent", T + 20, 302), ("end", T + 30, 302)],
+        )
 
         # Scored at 2T, the run is not cut, but it was late at the T it ran
         # at, so it is still listed.

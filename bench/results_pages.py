@@ -30,6 +30,9 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "bench" / "hard25" / "runs.csv"
+# Every incumbent of the same solves and each one's return, uncut, as
+# `stages.py report` writes a tree's `traces.csv`: no page reads it.
+TRACES = ROOT / "bench" / "hard25" / "traces.csv"
 # Each page and the marker blocks it must carry: a page that lost one fails,
 # so a hand-typed table cannot pass the check.
 PAGES = {
@@ -42,7 +45,7 @@ DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 RACE = "stage4"
 OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent"}
 # The summary's rows, in order.
-ARMS = {"vanilla": OTHERS["vanilla"], RACE: "The race", "scip": OTHERS["scip"]}
+ARMS = {RACE: "The race", **OTHERS}
 # The run the pages show: HiGHS v1.16.1 and the race's CUDA build (#147's
 # runs), and SCIP 10.1.0 scored as returned.
 RUN = "155"
@@ -76,27 +79,43 @@ def read_runs(path: Path, run: str) -> dict[str, dict[str, dict[str, str]]]:
     return runs
 
 
-def add_run(path: Path, tree_runs: Path, run: str) -> None:
-    """Append a results tree's `runs.csv` to the extract as run `run`."""
+def add_run(path: Path, tree_csv: Path, run: str) -> None:
+    """Append a results tree's `runs.csv` or `traces.csv` to its extract as
+    run `run`; traces only of solves the run's `runs.csv` rows hold."""
+    with tree_csv.open(newline="") as f:
+        reader = csv.reader(f)
+        header = ["run", *next(reader)]
+        rows = [[run, *row] for row in reader]
+    if path != RUNS:
+        solves = {
+            (arm, row["seed"], i)
+            for arm, by_instance in read_runs(RUNS, run).items()
+            for i, row in by_instance.items()
+        }
+        stray = sorted({tuple(r[1:4]) for r in rows} - solves)
+        if stray:
+            sys.exit(
+                f"results_pages: {tree_csv} has solves run {run}'s rows lack: {stray[:3]}"
+            )
+    if not path.exists():
+        with path.open("w", newline="") as f:
+            csv.writer(f, lineterminator="\n").writerow(header)
     with path.open(newline="") as f:
         reader = csv.reader(f)
-        header = next(reader)
+        if next(reader) != header:
+            sys.exit(f"results_pages: {tree_csv}'s columns are not {path}'s")
         if any(row[0] == run for row in reader):
             sys.exit(f"results_pages: {path} already has run {run}")
-    with tree_runs.open(newline="") as f:
-        reader = csv.reader(f)
-        if ["run", *next(reader)] != header:
-            sys.exit(f"results_pages: {tree_runs}'s columns are not {path}'s")
-        rows = [[run, *row] for row in reader]
     with path.open("a", newline="") as f:
         csv.writer(f, lineterminator="\n").writerows(rows)
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
-    """The aggregate table, a row per arm: `stages.py report`'s arms table
-    (its SGMs with the same shifts, from the same rows), each arm's median
-    busy threads (CPU time over wall time), and on a comparator's row the
-    race's paired primal-integral ratio over it."""
+    """The aggregate table, a row per arm, the race's first: columns of
+    `stages.py report`'s arms table (its SGMs with the same shifts, from the
+    same rows), each arm's median busy threads (CPU time over wall time), and
+    on a comparator's row the race's paired primal-integral ratio over it;
+    then a line on reading the ratio and the killed runs."""
     instances = sorted(runs[RACE])
     for arm in ARMS:
         if sorted(runs.get(arm, ())) != instances:
@@ -120,13 +139,15 @@ def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
     race = floats(RACE, "primal_integral")
     lines = [
         (
-            "| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] "
-            "| First solution SGM [s] | Gap SGM | Killed | Busy threads "
-            "| Race / arm: PI ratio [95% CI] | Race better / tied / worse |"
+            "| Arm | PI SGM | Feasible | Optimal: found / proven | First solution [s] "
+            "| Gap SGM | Busy threads | Race PI / arm PI [95% CI] | Race better / tied / worse |"
         ),
-        "|---" * 11 + "|",
+        "|---" * 9 + "|",
     ]
+    killed = []
     for arm in ARMS:
+        if n := count(arm, "killed"):
+            killed.append(f"{ARMS[arm]} {n}")
         ms = floats(arm, "primal_integral")
         # The time to the first solution over the runs feasible by the limit,
         # as the report's arms table reads it.
@@ -150,9 +171,22 @@ def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
             f"| {ARMS[arm]} | {ar.shifted_geomean(ms, ar.MIPFEAS_SHIFT):.4f} "
             f"| {count(arm, 'feasible')} "
             f"| {count(arm, 'opt_found')} / {count(arm, 'opt_proven')} "
-            f"| {ar.shifted_geomean(floats(arm, 'solve_time'), 1.0):.1f} | {first} "
-            f"| {ar.shifted_geomean(floats(arm, 'primal_gap'), 0.001):.4f} "
-            f"| {count(arm, 'killed')} | {busy(arm):.1f} | {paired} |"
+            f"| {first} | {ar.shifted_geomean(floats(arm, 'primal_gap'), 0.001):.4f} "
+            f"| {busy(arm):.1f} | {paired} |"
+        )
+    lines += [
+        "",
+        (
+            "Race PI / arm PI: the geometric mean over the instances of the race's"
+            " primal integral divided by the arm's, with its 95% confidence interval;"
+            " below 1 the race is better, and an interval that excludes 1 means the"
+            " difference holds."
+        ),
+    ]
+    if killed:
+        lines[-1] += (
+            f" Runs killed for not returning, scored on what they had found:"
+            f" {', '.join(killed)}."
         )
     return "\n".join(lines) + "\n"
 
@@ -202,13 +236,23 @@ def main() -> int:
         help="append a results tree's runs.csv to the extract (with --run), then stop",
     )
     parser.add_argument(
+        "--add-traces",
+        type=Path,
+        metavar="TRACES_CSV",
+        help="append a results tree's traces.csv to bench/hard25/traces.csv (with "
+        "--run, after its runs.csv), then stop",
+    )
+    parser.add_argument(
         "--run", help="the appended run's name: the issue that reported it"
     )
     args = parser.parse_args()
-    if (args.add is None) != (args.run is None):
-        parser.error("--add and --run go together")
-    if args.add is not None:
-        add_run(RUNS, args.add, args.run)
+    if (args.add is None and args.add_traces is None) != (args.run is None):
+        parser.error("--add or --add-traces goes with --run")
+    if args.run is not None:
+        if args.add is not None:
+            add_run(RUNS, args.add, args.run)
+        if args.add_traces is not None:
+            add_run(TRACES, args.add_traces, args.run)
         return 0
     ar = load_harness(args.harness)
     runs = read_runs(RUNS, RUN)

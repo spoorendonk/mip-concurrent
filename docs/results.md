@@ -24,25 +24,25 @@ stock HiGHS in mip-heuristics' 600 s run.
   the per-instance ratios, each integral shifted by 0.001, with a 95%
   confidence interval (below 1: the race ahead). A run that returned more
   than 1 s after 600 s is read as it stood at 600 s.
-- **Columns:** PI SGM is the shifted geometric mean of the primal integrals
-  (shift 0.001); feasible, the runs with a solution by 600 s; optima found and
-  proven, the runs whose solution at 600 s reached `mipfeas`'s reference
-  objective and those that proved optimality by then; time SGM, the solve
-  time (shift 1 s; a run that proved nothing counts 600 s); first solution
-  SGM, the time to the first solution over the feasible runs (shift 1 s); gap
-  SGM, the primal gap at 600 s (shift 0.001); killed, the runs the harness
-  killed for not returning; busy threads, each run's CPU
-  time over its wall time, the median over the instances. The last two
-  columns pair the race with the row's solver: the race's primal-integral
-  ratio over it and the instances where the race's integral is lower, equal
-  or higher.
+- **Columns:** PI SGM, the shifted geometric mean of the primal integrals
+  (shift 0.001); feasible, the runs with a solution by 600 s; optimal, the
+  runs whose solution at 600 s reached `mipfeas`'s reference objective and
+  those that proved optimality by then; first solution, the shifted
+  geometric mean of the time to the first solution over the feasible runs
+  (shift 1 s); gap SGM, that of the primal gap at 600 s (shift 0.001); busy
+  threads, the median over the instances of each run's CPU time over its
+  wall time. The last two columns pair the race with the row's solver; the
+  better / tied / worse counts are the instances where the race's integral
+  is lower, equal or higher.
 
 <!-- results:start -->
-| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] | First solution SGM [s] | Gap SGM | Killed | Busy threads | Race / arm: PI ratio [95% CI] | Race better / tied / worse |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 553.2 | 117.3 | 0.3668 | 1 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
-| The race | 0.4339 | 16 | 4 / 4 | 416.4 | 10.5 | 0.1031 | 0 | 15.8 | - | - |
-| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 557.4 | 47.3 | 0.6946 | 1 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
+| Arm | PI SGM | Feasible | Optimal: found / proven | First solution [s] | Gap SGM | Busy threads | Race PI / arm PI [95% CI] | Race better / tied / worse |
+|---|---|---|---|---|---|---|---|---|
+| The race | 0.4339 | 16 | 4 / 4 | 10.5 | 0.1031 | 15.8 | - | - |
+| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 117.3 | 0.3668 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
+| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 47.3 | 0.6946 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
+
+Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
 <!-- results:end -->
 
 A tie is an instance where neither found a solution. The list was picked for

@@ -1914,8 +1914,11 @@ def cmd_measure(args: argparse.Namespace) -> None:
     sys.exit(proc.returncode)
 
 
-def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
-    """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays them out."""
+def load_race_results(
+    ph: ModuleType, output: str, arm: str, as_returned: bool = True
+) -> dict:
+    """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays
+    them out; a `scip` run scored as returned unless `as_returned` is off."""
     out: dict[int, dict] = {}
     arm_dir = os.path.join(output, arm)
     for seed_dir in sorted(os.listdir(arm_dir)):
@@ -1928,7 +1931,7 @@ def load_race_results(ph: ModuleType, output: str, arm: str) -> dict:
             for f in sorted(os.listdir(logs))
             if f.endswith(".log")
         }
-        if arm == SCIP_ARM:
+        if arm == SCIP_ARM and as_returned:
             for f, r in out[seed].items():
                 scip_as_returned(ph, r, os.path.join(logs, f"{f}.log"))
     return out
@@ -2581,6 +2584,14 @@ def cmd_report(args: argparse.Namespace) -> None:
             results, ar.read_instance_list(args.instances), None
         )
     instances = ar.get_common_instances(results, arms)
+    # Read before any run is cut, and the scip arm as recorded.
+    traces = trace_rows(
+        {
+            a: load_race_results(ph, output, a, False) if a == SCIP_ARM else results[a]
+            for a in arms
+        },
+        instances,
+    )
     # Late against the limit the tree ran at, which a report at a shorter
     # `tl` does not change; every run is still read cut at `tl`.
     ran_at = (read_manifest(output) or {}).get("time_limit")
@@ -2739,6 +2750,59 @@ def cmd_report(args: argparse.Namespace) -> None:
                         w.writeheader()
                     w.writerow(row)
     print(f"per-run table: {csv_path}")
+    traces_path = args.traces or os.path.join(os.path.dirname(csv_path), "traces.csv")
+    with open(traces_path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=TRACE_FIELDS)
+        w.writeheader()
+        w.writerows(traces)
+    print(f"traces: {traces_path}")
+
+
+# The per-run traces' columns: `event` is `incumbent` for each new solution and
+# `end` for the run's return; `dual` is empty where the log gives none.
+TRACE_FIELDS = ["config", "seed", "instance", "event", "time", "primal", "dual"]
+
+
+def trace_rows(results, instances: list[str]) -> list[dict[str, object]]:
+    """Every run's trace as its log recorded it, for analysis beyond the
+    report's (other limits, primal curves, the P-D integral): its incumbents,
+    each with the dual bound the log printed beside it, then its return, with
+    its solve time and final bounds.  Nothing is cut at the limit, and a
+    `scip` run is as its driver recorded it, every solver's new best, not as
+    SCIP returned it.  A killed run without a report has no `end` row."""
+
+    def bound(v: float) -> str:
+        return repr(v) if math.isfinite(v) else ""
+
+    rows: list[dict[str, object]] = []
+    for arm, seeds in results.items():
+        for seed, runs in sorted(seeds.items()):
+            for i in instances:
+                r = runs.get(i)
+                if r is None:
+                    continue
+                key = {"config": arm, "seed": seed, "instance": i}
+                for inc in r.incumbents:
+                    rows.append(
+                        key
+                        | {
+                            "event": "incumbent",
+                            "time": repr(inc.time),
+                            "primal": repr(inc.objective),
+                            "dual": bound(inc.dual_bound),
+                        }
+                    )
+                if r.solve_time > 0:
+                    rows.append(
+                        key
+                        | {
+                            "event": "end",
+                            "time": repr(r.solve_time),
+                            "primal": bound(r.primal_bound),
+                            "dual": bound(r.dual_bound),
+                        }
+                    )
+    return rows
 
 
 def main() -> None:
@@ -2875,6 +2939,11 @@ def main() -> None:
     report.add_argument(
         "--csv",
         help="per-run CSV (default: <output>/runs.csv for a tree `run` made)",
+    )
+    report.add_argument(
+        "--traces",
+        help="per-run traces CSV, every incumbent and the run's return, uncut "
+        "(default: traces.csv beside the per-run CSV)",
     )
     args = p.parse_args()
     if args.cmd == "measure":

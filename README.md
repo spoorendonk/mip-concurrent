@@ -48,14 +48,16 @@ Details, the portfolio and pseudocode: [Method](docs/method.md).
 
 ## Results
 
-The race, stock HiGHS and SCIP's concurrent solve at equal threads, with the race's paired primal-integral ratio over each of the other two (below 1: the race ahead):
+The race, stock HiGHS and SCIP's concurrent solve at equal threads:
 
 <!-- results:start -->
-| Arm | PI SGM | Feasible | Optima found / proven | Time SGM [s] | First solution SGM [s] | Gap SGM | Killed | Busy threads | Race / arm: PI ratio [95% CI] | Race better / tied / worse |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 553.2 | 117.3 | 0.3668 | 1 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
-| The race | 0.4339 | 16 | 4 / 4 | 416.4 | 10.5 | 0.1031 | 0 | 15.8 | - | - |
-| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 557.4 | 47.3 | 0.6946 | 1 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
+| Arm | PI SGM | Feasible | Optimal: found / proven | First solution [s] | Gap SGM | Busy threads | Race PI / arm PI [95% CI] | Race better / tied / worse |
+|---|---|---|---|---|---|---|---|---|
+| The race | 0.4339 | 16 | 4 / 4 | 10.5 | 0.1031 | 15.8 | - | - |
+| Stock HiGHS | 1.3754 | 6 | 4 / 2 | 117.3 | 0.3668 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
+| SCIP concurrent | 1.2626 | 8 | 2 / 2 | 47.3 | 0.6946 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
+
+Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
 <!-- results:end -->
 
 Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on) with an NVIDIA GeForce RTX 5070 Ti: the race's first 16 entries, its first also running mip-heuristics' GPU feasibility-jump race, against HiGHS v1.16.1's parallel tree search and against SCIP 10.1.0's concurrent solve (16 solvers, SoPlex 8.1.0), neither of which uses a GPU.
