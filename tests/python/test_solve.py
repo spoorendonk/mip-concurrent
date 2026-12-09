@@ -138,6 +138,26 @@ def test_value_of_the_wrong_kind_is_value_error() -> None:
             mip_concurrent.solve(FLUGPL, **keywords)
 
 
+def test_none_or_false_leaves_any_keyword_out() -> None:
+    # As before: the flag is left out, so even an unknown name is no error.
+    with pytest.raises(ValueError, match="--threads must be"):
+        mip_concurrent.solve(FLUGPL, no_such_flag=None, help=False, threads=0)
+
+
+def test_integer_like_values_are_numbers() -> None:
+    class Index:  # as a numpy integer: __index__ and __float__
+        def __index__(self) -> int:
+            return 2
+
+        def __float__(self) -> float:
+            return 2.0
+
+    result = mip_concurrent.solve(
+        FLUGPL, threads=Index(), time_limit=Index(), seed=Index(), mip_rel_gap=0
+    )
+    assert len(result.workers) == 2
+
+
 def test_trace_and_callback_agree() -> None:
     seen: list[mip_concurrent.Incumbent] = []
     result = mip_concurrent.solve(

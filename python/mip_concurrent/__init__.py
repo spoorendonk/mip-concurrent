@@ -143,7 +143,7 @@ def solve(
     there).
 
     ``on_incumbent``, when given, is called with each :class:`Incumbent` of
-    the trace, in order, on the calling thread, at most a tenth of a second
+    the trace, in order, on the calling thread, about a tenth of a second
     after the race found it and the rest before ``solve`` returns.  An
     exception from it stops the race and is raised.
 
@@ -156,7 +156,7 @@ def solve(
         RuntimeError: a model, config or log directory that cannot be used
             (a model the object cannot write, or writes with a column's
             integrality changed, included), or a race whose every
-            HiGHS worker failed (its exit status 1).
+            HiGHS worker failed before its time limit (its exit status 1).
     """
     options: dict[str, object] = {
         "seed": seed,

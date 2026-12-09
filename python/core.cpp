@@ -71,8 +71,33 @@ std::string describe(py::handle value) {
     return py::repr(value).cast<std::string>();
 }
 
-bool is_int(py::handle value) {
-    return py::isinstance<py::int_>(value) && !py::isinstance<py::bool_>(value);
+// `value` as an integer, as `operator.index` takes it (a numpy integer too),
+// or nothing; never a bool, a float or text.  `value_keyword` refuses a
+// Python bool first.
+std::optional<py::int_> as_integer(py::handle value) {
+    if (PyIndex_Check(value.ptr()) == 0) {
+        return std::nullopt;
+    }
+    PyObject* index = PyNumber_Index(value.ptr());
+    if (index == nullptr) {
+        PyErr_Clear();
+        return std::nullopt;
+    }
+    return py::reinterpret_steal<py::int_>(index);
+}
+
+// `value` as a number, as `float()` takes a number (a numpy scalar too), or
+// nothing; never text, which `float()` would parse.
+std::optional<double> as_number(py::handle value) {
+    if (py::isinstance<py::str>(value) || py::isinstance<py::bytes>(value)) {
+        return std::nullopt;
+    }
+    const double number = PyFloat_AsDouble(value.ptr());
+    if (number == -1.0 && PyErr_Occurred() != nullptr) {
+        PyErr_Clear();
+        return std::nullopt;
+    }
+    return number;
 }
 
 // A switch: True sets it, as its flag alone does.
@@ -105,11 +130,12 @@ template <typename F>
 Keyword number_keyword(std::string_view name, F field) {
     return value_keyword(
         name, [field](Reading& reading, std::string_view flag, py::handle value) -> Set {
-            if (!is_int(value) && !py::isinstance<py::float_>(value)) {
+            const std::optional<double> number = as_number(value);
+            if (!number) {
                 return std::unexpected(
                     std::format("{} needs a number, got {}", flag, describe(value)));
             }
-            field(reading.options) = value.cast<double>();
+            field(reading.options) = *number;
             return {};
         });
 }
@@ -123,11 +149,12 @@ Keyword count_keyword(std::string_view name, std::size_t min, F field) {
                 return std::unexpected(std::format("{} must be an integer of at least {}, got {}",
                                                    flag, min, describe(value)));
             };
-            if (!is_int(value) || value.cast<py::int_>() < py::int_(min)) {
+            const std::optional<py::int_> count = as_integer(value);
+            if (!count || *count < py::int_(min)) {
                 return refused();
             }
             try {
-                field(reading.options) = value.cast<std::size_t>();
+                field(reading.options) = count->cast<std::size_t>();
             } catch (const py::cast_error&) {
                 return refused();
             }
@@ -191,9 +218,9 @@ const std::vector<Keyword>& keywords() {
                        [](Options& o) -> double& { return o.memory_limit_mb.emplace(); }),
         value_keyword("seed",
                       [](Reading& reading, std::string_view flag, py::handle value) -> Set {
-                          if (is_int(value) && value.cast<py::int_>() >= py::int_(0) &&
-                              value.cast<py::int_>() <= py::int_(INT_MAX)) {
-                              reading.options.seed = value.cast<int>();
+                          const std::optional<py::int_> seed = as_integer(value);
+                          if (seed && *seed >= py::int_(0) && *seed <= py::int_(INT_MAX)) {
+                              reading.options.seed = seed->cast<int>();
                               return {};
                           }
                           return std::unexpected(
@@ -276,10 +303,14 @@ const std::vector<Keyword>& keywords() {
 }
 
 // `kwargs` as the race's options, checked as the command line checks its
-// flags: None or False leaves a keyword's default.
+// flags: None or False leaves a keyword out, whatever its name, as it leaves
+// out its flag.
 Set fill_options(const py::dict& kwargs, Options& options) {
     Reading reading;
     for (const auto& [key, value] : kwargs) {
+        if (value.is_none() || (py::isinstance<py::bool_>(value) && !value.cast<bool>())) {
+            continue;
+        }
         const auto name = key.cast<std::string>();
         const std::string flag = flag_of(name);
         if (name == "help") {
@@ -289,9 +320,6 @@ Set fill_options(const py::dict& kwargs, Options& options) {
         const auto keyword = std::ranges::find(table, name, &Keyword::name);
         if (keyword == table.end()) {
             return std::unexpected(std::format("unknown option '{}'", flag));
-        }
-        if (value.is_none() || (py::isinstance<py::bool_>(value) && !value.cast<bool>())) {
-            continue;
         }
         if (auto set = keyword->set(reading, flag, value); !set) {
             return set;
@@ -441,13 +469,15 @@ py::dict solve(const std::string& model_path, const py::dict& kwargs,
     if (!solved) {
         throw std::runtime_error(solved.error());
     }
-    // The executable's exit status 1 with a table: here the first error.
+    // A race that ended in error, every HiGHS worker failed before the time
+    // limit: the executable's exit status 1 with a table, here the first
+    // worker's error.  `Result` names no worker's kind, so it may be a
+    // heuristic worker's.
     if (solved->status == mip_concurrent::RaceStatus::kError) {
-        for (const mip_concurrent::WorkerRow& row : solved->workers) {
-            if (row.status == mip_concurrent::WorkerStatus::kError) {
-                throw std::runtime_error("every HiGHS worker failed: " + row.detail);
-            }
-        }
+        const auto failed = std::ranges::find(solved->workers, mip_concurrent::WorkerStatus::kError,
+                                              &mip_concurrent::WorkerRow::status);
+        throw std::runtime_error("every HiGHS worker failed" +
+                                 (failed == solved->workers.end() ? "" : ": " + failed->detail));
     }
     return result_dict(*solved);
 }
