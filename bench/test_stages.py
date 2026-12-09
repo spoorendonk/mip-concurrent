@@ -1875,6 +1875,15 @@ class RaceScoring(unittest.TestCase):
         # Busy threads are a column of every row, empty where a run has no
         # CPU record (these hand-made logs carry no `cpu` lines).
         self.assertTrue(all(r["busy_threads"] == "" for r in got.values()))
+        # A killed race returned nothing: its trace has no end; every other
+        # run's ends with its return.
+        trace = traces(self.tree)
+        ends = {k for k, rows in trace.items() if rows[-1][0] == "end"}
+        self.assertEqual(
+            ends,
+            {("stage1", i) for i in RACE_RUNS if i != "neos-911970"}
+            | {k for k in trace if k[0] == "all"},
+        )
 
         rows = arm_rows(proc.stdout)
         self.assertEqual(list(rows), ["all", "stage1"])

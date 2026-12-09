@@ -2792,7 +2792,8 @@ def trace_rows(results, instances: list[str]) -> list[dict[str, object]]:
                             "dual": bound(inc.dual_bound),
                         }
                     )
-                if r.solve_time > 0:
+                # A killed run without a report: the parsers leave its time at 0.
+                if not (r.killed and r.solve_time == 0):
                     rows.append(
                         key
                         | {

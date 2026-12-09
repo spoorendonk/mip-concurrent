@@ -33,6 +33,8 @@ RUNS = ROOT / "bench" / "hard25" / "runs.csv"
 # Every incumbent of the same solves and each one's return, uncut, as
 # `stages.py report` writes a tree's `traces.csv`: no page reads it.
 TRACES = ROOT / "bench" / "hard25" / "traces.csv"
+# Its columns: `stages.py`'s `TRACE_FIELDS` behind the run.
+TRACES_HEADER = ["run", "config", "seed", "instance", "event", "time", "primal", "dual"]
 # Each page and the marker blocks it must carry: a page that lost one fails,
 # so a hand-typed table cannot pass the check.
 PAGES = {
@@ -79,35 +81,64 @@ def read_runs(path: Path, run: str) -> dict[str, dict[str, dict[str, str]]]:
     return runs
 
 
-def add_run(path: Path, tree_csv: Path, run: str) -> None:
-    """Append a results tree's `runs.csv` or `traces.csv` to its extract as
-    run `run`; traces only of solves the run's `runs.csv` rows hold."""
+def run_rows(path: Path, tree_csv: Path, run: str) -> tuple[list[str], list[list[str]]]:
+    """A results tree's `runs.csv` or `traces.csv` as the header and run
+    `run`'s rows of the extract at `path`, refused unless its columns are the
+    extract's (a new traces extract's, `TRACES_HEADER`) and the extract lacks
+    the run."""
     with tree_csv.open(newline="") as f:
         reader = csv.reader(f)
         header = ["run", *next(reader)]
         rows = [[run, *row] for row in reader]
-    if path != RUNS:
-        solves = {
-            (arm, row["seed"], i)
-            for arm, by_instance in read_runs(RUNS, run).items()
-            for i, row in by_instance.items()
-        }
-        stray = sorted({tuple(r[1:4]) for r in rows} - solves)
+    want = TRACES_HEADER if path == TRACES else None
+    existing: list[list[str]] = []
+    if path.exists():
+        with path.open(newline="") as f:
+            reader = csv.reader(f)
+            want = next(reader)
+            existing = list(reader)
+    if want is not None and header != want:
+        sys.exit(f"results_pages: {tree_csv}'s columns are not {path.name}'s")
+    if any(row[0] == run for row in existing):
+        sys.exit(f"results_pages: {path} already has run {run}")
+    return header, rows
+
+
+def append(path: Path, rows: list[list[str]], header: list[str]) -> None:
+    new = not path.exists()
+    with path.open("a", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        if new:
+            w.writerow(header)
+        w.writerows(rows)
+
+
+def add_run(runs_csv: Path | None, traces_csv: Path | None, run: str) -> None:
+    """Append a results tree's `runs.csv` and `traces.csv` to the extracts as
+    run `run`, all checked before either is written; traces only of the
+    solves (arm, seed, instance) the run's rows hold."""
+    runs = traces = None
+    if runs_csv is not None:
+        runs_header, runs = run_rows(RUNS, runs_csv, run)
+    if traces_csv is not None:
+        _, traces = run_rows(TRACES, traces_csv, run)
+    if traces is not None:
+        held = runs
+        if held is None:
+            with RUNS.open(newline="") as f:
+                held = [row for row in csv.reader(f) if row[0] == run]
+        if not held:
+            sys.exit(f"results_pages: no run {run} rows for its traces")
+        # (config, seed, instance), as both files lead with them.
+        stray = sorted({tuple(r[1:4]) for r in traces} - {tuple(r[1:4]) for r in held})
         if stray:
             sys.exit(
-                f"results_pages: {tree_csv} has solves run {run}'s rows lack: {stray[:3]}"
+                f"results_pages: {traces_csv} has solves run {run}'s rows lack: {stray[:3]}"
             )
-    if not path.exists():
-        with path.open("w", newline="") as f:
-            csv.writer(f, lineterminator="\n").writerow(header)
-    with path.open(newline="") as f:
-        reader = csv.reader(f)
-        if next(reader) != header:
-            sys.exit(f"results_pages: {tree_csv}'s columns are not {path}'s")
-        if any(row[0] == run for row in reader):
-            sys.exit(f"results_pages: {path} already has run {run}")
-    with path.open("a", newline="") as f:
-        csv.writer(f, lineterminator="\n").writerows(rows)
+    if runs is not None:
+        append(RUNS, runs, runs_header)
+    if traces is not None:
+        append(TRACES, traces, TRACES_HEADER)
 
 
 def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
@@ -178,7 +209,8 @@ def summary(ar: ModuleType, runs: dict[str, dict[str, dict[str, str]]]) -> str:
         "",
         (
             "Race PI / arm PI: the geometric mean over the instances of the race's"
-            " primal integral divided by the arm's, with its 95% confidence interval;"
+            " primal integral divided by the arm's, each shifted by"
+            f" {ar.MIPFEAS_SHIFT:g}, with its 95% confidence interval;"
             " below 1 the race is better, and an interval that excludes 1 means the"
             " difference holds."
         ),
@@ -249,10 +281,7 @@ def main() -> int:
     if (args.add is None and args.add_traces is None) != (args.run is None):
         parser.error("--add or --add-traces goes with --run")
     if args.run is not None:
-        if args.add is not None:
-            add_run(RUNS, args.add, args.run)
-        if args.add_traces is not None:
-            add_run(TRACES, args.add_traces, args.run)
+        add_run(args.add, args.add_traces, args.run)
         return 0
     ar = load_harness(args.harness)
     runs = read_runs(RUNS, RUN)

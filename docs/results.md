@@ -42,7 +42,7 @@ stock HiGHS in mip-heuristics' 600 s run.
 | Stock HiGHS | 1.3754 | 6 | 4 / 2 | 117.3 | 0.3668 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
 | SCIP concurrent | 1.2626 | 8 | 2 / 2 | 47.3 | 0.6946 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
 
-Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
+Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, each shifted by 0.001, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
 <!-- results:end -->
 
 A tie is an instance where neither found a solution. The list was picked for
@@ -84,7 +84,7 @@ as a whole.
 
 - Equal threads are not equal busy threads: HiGHS's parallel tree search kept
   far fewer of its 16 threads busy than the race, SCIP's concurrent solve
-  nearly as many (the table's last column), so each ratio includes the CPU
+  nearly as many (the table's busy threads column), so each ratio includes the CPU
   each side used.
 - The race had a GPU and neither HiGHS nor SCIP did, so each ratio includes
   the GPU too.
