@@ -151,7 +151,8 @@ def solve(
     :class:`KeyboardInterrupt` (during the model's read, once the read ends).
 
     Raises:
-        TypeError: a ``model`` that is neither a path nor such an object.
+        TypeError: a ``model`` that is neither a path nor such an object,
+            or an ``on_incumbent`` that is not callable.
         ValueError: an option the executable refuses (its exit status 2).
         RuntimeError: a model, config or log directory that cannot be used
             (a model the object cannot write, or writes with a column's
@@ -167,6 +168,10 @@ def solve(
         "config": config,
     }
     options.update(switches)
+    if on_incumbent is not None and not callable(on_incumbent):
+        raise TypeError(
+            f"on_incumbent takes a callable, not {type(on_incumbent).__name__}"
+        )
     hand_over = (
         None
         if on_incumbent is None

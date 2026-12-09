@@ -86,12 +86,9 @@ std::optional<py::int_> as_integer(py::handle value) {
     return py::reinterpret_steal<py::int_>(index);
 }
 
-// `value` as a number, as `float()` takes a number (a numpy scalar too), or
-// nothing; never text, which `float()` would parse.
+// `value` as a number, through its `__float__` or `__index__` (a numpy
+// scalar too), or nothing; never text, which has neither.
 std::optional<double> as_number(py::handle value) {
-    if (py::isinstance<py::str>(value) || py::isinstance<py::bytes>(value)) {
-        return std::nullopt;
-    }
     const double number = PyFloat_AsDouble(value.ptr());
     if (number == -1.0 && PyErr_Occurred() != nullptr) {
         PyErr_Clear();

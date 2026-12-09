@@ -186,6 +186,8 @@ def test_callback_exception_is_raised() -> None:
     with pytest.raises(LookupError):
         mip_concurrent.solve(FLUGPL, threads=2, time_limit=10, on_incumbent=refuse)
     assert len(calls) == 1
+    with pytest.raises(TypeError, match="on_incumbent"):
+        mip_concurrent.solve(FLUGPL, threads=2, on_incumbent=calls)
 
 
 def test_gap_defaults_are_the_executables() -> None:
