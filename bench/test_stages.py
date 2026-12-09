@@ -1021,6 +1021,103 @@ class RunFailure(StagesCase):
         self.assertTrue(os.path.exists(err))
 
 
+SCIP_VERSION = "SCIP version 10.1.0 [precision: 8 byte] [mode: optimized]"
+
+
+def fake_scip(
+    path: str, tpi: str = "tinycthread 1.2", objective: str = "1201500"
+) -> str:
+    """A script answering as bench/scip/scip_trace.cpp does: `--version`, and
+    a solve that prints its arguments and the race's result lines."""
+    with open(path, "w") as f:
+        f.write(
+            "#!/bin/sh\n"
+            'if [ "$1" = --version ]; then\n'
+            f'  echo "{SCIP_VERSION}"; echo "tpi {tpi}"; exit 0\n'
+            "fi\n"
+            'echo "args $*"\n'
+            "printf 'status      optimal\\n'\n"
+            f"printf 'objective   {objective}\\n'\n"
+            "printf 'time        0.500\\n'\n"
+            f"printf 'incumbent   0.250 {objective} 3\\n'\n"
+            "printf 'presolve    0.100\\ntrace check ok\\n'\n"
+        )
+    os.chmod(path, 0o755)
+    return path
+
+
+class ScipArm(StagesCase):
+    """The scip arm with a fake driver: never staged, held to its bytes."""
+
+    arms = ("scip",)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scip = fake_scip(os.path.join(self.dir, "scip_trace"))
+
+    def test_dry_run_runs_the_driver_after_the_harness_arms(self) -> None:
+        self.arms = ("vanilla", "scip")
+        proc = self.dry_run(time_limit="7", scip=self.scip)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            f"scip   {self.scip} ({SCIP_VERSION}; tpi tinycthread 1.2), 10 threads",
+            proc.stdout,
+        )
+        cmds = [
+            shlex.split(ln[2:])
+            for ln in proc.stdout.splitlines()
+            if ln.startswith("$ ")
+        ]
+        self.assertEqual(len(cmds), 4)
+        for name, (harness, scip) in zip(
+            ("flugpl", "egout"), zip(cmds[::2], cmds[1::2])
+        ):
+            self.assertEqual(flags(harness)["--configs"], ["vanilla"])
+            self.assertEqual(scip[0], self.scip)
+            self.assertIn(name, os.path.basename(scip[1]))
+            self.assertEqual(scip[2:], ["10", "7", "0"])
+        # Run in place, never staged.
+        self.assertNotIn(f"stage  {self.scip}", proc.stdout)
+
+    def test_missing_driver(self) -> None:
+        proc = self.dry_run(scip=os.path.join(self.dir, "none"))
+        self.assertFails(proc, "no SCIP driver at")
+
+    def test_not_the_driver(self) -> None:
+        proc = self.dry_run(scip=self.vanilla)
+        self.assertFails(proc, "is not bench/scip/scip_trace.cpp's driver")
+
+    def test_scip_without_threads(self) -> None:
+        serial = fake_scip(os.path.join(self.dir, "serial"), tpi="none")
+        proc = self.dry_run(scip=serial)
+        self.assertFails(proc, "has no threading library")
+
+    def test_run_records_the_driver_and_resume_holds_it(self) -> None:
+        one = self.instance_list("flugpl")
+        proc = self.stages_run(time_limit="5", scip=self.scip, instances=one)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = os.path.join(self.dir, "out")
+        with open(os.path.join(out, "scip", "seed0", "flugpl.log")) as f:
+            log = f.read()
+        self.assertIn("\nargs ", log)
+        self.assertTrue(log.startswith(f"$ {self.scip} "))
+        cpu = os.path.join(out, "_harness", "cpu", "scip", "seed0", "flugpl.txt")
+        self.assertTrue(os.path.isfile(cpu))
+        with open(os.path.join(out, "_harness", "manifest.json")) as f:
+            record = json.load(f)["arms"]["scip"]
+        self.assertEqual(record["binary"], self.scip)
+        self.assertEqual(record["threads"], 10)
+        self.assertEqual(record["version"], f"{SCIP_VERSION}; tpi tinycthread 1.2")
+        report = stages("report", "--output", out, "--build-dir", BUILD)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertRegex(
+            report.stdout, r"(?m)^\| flugpl \| 0 \| 0\.1 \| 0\.5 \| 0\.0 \| 1 \| ok \|$"
+        )
+        other = fake_scip(os.path.join(self.dir, "other"), objective="1201501")
+        proc = self.stages_run(time_limit="5", scip=other, instances=one)
+        self.assertFails(proc, "scip sha256: tree has")
+
+
 def fake_sysfs(
     root: str, siblings: dict[int, int], list_name: str = "core_cpus_list", **files: str
 ) -> str:
@@ -1643,6 +1740,27 @@ def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     return "\n".join(rows) + "\n"
 
 
+def scip_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
+    """The SCIP driver's log as `run` writes it: the command, SCIP's own
+    output (none of whose lines the race's parser reads), the race's result
+    lines and the driver's own."""
+    head = [
+        "$ scip_trace model.mps.gz 16 100 0",
+        "SCIP version 10.1.0 [precision: 8 byte] [memory: block] [mode: optimized]",
+        "presolving:",
+        "SCIP Status        : solving was interrupted [time limit reached]",
+        "Total Time         :     100.00",
+        "  solving          :     100.00",
+    ]
+    race = race_log(timeline, status, run_time).splitlines()[1:]
+    tail = (
+        []
+        if status == KILLED
+        else ["presolve    1.234", f"scip time   {run_time:.3f}", "trace check ok"]
+    )
+    return "\n".join([*head, *race, *tail]) + "\n"
+
+
 def arm_rows(stdout: str) -> dict[str, list[str]]:
     """The arms table's cells after the arm's name, by arm."""
     table = stdout.split("## Arms", 1)[1].split("###", 1)[0]
@@ -1723,6 +1841,44 @@ class RaceScoring(unittest.TestCase):
         # One per-instance row per instance, a column per arm.
         per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
         self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
+
+    def test_report_scores_scip_as_a_race(self) -> None:
+        # The SCIP driver's log is SCIP's own output, then the race's lines
+        # and its own: scored by the race's parser, with the same numbers.
+        os.makedirs(os.path.join(self.tree, "scip", "seed0"))
+        for inst, run in RACE_RUNS.items():
+            with open(
+                os.path.join(self.tree, "scip", "seed0", f"{inst}.log"), "w"
+            ) as f:
+                f.write(scip_log(*run))
+        cpu = os.path.join(self.tree, "_harness", "cpu", "scip", "seed0", "air05.txt")
+        os.makedirs(os.path.dirname(cpu))
+        with open(cpu, "w") as f:
+            f.write("cpu 1500 100\n")
+        proc = self.report("--arms", "stage1", "scip")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(self.tree, "runs.csv")) as f:
+            got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
+        for inst, (pi, feasible, found, proven, t) in EXPECTED_RACE.items():
+            row = got["scip", inst]
+            self.assertAlmostEqual(float(row["primal_integral"]), pi, 6, inst)
+            self.assertEqual(row["opt_proven"], str(proven), inst)
+            self.assertEqual(float(row["solve_time"]), t, inst)
+        self.assertEqual(got["scip", "neos-911970"]["status"], "Killed (timeout)")
+        # Its driver's CPU record, as a HiGHS run's.
+        self.assertEqual(got["scip", "air05"]["busy_threads"], "15.000")
+        self.assertEqual(arm_rows(proc.stdout)["scip"], arm_rows(proc.stdout)["stage1"])
+        table = proc.stdout.split("### SCIP", 1)[1].split("###", 1)[0]
+        self.assertRegex(
+            table, r"(?m)^\| 30n20b8 \| 0 \| 1\.2 \| 50\.0 \| 0\.0 \| 2 \| ok \|$"
+        )
+        self.assertRegex(
+            table, r"(?m)^\| air05 \| 0 \| 1\.2 \| 100\.0 \| 0\.0 \| 0 \| ok \|$"
+        )
+        # A killed run has no driver lines.
+        self.assertRegex(
+            table, r"(?m)^\| neos-911970 \| 0 \| - \| - \| - \| 0 \| - \|$"
+        )
 
     def test_report_cuts_a_late_race_at_the_limit(self) -> None:
         # The race reaches all's 302 only after the limit, proves it, and

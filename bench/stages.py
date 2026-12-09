@@ -14,7 +14,10 @@ default race's thread count (`--workers` + 2), run by the harness's own
 RACE_ARMS) run `mip-concurrent`, whose incumbent trace this driver turns into
 the harness's own `SolveResult`, so every arm is scored by the same harness
 functions.  `<stage>-aa` repeats a stage's main arm from the same binary
-under a second label: the A/A control.
+under a second label: the A/A control.  `scip` (named only, never a
+suite's default) is SCIP's concurrent solve at the HiGHS arms' threads,
+through bench/scip/scip_trace.cpp (`--scip`), which prints the race's
+result lines, incumbent trace included.
 
 Four suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
 at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
@@ -150,7 +153,18 @@ RACE_ARMS = {
     for arm, flags in STAGE_ARMS.items()
     for name in ((arm,) if "-" in arm else (arm, arm + AA_SUFFIX))
 }
-ARMS = ("vanilla", "all", *RACE_ARMS)
+# SCIP's concurrent solve (mip-concurrent #155): bench/scip/scip_trace.cpp, a
+# driver over a SCIP release that solves as `scip -t <threads>` with
+# `concurrentopt` does and prints the race's result lines and incumbent
+# trace, so the race's parser reads it.  Like `vanilla`, its binary is never
+# staged (`--scip`, held to its sha256 on resume); it runs at the HiGHS arms'
+# threads, and only when named.
+SCIP_ARM = "scip"
+ARMS = ("vanilla", "all", *RACE_ARMS, SCIP_ARM)
+# The arms that run a binary in place, from a flag, never staged into the tree.
+UNSTAGED_ARMS = ("vanilla", SCIP_ARM)
+# The arms whose logs are the race's result lines.
+TRACED_ARMS = (*RACE_ARMS, SCIP_ARM)
 # The pairs `report` compares by default, numerator first, where the tree
 # has both: what each stage's arms were added to isolate (bench/README.md),
 # each stage against the one before, and the A/A controls.  A later stage
@@ -189,6 +203,9 @@ COMPARISONS = (
     ("stage4-seat4", "stage4"),
     # The hard run (#124): the race against stock HiGHS.
     ("stage4", "vanilla"),
+    # And against SCIP's concurrent solve (#155).
+    ("stage4", SCIP_ARM),
+    (SCIP_ARM, "vanilla"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -293,6 +310,9 @@ HARNESS_PATHS = ("bench", "cmake/FetchHiGHS.cmake")
 PIN_RE = re.compile(r"^set\(MIP_HEURISTICS_SHA\s+([0-9a-f]{40})\)", re.MULTILINE)
 # The race's output lines this driver reads (src/cli.h documents them).
 RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
+# The SCIP driver's lines after the race's (bench/scip/scip_trace.cpp).
+SCIP_PRESOLVE_RE = re.compile(r"^presolve\s+(\S+)$", re.MULTILINE)
+SCIP_CHECK_RE = re.compile(r"^trace check (\S+)$", re.MULTILINE)
 # A HiGHS worker's exchange cost: `overhead <worker> <cutoff s> <import s> <run s>`.
 # Polls that find the pool unchanged (one atomic load each) are not timed.
 OVERHEAD_RE = re.compile(r"^overhead\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$", re.MULTILINE)
@@ -731,7 +751,7 @@ def check_resume(
                     f"{arm} seed_offset", own.get("seed_offset", 0), seed_offset(arm)
                 )
     for arm, known in manifest["arms"].items():
-        if arm in HARNESS_ARMS:
+        if arm in HARNESS_ARMS or arm == SCIP_ARM:
             compare(f"{arm} threads", known["threads"], highs_threads(workers))
     if mismatches:
         die(
@@ -864,6 +884,9 @@ def arm_record(arm: str, binary: str, build: dict, workers: int) -> dict[str, ob
         # throughout, so `busy_threads` counts them.  Kept so
         # `declared_busy` tells a 1.15.1 record (without it) from today's.
         record["heuristic_threads"] = 0
+        if arm == SCIP_ARM:
+            # The driver's SCIP and threading library (`scip_version`).
+            record["version"] = scip_version(binary)
         if arm == "all":
             record["mip_heuristics"] = build["mip_heuristics"]
             record["cuda"] = build["cuda"]
@@ -901,6 +924,29 @@ def probe_race_binary(path: str) -> None:
         )
 
 
+def scip_version(path: str) -> str:
+    """The SCIP driver's `--version`: SCIP's version line and its threading
+    library, `<version line>; tpi <library>`.  Refuses a binary that is not
+    the driver, or a SCIP without a threading library, whose concurrent
+    solve would run one solver."""
+    try:
+        probe = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, check=False, timeout=60
+        )
+    except OSError as exc:
+        die(f"cannot run the SCIP driver {path}: {exc}")
+    version = re.search(r"(?m)^SCIP version .*$", probe.stdout)
+    tpi = re.search(r"(?m)^tpi (.+)$", probe.stdout)
+    if probe.returncode != 0 or version is None or tpi is None:
+        die(
+            f"{path} is not bench/scip/scip_trace.cpp's driver (no SCIP version "
+            "and tpi lines from --version); build it as bench/README.md says"
+        )
+    if tpi.group(1) == "none":
+        die(f"{path}'s SCIP has no threading library (TPI): rebuild SCIP with TPI=tny")
+    return f"{version.group(0)}; tpi {tpi.group(1)}"
+
+
 def preflight(
     rb: ModuleType, arms: dict[str, str], data_dir: str | None, instances: list[str]
 ) -> str:
@@ -921,6 +967,8 @@ def preflight(
             die(str(exc))
         if arm in RACE_ARMS:
             probe_race_binary(binary)
+        elif arm == SCIP_ARM:
+            scip_version(binary)
     data_dir = os.path.abspath(rb.resolve_data_dir(data_dir))
     if not os.path.isdir(data_dir):
         die(
@@ -1016,6 +1064,79 @@ def run_race(
     if proc.stderr:
         output += "\n--- stderr ---\n" + proc.stderr
     if proc.returncode != 0 or not re.search(r"(?m)^status\s", proc.stdout):
+        rb.record_failure(
+            log, output + f"\n--- runner ---\n{binary} exited {proc.returncode}\n"
+        )
+        return False
+    rb.write_log(log, output)
+    return True
+
+
+def scip_command(
+    binary: str, model: str, args: argparse.Namespace, seed: int
+) -> list[str]:
+    """The SCIP driver's command: SCIP's concurrent solve at the HiGHS arms'
+    threads, the time limit and `randomization/randomseedshift` = seed."""
+    return [
+        binary,
+        model,
+        str(highs_threads(args.workers)),
+        f"{args.time_limit:g}",
+        str(seed),
+    ]
+
+
+def run_scip(
+    binary: str,
+    model: str,
+    log: str,
+    cpu_file: str,
+    args: argparse.Namespace,
+    seed: int,
+    rb: ModuleType,
+    lock_fd: int | None,
+) -> bool:
+    """One SCIP solve into `log`, recorded as `run_race` records a race, and
+    its process's CPU and wall seconds in `cpu_file`, as `measure` records a
+    HiGHS run's (SCIP prints no CPU time of its own).  Its output goes to
+    files, not pipes, so `wait4` can reap it and read its CPU time; a timer
+    kills it at the harness's limit, a `.log` with the kill marker and the
+    output so far, the same rule as a race's."""
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = scip_command(binary, model, args, seed)
+    header = "$ " + shlex.join(cmd) + "\n"
+    kill_after = args.time_limit * 1.5 + 120
+    with (
+        open(log + ".stdout", "w+") as out,
+        open(log + ".stderr", "w+") as err,
+    ):
+        started = time.monotonic()
+        proc = subprocess.Popen(
+            cmd,
+            stdout=out,
+            stderr=err,
+            pass_fds=() if lock_fd is None else (lock_fd,),
+        )
+        timer = threading.Timer(kill_after, proc.kill)
+        timer.start()
+        _, status, usage = os.wait4(proc.pid, 0)
+        timer.cancel()
+        wall = time.monotonic() - started
+        # Reaped here; tell Popen, so it never waits on the pid again.
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+    os.remove(log + ".stdout")
+    os.remove(log + ".stderr")
+    os.makedirs(os.path.dirname(cpu_file), exist_ok=True)
+    with open(cpu_file, "w") as f:
+        f.write(f"cpu {usage.ru_utime + usage.ru_stime:.17g} {wall:.17g}\n")
+    if wall >= kill_after:
+        rb.record_partial(log, header + stdout, kill_after)
+        return False
+    output = header + stdout + ("\n--- stderr ---\n" + stderr if stderr else "")
+    if proc.returncode != 0 or not re.search(r"(?m)^status\s", stdout):
         rb.record_failure(
             log, output + f"\n--- runner ---\n{binary} exited {proc.returncode}\n"
         )
@@ -1132,7 +1253,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         die(f"{output} was written by bench/stage0.py; start a new --output")
     known = manifest["arms"] if manifest else {}
     arms = list(dict.fromkeys(args.arms))
-    new = [a for a in arms if a not in known and a != "vanilla"]
+    # vanilla and scip run their own binaries in place: nothing is staged.
+    new = [a for a in arms if a not in known and a not in UNSTAGED_ARMS]
     # An A/A twin of an arm in the tree runs that arm's staged binary, so
     # the control needs no build and is the same binary by construction.
     from_tree = {a: known[t] for a in new if (t := twin_of(a)) in known}
@@ -1172,6 +1294,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         a: (
             os.path.abspath(args.vanilla)
             if a == "vanilla"
+            else os.path.abspath(args.scip or "")
+            if a == SCIP_ARM
             else known[a]["binary"]
             if a in known
             else from_tree[a]["binary"]
@@ -1183,6 +1307,11 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
     if "vanilla" in binaries and not os.access(binaries["vanilla"], os.X_OK):
         die(
             f"no vanilla binary at {binaries['vanilla']}; set VANILLA_HIGHS or --vanilla"
+        )
+    if SCIP_ARM in binaries and not (args.scip and os.access(args.scip, os.X_OK)):
+        die(
+            f"no SCIP driver at {args.scip or '(unset)'}; build bench/scip/scip_trace.cpp "
+            "(bench/README.md) and set SCIP_TRACE or --scip"
         )
     pinning = pinned_cpus(args)
     if manifest is not None:
@@ -1211,17 +1340,19 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
 
     harness_arms = [a for a in HARNESS_ARMS if a in arms]
     race_arms = [a for a in RACE_ARMS if a in arms]
+    traced_arms = [a for a in TRACED_ARMS if a in arms]
 
     # Interleaved: per instance, per seed, every arm in turn (each HiGHS arm
-    # as a harness process of its own, then each race arm), so the arms an
-    # instance compares run minutes apart and slow drift (thermal state,
-    # background load) falls on all of them alike, not on one arm's block.
-    # Only the race arms' order rotates with the seed, so no race arm always
-    # runs in the same place, right after the HiGHS arms or right before the
-    # next instance; the HiGHS arms always run first, in the harness's order.
+    # as a harness process of its own, then each race arm and scip), so the
+    # arms an instance compares run minutes apart and slow drift (thermal
+    # state, background load) falls on all of them alike, not on one arm's
+    # block.  Only the traced arms' order rotates with the seed, so none
+    # always runs in the same place, right after the HiGHS arms or right
+    # before the next instance; the HiGHS arms always run first, in the
+    # harness's order.
     def units(seed: int) -> list[str]:
-        k = seed % len(race_arms) if race_arms else 0
-        return [*harness_arms, *race_arms[k:], *race_arms[:k]]
+        k = seed % len(traced_arms) if traced_arms else 0
+        return [*harness_arms, *traced_arms[k:], *traced_arms[:k]]
 
     todo_runs = [
         (n, s, a)
@@ -1298,6 +1429,11 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             )
         if race_arms:
             print(f"races  {args.workers} workers")
+        if SCIP_ARM in arms:
+            print(
+                f"scip   {binaries[SCIP_ARM]} ({scip_version(binaries[SCIP_ARM])}), "
+                f"{highs_threads(args.workers)} threads, CPU into {harness}/cpu"
+            )
         print(f"pin    {'cpus ' + ','.join(map(str, pinning)) if pinning else 'none'}")
         print(f"pending {len(todo)}/{len(instances)}")
         # In launch order.
@@ -1305,6 +1441,8 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
             cmd = (
                 harness_command(name, seed, arm)
                 if arm in HARNESS_ARMS
+                else scip_command(staged[arm], model(name), args, seed)
+                if arm == SCIP_ARM
                 else race_command(staged[arm], model(name), args, arm, seed)
             )
             print("$ " + shlex.join(cmd))
@@ -1419,12 +1557,20 @@ def cmd_run(args: argparse.Namespace, lock_fd: int | None = None) -> None:
         ok = run_race(staged[arm], model(name), log, args, arm, seed, rb, lock_fd)
         report(f"{name} {arm} seed{seed}", ok, f"{log} or {log}.err")
 
+    def scip(name: str, seed: int) -> None:
+        log = log_path(output, SCIP_ARM, seed, name)
+        cpu = cpu_path(output, SCIP_ARM, seed, name)
+        ok = run_scip(staged[SCIP_ARM], model(name), log, cpu, args, seed, rb, lock_fd)
+        report(f"{name} {SCIP_ARM} seed{seed}", ok, f"{log} or {log}.err")
+
     def one(run: tuple[str, int, str]) -> None:
         if not launchable():
             return
         name, seed, arm = run
         if arm in HARNESS_ARMS:
             harness(name, seed, arm)
+        elif arm == SCIP_ARM:
+            scip(name, seed)
         else:
             race(name, seed, arm)
 
@@ -1688,12 +1834,12 @@ def declared_busy(records: dict, arm: str) -> str:
 def declared_gpu(records: dict, arm: str) -> str | None:
     """Whether an arm ran on a GPU: a race arm whose manifest record names a
     device (a CUDA build's first seat runs the long-lived GPU arm, #139), or
-    `all` (mip-heuristics' GPU defaults, #145), `vanilla` never; None for an
-    `all` record from before #145, which names no device."""
+    `all` (mip-heuristics' GPU defaults, #145), `vanilla` and `scip` never;
+    None for an `all` record from before #145, which names no device."""
     rec = records.get(arm) or {}
     if arm in RACE_ARMS or (arm == "all" and "gpu" in rec):
         return "GPU" if rec.get("gpu") else "CPU"
-    return "CPU" if arm == "vanilla" else None
+    return "CPU" if arm in UNSTAGED_ARMS else None
 
 
 def cmd_measure(args: argparse.Namespace) -> None:
@@ -1998,7 +2144,8 @@ def print_busy(
         " without the `racecpu` line: its workers' own threads only, a side"
         " race's `+N` declared only); for a HiGHS arm, the CPU"
         " seconds of its harness process and the HiGHS run under it over that"
-        " process's wall time.  Lowest CPU share: per race, the lowest share of"
+        " process's wall time; for scip, its driver process's.  Lowest CPU"
+        " share: per race, the lowest share of"
         " a worker's own wall time it had the CPU for (well below 1: the worker"
         " waited, or shared a CPU), its median and minimum over the"
         " instances.\n"
@@ -2092,6 +2239,58 @@ def print_lns(output: str, arms: list[str], instances: list[str]) -> None:
             f"| {a} | {seed.removeprefix('seed')} | {len(races)} | {' | '.join(cells)} "
             f"| {final}/{len(races)} |"
         )
+
+
+def scip_extras(path: str) -> tuple[float, str] | None:
+    """The SCIP driver's own lines in a `scip` log: its presolve seconds
+    (SCIP's concurrent solve presolves once, serially, before its solvers
+    start) and its trace check (`ok` when the trace's last objective is SCIP's
+    final primal bound); None for a log without them (a killed run)."""
+    with open(path) as f:
+        text = f.read()
+    # The last: the driver prints them after SCIP's own log.
+    presolve = SCIP_PRESOLVE_RE.findall(text)
+    check = SCIP_CHECK_RE.findall(text)
+    if not presolve or not check:
+        return None
+    return float(presolve[-1]), check[-1]
+
+
+def print_scip(
+    output: str, arms: list[str], instances: list[str], results: dict, tl: float
+) -> None:
+    """Per `scip` run: its presolve time, its run time and how far past the
+    limit it returned, its incumbents and its trace check."""
+    if SCIP_ARM not in arms:
+        return
+    print("\n### SCIP\n")
+    print(
+        "The scip arm: SCIP's concurrent solve through bench/scip/scip_trace.cpp,"
+        " a driver that times each new best solution any of its solvers finds."
+        "  Presolve: SCIP's presolve, run once and serially before its solvers"
+        " start.  Over: seconds past the limit it returned.  Trace check: whether"
+        " the trace's last objective is SCIP's final primal bound.\n"
+    )
+    print(
+        "| instance | seed | presolve [s] | time [s] | over [s] | incumbents "
+        "| trace check |\n|---|---|---|---|---|---|---|"
+    )
+    for seed, runs in sorted(results[SCIP_ARM].items()):
+        for i in (i for i in instances if i in runs):
+            r = runs[i]
+            extras = scip_extras(log_path(output, SCIP_ARM, seed, i))
+            presolve, check = (
+                ("-", "-") if extras is None else (f"{extras[0]:.1f}", extras[1])
+            )
+            # A killed run returned no time.
+            times = (
+                "- | -"
+                if r.killed
+                else f"{r.solve_time:.1f} | {max(0.0, r.solve_time - tl):.1f}"
+            )
+            print(
+                f"| {i} | {seed} | {presolve} | {times} | {len(r.incumbents)} | {check} |"
+            )
 
 
 def print_per_instance(
@@ -2275,7 +2474,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     tl = args.time_limit
     results = ar.load_results(output, harness_arms) if harness_arms else {}
     for arm in arms:
-        if arm in RACE_ARMS:
+        if arm in TRACED_ARMS:
             results[arm] = load_race_results(ph, output, arm)
     if args.instances:
         results, _ = ar.filter_results(
@@ -2397,6 +2596,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     print_bounds(output, arms, instances)
     print_root_lp(output, arms, instances, tl)
     print_lns(output, arms, instances)
+    print_scip(output, arms, instances, results, tl)
     print_per_instance(output, arms, instances, per_arm, results)
 
     # The machine-readable per-run table lands in the tree only when the tree
@@ -2515,6 +2715,12 @@ def main() -> None:
         "--vanilla",
         default=os.environ.get("VANILLA_HIGHS", DEFAULT_VANILLA),
         help="unpatched HiGHS of the pinned tag (default: $VANILLA_HIGHS or %(default)s)",
+    )
+    run.add_argument(
+        "--scip",
+        default=os.environ.get("SCIP_TRACE"),
+        help="the scip arm's driver, bench/scip/scip_trace.cpp built against a SCIP "
+        "release with a threading library (default: $SCIP_TRACE)",
     )
     run.add_argument(
         "--data-dir",
