@@ -773,8 +773,27 @@ if(NOT MIP_CONCURRENT_TSAN)
     add_test(NAME cpp_consumer
         COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=${_consumer_dir}/build/solve_model"
                 "-DMODEL=${MIP_CONCURRENT_INSTANCES_DIR}/flugpl.mps" -DOBJECTIVE=1201500
+                "-DPYTHON=${Python3_EXECUTABLE}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/run.cmake")
     set_tests_properties(cpp_consumer PROPERTIES LABELS consumer TIMEOUT 120)
+    # The check itself, on canned outputs and no solve: the optimum printed
+    # with digits passes, a wrong objective or another status fails.
+    foreach(_case IN ITEMS "digits|optimal|1201500.00000001|FALSE" "wrong|optimal|1201501|TRUE"
+                           "status|other limit|1201500|TRUE")
+        string(REPLACE "|" ";" _case "${_case}")
+        list(GET _case 0 _name)
+        list(GET _case 1 _status)
+        list(GET _case 2 _objective)
+        list(GET _case 3 _will_fail)
+        set(_output_file "${_consumer_dir}/check_${_name}.txt")
+        file(WRITE "${_output_file}" "status ${_status}\nobjective ${_objective}\nwinner none\n")
+        add_test(NAME cpp_consumer_check_${_name}
+            COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_FILE=${_output_file}" -DOBJECTIVE=1201500
+                    "-DPYTHON=${Python3_EXECUTABLE}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/run.cmake")
+        set_tests_properties(cpp_consumer_check_${_name} PROPERTIES LABELS consumer
+                                                                    WILL_FAIL ${_will_fail})
+    endforeach()
 
     file(GLOB_RECURSE _subproject_deps LIST_DIRECTORIES false CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*")
