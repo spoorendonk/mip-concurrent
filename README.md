@@ -5,6 +5,7 @@
 
 [![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fmip--concurrent-c2410c.svg)](https://spoorendonk.dk/mip-concurrent/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-concurrent/blob/main/LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25057945.svg)](https://doi.org/10.5281/zenodo.25057945)
 
 Diversified [HiGHS](https://github.com/ERGO-Code/HiGHS) solvers race one mixed-integer program, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers keep improving the pooled solutions. It follows *Race, Exchange, Improve* (Mexi and Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). Use it as a command-line solver, from Python or as a C++ library.
 
@@ -116,11 +117,13 @@ Cite the paper for the design and this repository for the code. GitHub's *Cite t
 
 ```bibtex
 @software{spoorendonk2026mipconcurrent,
-  title   = {mip-concurrent},
-  author  = {Spoorendonk, Simon},
-  year    = {2026},
-  version = {0.1.0},
-  url     = {https://github.com/spoorendonk/mip-concurrent}
+  title     = {mip-concurrent},
+  author    = {Spoorendonk, Simon},
+  year      = {2026},
+  version   = {0.1.0},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25057945},
+  url       = {https://doi.org/10.5281/zenodo.25057945}
 }
 ```
 

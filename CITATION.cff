@@ -12,6 +12,13 @@ url: "https://spoorendonk.dk/mip-concurrent/"
 license: MIT
 version: 0.1.0
 date-released: 2026-12-10
+# doi: the Zenodo concept DOI, which always resolves to the latest version;
+# each release's version DOI goes in identifiers, newest first.
+doi: 10.5281/zenodo.25057945
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25057946
+    description: "Version DOI of v0.1.0."
 keywords:
   - mixed-integer programming
   - parallel portfolio
