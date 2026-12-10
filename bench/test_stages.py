@@ -2307,6 +2307,149 @@ def paired_rows(stdout: str) -> dict[str, list[str]]:
     }
 
 
+def cuopt_log(
+    body: str,
+    end: str = "Time limit reached. Stopping the solver...",
+    scaling: str = "1",
+) -> str:
+    """A cuOpt 26.10.1 log's shape: the settings and the objective scaling,
+    the solution and branch-and-bound lines given, then its closing lines."""
+    return (
+        "Setting parameter num_cpu_threads to 16\n"
+        "Read file m.mps.gz in 0.09 seconds\n"
+        f"Objective offset 0.000000 scaling_factor {scaling}\n"
+        f"{body}"
+        f"{end}\n"
+        "Explored 42 nodes (1000 simplex iterations) in 600.01s.\n"
+        "Best objective 9.000000e+01, best bound 8.000000e+01, gap 11.11%.\n"
+    )
+
+
+class CuoptScoring(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ph = stages_py.import_harness(
+            os.path.join(MH_SRC, "bench"), "parse_highs_log"
+        )
+
+    def parse(self, text: str):
+        path = os.path.join(self.tmp.name, "cuopt.log")
+        with open(path, "w") as f:
+            f.write(text)
+        return stages_py.parse_cuopt_log(self.ph, path)
+
+    def test_incumbents_sorted_and_improving(self) -> None:
+        # Every kind of solution line, a sub-MIP line logged late, a dive line
+        # whose node counts come before its objective, and repeats that do
+        # not improve.
+        r = self.parse(
+            cuopt_log(
+                "New solution from early primal heuristics (CPUFJ). "
+                "Objective +1.500000e+02. Time 1.556\n"
+                "New solution from early primal heuristics (GPUFJ). "
+                "Objective +1.400000e+02. Time 2.521\n"
+                "New solution from primal heuristics. Objective +1.300000e+02. "
+                "Gap -. Time 5.00\n"
+                " |  Explored  | Unexplored |     Objective     |     Bound     "
+                "| IntInf | Depth | Iter/Node |    Gap    |  Time  |\n"
+                "H                              +1.200000e+02     +7.000000e+01"
+                "                                  41.7%       10.13\n"
+                "          659          583        +1.200000e+02     +7.100000e+01"
+                "        35     171   1.9e+01        -         33.31\n"
+                "S                              +9.500000e+01     +7.900000e+01"
+                "                                   5.5%      340.29\n"
+                "S                              +1.000000e+02     +7.800000e+01"
+                "                                   5.5%      300.00\n"
+                "D         1364          836    +1.100000e+02     +7.500000e+01"
+                "         0      67   3.3e+02      28.6%      110.87\n"
+                "D         1366          838    +1.100000e+02     +7.500000e+01"
+                "         0      67   3.3e+02      28.6%      110.92\n"
+                "New solution from primal heuristics. Objective +9.000000e+01. "
+                "Time 600.10\n"
+            )
+        )
+        got = [(i.time, i.objective, i.dual_bound) for i in r.incumbents]
+        self.assertEqual(
+            got,
+            [
+                (1.556, 150.0, -math.inf),
+                (2.521, 140.0, -math.inf),
+                (5.0, 130.0, -math.inf),
+                (10.13, 120.0, 70.0),
+                (110.87, 110.0, 75.0),
+                (300.0, 100.0, 78.0),
+                (340.29, 95.0, 79.0),
+                (600.10, 90.0, -math.inf),
+            ],
+        )
+        self.assertEqual(r.status, "Time limit reached")
+        self.assertEqual((r.primal_bound, r.dual_bound), (90.0, 80.0))
+        self.assertAlmostEqual(r.gap, 0.1111)
+        self.assertEqual(r.solve_time, 600.01)
+
+    def test_closing_lines(self) -> None:
+        # Optimal within the gap tolerance is optimal; a run that found
+        # nothing, or stopped without saying why, stopped at the limit.
+        for end, status in (
+            ("Optimal solution found.", "Optimal"),
+            (
+                "Optimal solution found within relative MIP gap tolerance (1.0e-04)",
+                "Optimal",
+            ),
+            ("No feasible solution was found within the time limit.", TLR),
+            ("", TLR),
+        ):
+            with self.subTest(end=end):
+                self.assertEqual(self.parse(cuopt_log("", end)).status, status)
+        r = self.parse(
+            cuopt_log("", "No feasible solution was found within the time limit.")
+        )
+        self.assertEqual(r.incumbents, [])
+        self.assertEqual(r.primal_bound, self.ph.SolveResult().primal_bound)
+
+    def test_maximization_refused(self) -> None:
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.parse(cuopt_log("", scaling="-1.000000"))
+
+    def test_import_and_report(self) -> None:
+        # A run laid out as cuopt_cli and /usr/bin/time -v left it imports as
+        # a tree's arm, with a CPU record report reads as its busy threads.
+        run, tree = (os.path.join(self.tmp.name, d) for d in ("run", "tree"))
+        os.makedirs(os.path.join(run, "inst", "seed0"))
+        with open(os.path.join(run, "inst", "seed0", "cuopt.log"), "w") as f:
+            f.write(
+                cuopt_log(
+                    "New solution from early primal heuristics (CPUFJ). "
+                    "Objective +1.000000e+02. Time 1.000\n",
+                    "Optimal solution found.",
+                )
+            )
+        with open(os.path.join(run, "inst", "seed0", "time"), "w") as f:
+            f.write(
+                '\tCommand being timed: "cuopt_cli --time-limit 600 m.mps.gz"\n'
+                "\tUser time (seconds): 100.50\n"
+                "\tSystem time (seconds): 20.50\n"
+                "\tElapsed (wall clock) time (h:mm:ss or m:ss): 1:00:30.25\n"
+                "\tExit status: 0\n"
+            )
+        p = stages("import-cuopt", run, "--output", tree)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = os.path.join(tree, "cuopt", "seed0", "inst.log")
+        self.assertTrue(os.path.isfile(log))
+        busy = stages_py.measure_busy(tree, "cuopt", "seed0", "inst")
+        self.assertEqual(busy, (121.0 / 3630.25, None))
+        # Never over a run already in the tree.
+        p = stages("import-cuopt", run, "--output", tree)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("exists", p.stderr)
+        self.assertEqual(stages_py.declared_gpu({}, "cuopt"), "GPU")
+        # `run` has no runner for it.
+        p = stages("run", "--dry-run", "--arms", "cuopt")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("invalid choice: 'cuopt'", p.stderr)
+
+
 class PairedScoring(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

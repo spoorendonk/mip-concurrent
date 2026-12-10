@@ -7,6 +7,7 @@ dependency (never copied into this repository):
     bench/stages.py run      run the arms into a results tree (resumable)
     bench/stages.py run --dry-run   print the commands, run nothing
     bench/stages.py report   score every arm in a tree side by side
+    bench/stages.py import-cuopt <run> --output <tree>   add a cuOpt run
 
 Arms: `vanilla` and `all` are Stage 0's unpatched and patched HiGHS, at the
 default race's thread count (`--workers` + 2), run by the harness's own
@@ -17,7 +18,9 @@ functions.  `<stage>-aa` repeats a stage's main arm from the same binary
 under a second label: the A/A control.  `scip` (named only, never a
 suite's default) is SCIP's concurrent solve at the HiGHS arms' threads,
 through bench/scip/scip_trace.cpp (`--scip`), which prints the race's
-result lines, incumbent trace included.
+result lines, incumbent trace included.  `cuopt` is NVIDIA cuOpt's MIP
+solver, run outside this driver and only reported: `import-cuopt` lays its
+logs and CPU records out as a tree's arm, and `report` reads its own log.
 
 Four suites: `smoke` (default), the 10 instances of bench/smoke/instances.txt
 at 60 s and seeds 0-4, run at every stage; `feature`, the 10 instances of
@@ -162,11 +165,20 @@ RACE_ARMS = {
 # staged (`--scip`, held to its sha256 on resume); it runs at the HiGHS arms'
 # threads, and only when named.
 SCIP_ARM = "scip"
-ARMS = ("vanilla", "all", *RACE_ARMS, SCIP_ARM)
+# NVIDIA cuOpt's MIP solver (mip-concurrent #157), GPU heuristics beside a CPU
+# branch-and-bound: report only.  `run` has no runner for it; a run made
+# outside (`cuopt_cli`, its log file and `/usr/bin/time -v`'s record per
+# solve) enters a tree through `import-cuopt`, and `report` reads its logs
+# with `parse_cuopt_log`.
+CUOPT_ARM = "cuopt"
+ARMS = ("vanilla", "all", *RACE_ARMS, SCIP_ARM, CUOPT_ARM)
+# The arms `run` runs.
+RUN_ARMS = tuple(a for a in ARMS if a != CUOPT_ARM)
 # The arms that run a binary in place, from a flag, never staged into the tree.
 UNSTAGED_ARMS = ("vanilla", SCIP_ARM)
-# The arms whose logs are the race's result lines.
-TRACED_ARMS = (*RACE_ARMS, SCIP_ARM)
+# The arms whose logs carry their own incumbent trace, read here rather than
+# by the harness: the race's result lines (a race, scip) or cuOpt's log.
+TRACED_ARMS = (*RACE_ARMS, SCIP_ARM, CUOPT_ARM)
 # The pairs `report` compares by default, numerator first, where the tree
 # has both: what each stage's arms were added to isolate (bench/README.md),
 # each stage against the one before, and the A/A controls.  A later stage
@@ -208,6 +220,9 @@ COMPARISONS = (
     # And against SCIP's concurrent solve (#155).
     ("stage4", SCIP_ARM),
     (SCIP_ARM, "vanilla"),
+    # And against cuOpt (#157).
+    ("stage4", CUOPT_ARM),
+    (CUOPT_ARM, "vanilla"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -1667,6 +1682,121 @@ def parse_race_log(ph: ModuleType, path: str):
     return r
 
 
+# cuOpt's log (26.10.1, `cuopt_cli --log-file`), every time on its solver
+# clock, which starts after the model read as every other arm's does.  A new
+# solution before branch-and-bound or at its root, with its source (CPUFJ,
+# GPUFJ, ArcFlowDP, ...) or none:
+CUOPT_SOLUTION_RE = re.compile(
+    r"^New solution from (?:early )?primal heuristics.*?\. Objective (\S+)\."
+    r".*\bTime (\S+)$"
+)
+# A branch-and-bound line opening with one letter marks a new incumbent (`H`
+# heuristic, `S` sub-MIP, `U` unknown, `B` best-first, `D` dive, and the dive
+# types when shown); a node line's explored and unexplored counts come before
+# its objective and bound, a heuristic's line has none.  Time is last.
+CUOPT_BNB_RE = re.compile(r"^([HSUBDCLPGFV])\s+(.*\S)\s*$")
+CUOPT_NODE_LETTERS = frozenset("BDCLPGFV")
+CUOPT_SCALING_RE = re.compile(r"scaling_factor (\S+)$", re.MULTILINE)
+# The solve's end: its time, then its final bounds.  A run that returned
+# without `Optimal solution found` (within the gap tolerance or not) stopped
+# at the limit, whether it says `Time limit reached`, that it found nothing,
+# or neither (a stop during the root's cuts).
+CUOPT_EXPLORED_RE = re.compile(r"^Explored \d+ nodes .* in (\S+)s\.$", re.MULTILINE)
+CUOPT_BEST_RE = re.compile(
+    r"^Best objective (\S+), best bound (\S+), gap (\S+)%\.$", re.MULTILINE
+)
+CUOPT_OPTIMAL_RE = re.compile(r"^Optimal solution found\b", re.MULTILINE)
+
+
+def parse_cuopt_log(ph: ModuleType, path: str):
+    """A cuOpt log as the harness's `SolveResult`.
+
+    cuOpt prints a line per solution any of its parts found, not in time
+    order (its sub-MIP lines arrive late) and not always improving, so the
+    incumbents are its solutions sorted by time, each kept only when it
+    improves on the last kept: the harness reads a run's primal bound at a
+    time off the last incumbent by then.  Objectives are as the user's model
+    states them, which here is minimization: a log of a maximization (its
+    `scaling_factor` negative) is refused.  Status, final bounds and the
+    solve time come from its closing lines; `Optimal solution found within
+    relative MIP gap tolerance` is optimal, as HiGHS's own default gap is.
+    """
+    with open(path) as f:
+        text = f.read()
+    if any(float(s) < 0 for s in CUOPT_SCALING_RE.findall(text)):
+        die(f"{path}: a maximization, which parse_cuopt_log does not read")
+    r = ph.SolveResult()
+    found: list[tuple[float, float, float]] = []
+    for line in text.splitlines():
+        if m := CUOPT_SOLUTION_RE.match(line):
+            found.append((float(m[2]), float(m[1]), -math.inf))
+        elif m := CUOPT_BNB_RE.match(line):
+            cols = m[2].split()
+            z, bound = cols[2:4] if m[1] in CUOPT_NODE_LETTERS else cols[0:2]
+            found.append((float(cols[-1]), float(z), float(bound)))
+    for t, z, bound in sorted(found, key=lambda f: f[0]):
+        if not r.incumbents or z < r.incumbents[-1].objective:
+            r.incumbents.append(ph.Incumbent(t, z, "", 0, bound))
+    if m := CUOPT_EXPLORED_RE.search(text):
+        r.solve_time = float(m[1])
+        optimal = CUOPT_OPTIMAL_RE.search(text)
+        r.status = RACE_STATUS["optimal" if optimal else "time limit"]
+    if r.incumbents:
+        r.primal_bound = r.incumbents[-1].objective
+    if m := CUOPT_BEST_RE.search(text):
+        r.dual_bound = float(m[2])
+        if math.isfinite(float(m[3])):
+            r.gap = float(m[3]) / 100.0
+    return r
+
+
+def cmd_import_cuopt(args: argparse.Namespace) -> None:
+    """`stages.py import-cuopt`: lay a cuOpt run made outside `run` out as a
+    tree's `cuopt` arm.  The source holds `<instance>/seed<k>/cuopt.log`, the
+    solver's log file, and `<instance>/seed<k>/time`, `/usr/bin/time -v`'s
+    record of the process; each log lands where `report` reads it, and the
+    record as a CPU record `measure` would write (user + system seconds,
+    wall seconds), so its busy threads read as a HiGHS run's do.  Refuses
+    to overwrite a run already in the tree."""
+    output = os.path.abspath(args.output)
+    moves = []
+    for inst in sorted(os.listdir(args.source)):
+        inst_dir = os.path.join(args.source, inst)
+        if not os.path.isdir(inst_dir):
+            continue
+        for seed_dir in sorted(os.listdir(inst_dir)):
+            if not re.fullmatch(r"seed\d+", seed_dir):
+                continue
+            src = os.path.join(inst_dir, seed_dir)
+            log = log_path(output, CUOPT_ARM, int(seed_dir[4:]), inst)
+            if os.path.exists(log):
+                die(f"{log} exists; import into a tree without that run")
+            moves.append((src, log, cpu_path(output, CUOPT_ARM, seed_dir, inst)))
+    if not moves:
+        die(f"no <instance>/seed<k>/ runs in {args.source}")
+    records = []
+    for src, log, cpu in moves:
+        if not os.path.isfile(os.path.join(src, "cuopt.log")):
+            die(f"{src} has no cuopt.log")
+        with open(os.path.join(src, "time")) as f:
+            fields = dict(
+                line.strip().rsplit(": ", 1) for line in f if ": " in line.strip()
+            )
+        wall = 0.0
+        for part in fields["Elapsed (wall clock) time (h:mm:ss or m:ss)"].split(":"):
+            wall = wall * 60 + float(part)
+        user = float(fields["User time (seconds)"])
+        system = float(fields["System time (seconds)"])
+        records.append(f"cpu {user + system:.17g} {wall:.17g}\n")
+    for (src, log, cpu), record in zip(moves, records):
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        shutil.copyfile(os.path.join(src, "cuopt.log"), log)
+        os.makedirs(os.path.dirname(cpu), exist_ok=True)
+        with open(cpu, "w") as f:
+            f.write(record)
+    print(f"imported {len(moves)} cuOpt runs into {output}/{CUOPT_ARM}")
+
+
 def clip_late_runs(
     ph: ModuleType, results, tl: float, ran_at: float | None, shown: set[str]
 ) -> list[tuple[str, int, str, float]]:
@@ -1861,6 +1991,10 @@ def declared_busy(records: dict, arm: str) -> str:
     is 1 or absent, its `heuristic_threads` N or absent.  Today's record
     always carries `heuristic_threads` 0, so one without it is from 1.15.1."""
     rec = records.get(arm)
+    if arm == CUOPT_ARM:
+        # Run outside `run`, so no record declares it (`?`): its threads are
+        # on its command line, its busy threads measured.
+        return "?"
     if arm in RACE_ARMS:
         rec = rec or {}
         busy = rec.get("busy_threads") or race_threads(
@@ -1880,8 +2014,11 @@ def declared_busy(records: dict, arm: str) -> str:
 def declared_gpu(records: dict, arm: str) -> str | None:
     """Whether an arm ran on a GPU: a race arm whose manifest record names a
     device (a CUDA build's first seat runs the long-lived GPU arm, #139), or
-    `all` (mip-heuristics' GPU defaults, #145), `vanilla` and `scip` never;
-    None for an `all` record from before #145, which names no device."""
+    `all` (mip-heuristics' GPU defaults, #145), `cuopt` always, `vanilla`
+    and `scip` never; None for an `all` record from before #145, which names
+    no device."""
+    if arm == CUOPT_ARM:
+        return "GPU"
     rec = records.get(arm) or {}
     if arm in RACE_ARMS or (arm == "all" and "gpu" in rec):
         return "GPU" if rec.get("gpu") else "CPU"
@@ -1917,17 +2054,19 @@ def cmd_measure(args: argparse.Namespace) -> None:
 def load_race_results(
     ph: ModuleType, output: str, arm: str, as_returned: bool = True
 ) -> dict:
-    """{seed: {instance: SolveResult}} for one race arm, as `load_results` lays
-    them out; a `scip` run scored as returned unless `as_returned` is off."""
+    """{seed: {instance: SolveResult}} for one traced arm, as `load_results`
+    lays them out; a `scip` run scored as returned unless `as_returned` is
+    off."""
     out: dict[int, dict] = {}
     arm_dir = os.path.join(output, arm)
+    parse = parse_cuopt_log if arm == CUOPT_ARM else parse_race_log
     for seed_dir in sorted(os.listdir(arm_dir)):
         if not seed_dir.startswith("seed"):
             continue
         seed = int(seed_dir.removeprefix("seed"))
         logs = os.path.join(arm_dir, seed_dir)
         out[seed] = {
-            f.removesuffix(".log"): parse_race_log(ph, os.path.join(logs, f))
+            f.removesuffix(".log"): parse(ph, os.path.join(logs, f))
             for f in sorted(os.listdir(logs))
             if f.endswith(".log")
         }
@@ -2822,6 +2961,13 @@ def main() -> None:
     measure.add_argument("--cpu-file", required=True)
     measure.add_argument("--lock-fd", type=int)
     measure.add_argument("command", nargs=argparse.REMAINDER)
+    import_cuopt = sub.add_parser(
+        "import-cuopt",
+        help="lay a cuOpt run made outside `run` (<instance>/seed<k>/{cuopt.log,"
+        "time}) out as a tree's cuopt arm, for `report`",
+    )
+    import_cuopt.add_argument("source", help="the run's directory")
+    import_cuopt.add_argument("--output", required=True, help="results tree")
     for name in ("run", "report"):
         s = sub.add_parser(name)
         s.add_argument(
@@ -2850,7 +2996,7 @@ def main() -> None:
     run.add_argument(
         "--arms",
         nargs="+",
-        choices=ARMS,
+        choices=RUN_ARMS,
         help=f"default: the suite's; smoke and feature {' '.join(SUITES['smoke']['arms'])}, "
         f"final {' '.join(SUITES['final']['arms'])}, "
         f"hard25 {' '.join(SUITES['hard25']['arms'])}; an earlier stage's arms only from "
@@ -2950,6 +3096,9 @@ def main() -> None:
     if args.cmd == "measure":
         args.command = args.command[args.command[:1] == ["--"] :]
         cmd_measure(args)
+    if args.cmd == "import-cuopt":
+        cmd_import_cuopt(args)
+        return
     suite = SUITES[args.suite]
     args.output = args.output or suite["output"]
     args.build_dir_named = args.build_dir is not None

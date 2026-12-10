@@ -48,7 +48,7 @@ Details, the portfolio and pseudocode: [Method](docs/method.md).
 
 ## Results
 
-The race, stock HiGHS and SCIP's concurrent solve at equal threads:
+The race, stock HiGHS, SCIP's concurrent solve and NVIDIA cuOpt at equal threads:
 
 <!-- results:start -->
 | Arm | PI SGM | Feasible | Optimal: found / proven | First solution [s] | Gap SGM | Busy threads | Race PI / arm PI [95% CI] | Race better / tied / worse |
@@ -56,13 +56,14 @@ The race, stock HiGHS and SCIP's concurrent solve at equal threads:
 | The race | 0.4339 | 16 | 4 / 4 | 10.5 | 0.1031 | 15.8 | - | - |
 | Stock HiGHS | 1.3754 | 6 | 4 / 2 | 117.3 | 0.3668 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
 | SCIP concurrent | 1.2626 | 8 | 2 / 2 | 47.3 | 0.6946 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
+| cuOpt | 0.0701 | 23 | 8 / 7 | 4.7 | 0.0156 | 13.8 | 6.119 [2.845, 13.158] | 3 / 2 / 20 |
 
 Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, each shifted by 0.001, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
 <!-- results:end -->
 
-Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on) with an NVIDIA GeForce RTX 5070 Ti: the race's first 16 entries, its first also running mip-heuristics' GPU feasibility-jump race, against HiGHS v1.16.1's parallel tree search and against SCIP 10.1.0's concurrent solve (16 solvers, SoPlex 8.1.0), neither of which uses a GPU.
-The list was picked for HiGHS's poor showing, so the ratio over HiGHS leans towards the race; [Results](docs/results.md) has the per-instance table and how to reproduce it.
-Known issues: equal threads are not equal busy threads (the table's busy threads column), and only the race had a GPU, so each ratio includes the CPU and GPU each side used. SCIP ran in its default deterministic mode through a small driver over its library that times each new best solution of its solvers, and is scored on the solutions it returned.
+Setup: the 25 `mipfeas` instances with the largest primal integral of stock HiGHS in mip-heuristics' 600 s run, 600 s, seed 0, 16 threads on an AMD Ryzen 9 3950X (16 cores, turbo on) with an NVIDIA GeForce RTX 5070 Ti: the race's first 16 entries, its first also running mip-heuristics' GPU feasibility-jump race, against HiGHS v1.16.1's parallel tree search and against SCIP 10.1.0's concurrent solve (16 solvers, SoPlex 8.1.0), neither of which uses a GPU, and against cuOpt 26.10.1, whose MIP solver runs GPU heuristics beside a CPU branch-and-bound, at 16 CPU threads and the same GPU.
+cuOpt is well ahead of the race on this list. The list was picked for HiGHS's poor showing, so the ratio over HiGHS leans towards the race and says nothing about how the race and cuOpt compare elsewhere; [Results](docs/results.md) has the per-instance table and how to reproduce it.
+Known issues: equal threads are not equal busy threads (the table's busy threads column), and HiGHS and SCIP had no GPU, so each ratio includes the CPU and GPU each side used. SCIP ran in its default deterministic mode through a small driver over its library that times each new best solution of its solvers, and is scored on the solutions it returned. cuOpt ran in its default opportunistic (not deterministic) mode, scored on the solutions its log reports.
 
 ## Usage
 

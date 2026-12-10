@@ -5,8 +5,8 @@ The extract is `bench/hard25/runs.csv`: one row per solve of every hard run
 kept, each a results tree's rows as `bench/stages.py report` writes them
 (`runs.csv`), unchanged but for a leading `run` column naming the run (the
 issue that reported it; bench/README.md records each run's provenance).  This
-script builds every results number on the two pages from run `RUN`'s rows,
-between `<!-- <name>:start -->` and `<!-- <name>:end -->` markers, with the
+script builds every results number on the two pages from the rows of the run
+`RUN` names for each arm, between `<!-- <name>:start -->` and `<!-- <name>:end -->` markers, with the
 pinned harness's own statistics (`analyze_results.paired`, `MIPFEAS_SHIFT`),
 so the pages cannot drift from the report:
 
@@ -45,12 +45,13 @@ DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 # The race's arm and each comparator's, as stages.py names them, with the
 # comparator's name on the pages.
 RACE = "stage4"
-OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent"}
+OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent", "cuopt": "cuOpt"}
 # The summary's rows, in order.
 ARMS = {RACE: "The race", **OTHERS}
-# The run the pages show: HiGHS v1.16.1 and the race's CUDA build (#147's
-# runs), and SCIP 10.1.0 scored as returned.
-RUN = "155"
+# The run each arm's rows on the pages come from: HiGHS v1.16.1 and the
+# race's CUDA build (#147's runs) and SCIP 10.1.0 scored as returned, in run
+# 155; cuOpt 26.10.1 on the same host, in run 157.
+RUN = {RACE: "155", "vanilla": "155", "scip": "155", "cuopt": "157"}
 
 
 def load_harness(bench: Path) -> ModuleType:
@@ -62,22 +63,24 @@ def load_harness(bench: Path) -> ModuleType:
     return importlib.import_module("analyze_results")
 
 
-def read_runs(path: Path, run: str) -> dict[str, dict[str, dict[str, str]]]:
-    """Run `run`'s rows of each arm by instance; one seed per instance."""
+def read_runs(path: Path, run: dict[str, str]) -> dict[str, dict[str, dict[str, str]]]:
+    """Each arm's rows by instance from the run `run` names for it; one seed
+    per instance."""
     runs: dict[str, dict[str, dict[str, str]]] = {}
     with path.open(newline="") as f:
         for row in csv.DictReader(f):
-            if row["run"] != run:
+            if run.get(row["config"]) != row["run"]:
                 continue
             arm = runs.setdefault(row["config"], {})
             if row["instance"] in arm:
                 sys.exit(
                     f"results_pages: {path}: two {row['config']} rows for {row['instance']}"
-                    f" in run {run}"
+                    f" in run {row['run']}"
                 )
             arm[row["instance"]] = row
-    if not runs:
-        sys.exit(f"results_pages: {path} has no run {run}")
+    for arm, name in run.items():
+        if arm not in runs:
+            sys.exit(f"results_pages: {path} has no {arm} rows in run {name}")
     return runs
 
 
