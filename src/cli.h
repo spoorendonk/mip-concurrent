@@ -31,7 +31,9 @@ inline constexpr std::string_view kUsage =
     "                      [--local-mip-effort e] [--local-mip-patience p]\n"
     "                      [--local-mip-restart r] [--local-mip-restart-weights]\n"
     "                      [--root-lp-race m] [--root-lp-race-min-nonzeros n]\n"
+    "       mip-concurrent --version\n"
     "\n"
+    "  --version       print 'mip-concurrent <version>' and exit\n"
     "  --time-limit s  wall-clock limit for the whole race, in seconds (default: none)\n"
     "  --threads t     the portfolio's first t entries, a thread each: HiGHS seats,\n"
     "                  LocalMIP and LNS workers in one priority list, cycling with new\n"
@@ -202,11 +204,12 @@ inline constexpr std::string_view kUsage =
     "every HiGHS worker failed or the model or config could not be used, 2 for a\n"
     "usage error.\n";
 
-// The command line: the model, `--help`, and the race's options, every
-// flag's default `Options`'s.
+// The command line: the model, `--help`, `--version`, and the race's
+// options, every flag's default `Options`'s.
 struct CliArgs : Options {
     std::string model_path;
     bool help = false;
+    bool version = false;
 };
 
 // `args` excludes the program name.  A value outside its flag's range, or

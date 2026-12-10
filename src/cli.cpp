@@ -338,8 +338,10 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
     bool integers_only = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
-        if (arg == "-h" || arg == "--help") {
-            cli.help = true;
+        // The stand-alone flags: answered at once, without a model.
+        if (arg == "-h" || arg == "--help" || arg == "--version") {
+            cli.version = arg == "--version";
+            cli.help = !cli.version;
             return cli;
         }
         if (!arg.starts_with("-")) {

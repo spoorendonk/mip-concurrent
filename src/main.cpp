@@ -8,6 +8,7 @@
 #include "lns.h"
 #include "race.h"
 #include "race_board.h"
+#include "version.h"
 
 #include <chrono>
 #include <cstddef>
@@ -225,6 +226,10 @@ int run(std::span<const std::string_view> args) {
     }
     if (cli->help) {
         std::print("{}", mip_concurrent::kUsage);
+        return 0;
+    }
+    if (cli->version) {
+        std::println("mip-concurrent {}", mip_concurrent::kVersion);
         return 0;
     }
     const auto solved = mip_concurrent::solve_cli(*cli, {});

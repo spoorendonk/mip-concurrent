@@ -7,6 +7,7 @@ One call, :func:`solve`, runs the race on a model file, or on a highspy
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import tempfile
 from collections.abc import Callable
@@ -15,7 +16,14 @@ from typing import Any
 
 from . import _core
 
-__all__ = ["Incumbent", "Result", "WorkerRow", "solve"]
+__all__ = ["Incumbent", "Result", "WorkerRow", "__version__", "solve"]
+
+# The wheel's metadata, which scikit-build-core reads from kVersion
+# (src/version.h), the executable's version.
+__version__: str = importlib.metadata.version("mip-concurrent")
+"""The package's version, the ``mip-concurrent`` executable's, as
+``mip-concurrent --version`` and ``python -m mip_concurrent --version`` print
+it."""
 
 
 @dataclass(frozen=True)

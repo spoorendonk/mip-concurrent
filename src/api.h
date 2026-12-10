@@ -121,8 +121,9 @@ struct HeuristicSettings {
 };
 
 // The race's options: every flag of the `mip-concurrent` command line but
-// the model and `--help`, each with the command line's default, so a
-// default-constructed `Options` runs the race `mip-concurrent <model>` runs.
+// the model, `--help` and `--version`, each with the command line's
+// default, so a default-constructed `Options` runs the race
+// `mip-concurrent <model>` runs.
 // The command line's parser fills one; its options page has what each flag
 // does.
 struct Options {

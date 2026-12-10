@@ -838,6 +838,14 @@ add_custom_target(mip_concurrent_options_doc_update
     COMMENT "Refreshing docs/options.md from mip-concurrent --help"
     VERBATIM)
 
+# `mip-concurrent --version` prints `mip-concurrent <kVersion>` and exits 0.
+add_test(NAME cli_version
+    COMMAND ${CMAKE_COMMAND}
+        -DSOLVE=$<TARGET_FILE:mip-concurrent>
+        -DVERSION_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/src/version.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_version.cmake)
+set_tests_properties(cli_version PROPERTIES TIMEOUT 120)
+
 # The documentation site builds warning-free (docs_build, label `docs`): the
 # docs workflow's build, `-W` included, with `-E` re-reading every page so a
 # warning in one that did not change is not lost to Sphinx's cache.  It needs

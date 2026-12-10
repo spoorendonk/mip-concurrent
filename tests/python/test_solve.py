@@ -111,6 +111,8 @@ def test_usage_error_is_value_error() -> None:
         mip_concurrent.solve(FLUGPL, no_such_flag=True)
     with pytest.raises(ValueError):
         mip_concurrent.solve(FLUGPL, threads=2, help=True)
+    with pytest.raises(ValueError, match="--version is the executable's"):
+        mip_concurrent.solve(FLUGPL, threads=2, version=True)
     # True on an option that takes a value is a missing value, wherever it is.
     with pytest.raises(ValueError, match="needs a value"):
         mip_concurrent.solve(FLUGPL, log_dir=True, no_heuristics=True)
@@ -120,7 +122,7 @@ def test_a_keyword_per_flag() -> None:
     usage = subprocess.run(
         [EXECUTABLE, "--help"], capture_output=True, text=True, check=True
     ).stdout
-    flags = set(re.findall(r"--[a-z][a-z-]*", usage)) - {"--help"}
+    flags = set(re.findall(r"--[a-z][a-z-]*", usage)) - {"--help", "--version"}
     assert {"--" + name.replace("_", "-") for name in _core.keywords} == flags
 
 

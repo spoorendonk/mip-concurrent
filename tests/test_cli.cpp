@@ -406,6 +406,14 @@ TEST_CASE("parse_args answers --help without a model", "[cli]") {
     CHECK(cli->help);
 }
 
+TEST_CASE("parse_args answers --version without a model", "[cli]") {
+    const auto cli = parse({"--version"});
+    REQUIRE(cli.has_value());
+    CHECK(cli->version);
+    CHECK_FALSE(cli->help);
+    CHECK(std::string_view(mip_concurrent::kUsage).contains("--version"));
+}
+
 TEST_CASE("parse_args turns the seats' own local search off on request", "[cli]") {
     const auto defaults = parse({"m.mps"});
     REQUIRE(defaults.has_value());

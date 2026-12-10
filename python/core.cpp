@@ -199,9 +199,10 @@ Keyword choice_keyword(std::string_view name, std::vector<std::pair<std::string_
         });
 }
 
-// Every keyword, one per flag of the command line but `--help`, each setting
-// what its flag sets (`cli.cpp`'s `set_switch` and `set_option`).  The suite
-// checks the names against the executable's `--help`.
+// Every keyword, one per flag of the command line but `--help` and
+// `--version`, each setting what its flag sets (`cli.cpp`'s `set_switch` and
+// `set_option`).  The suite checks the names against the executable's
+// `--help`.
 const std::vector<Keyword>& keywords() {
     using mip_concurrent::BoundSharing;
     using mip_concurrent::DualConfinement;
@@ -310,8 +311,9 @@ Set fill_options(const py::dict& kwargs, Options& options) {
         }
         const auto name = key.cast<std::string>();
         const std::string flag = flag_of(name);
-        if (name == "help") {
-            return std::unexpected("--help is the executable's; solve() takes no help flag");
+        if (name == "help" || name == "version") {
+            return std::unexpected(
+                std::format("{} is the executable's; solve() takes no such flag", flag));
         }
         const auto& table = keywords();
         const auto keyword = std::ranges::find(table, name, &Keyword::name);

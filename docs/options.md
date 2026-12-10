@@ -27,7 +27,9 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                       [--local-mip-effort e] [--local-mip-patience p]
                       [--local-mip-restart r] [--local-mip-restart-weights]
                       [--root-lp-race m] [--root-lp-race-min-nonzeros n]
+       mip-concurrent --version
 
+  --version       print 'mip-concurrent <version>' and exit
   --time-limit s  wall-clock limit for the whole race, in seconds (default: none)
   --threads t     the portfolio's first t entries, a thread each: HiGHS seats,
                   LocalMIP and LNS workers in one priority list, cycling with new
