@@ -37,10 +37,10 @@ target_link_libraries(solve_model PRIVATE mip_concurrent::mip_concurrent)
 
 ## Building against it
 
-From a clone (a C++23 compiler and CMake 3.25 or later), in one of two ways.
+With a C++23 compiler and CMake 3.25 or later, in one of two ways.
 
-**As an installed package.** Build and install the clone, then point the
-program's configure at the prefix:
+**As an installed package.** Build and install mip-concurrent from a clone,
+then point the program's configure at the prefix:
 
 ```bash
 cmake -S mip-concurrent -B mip-concurrent/build -DCMAKE_BUILD_TYPE=Release \
@@ -61,21 +61,26 @@ libraries, the headers under `include/mip_concurrent`, the `mip_concurrent`
 package, the HiGHS it was built with and the `mip-concurrent` executable; `find_package(mip_concurrent)` takes HiGHS from that prefix
 alone, never from another HiGHS on the system.
 
-**As a subproject.** The program's own build compiles mip-concurrent, which
-fetches its HiGHS itself, and defines only its two library targets besides
-that HiGHS (no executable, tests or git hooks):
+**As a subproject.** The program's own build fetches and compiles
+mip-concurrent at a release tag, which fetches its HiGHS itself, and defines
+only its two library targets besides that HiGHS (no executable, tests or git
+hooks):
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(mip_concurrent SOURCE_DIR /path/to/mip-concurrent)
+FetchContent_Declare(mip_concurrent
+    GIT_REPOSITORY https://github.com/spoorendonk/mip-concurrent.git
+    GIT_TAG v0.1.0
+    GIT_SHALLOW ON)
 FetchContent_MakeAvailable(mip_concurrent)
 
 target_link_libraries(solve_model PRIVATE mip_concurrent::mip_concurrent)
 ```
 
-`add_subdirectory(/path/to/mip-concurrent mip_concurrent)` does the same. A
-`FetchContent_Declare` of mip-concurrent's repository is redirected to a
-local clone with `-DFETCHCONTENT_SOURCE_DIR_MIP_CONCURRENT=/path/to/mip-concurrent`.
+`-DFETCHCONTENT_SOURCE_DIR_MIP_CONCURRENT=/path/to/mip-concurrent` builds a
+local clone instead of the tag, and
+`add_subdirectory(/path/to/mip-concurrent mip_concurrent)` does the same
+without FetchContent.
 
 ## The HiGHS that comes with it
 

@@ -846,6 +846,17 @@ add_test(NAME cli_version
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_version.cmake)
 set_tests_properties(cli_version PROPERTIES TIMEOUT 120)
 
+# A release's version in the files that carry it by hand (the C++ page's
+# FetchContent tag, CITATION.cff, the README's BibTeX) matches kVersion.
+add_test(NAME version_sync
+    COMMAND ${CMAKE_COMMAND}
+        -DVERSION_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/src/version.h
+        -DDOC=${CMAKE_CURRENT_SOURCE_DIR}/docs/cpp.md
+        -DCITATION=${CMAKE_CURRENT_SOURCE_DIR}/CITATION.cff
+        -DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_sync.cmake)
+set_tests_properties(version_sync PROPERTIES LABELS docs TIMEOUT 120)
+
 # The documentation site builds warning-free (docs_build, label `docs`): the
 # docs workflow's build, `-W` included, with `-E` re-reading every page so a
 # warning in one that did not change is not lost to Sphinx's cache.  It needs

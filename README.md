@@ -116,10 +116,11 @@ Cite the paper for the design and this repository for the code. GitHub's *Cite t
 
 ```bibtex
 @software{spoorendonk2026mipconcurrent,
-  title  = {mip-concurrent},
-  author = {Spoorendonk, Simon},
-  year   = {2026},
-  url    = {https://github.com/spoorendonk/mip-concurrent}
+  title   = {mip-concurrent},
+  author  = {Spoorendonk, Simon},
+  year    = {2026},
+  version = {0.1.0},
+  url     = {https://github.com/spoorendonk/mip-concurrent}
 }
 ```
 

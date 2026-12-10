@@ -6,10 +6,12 @@ authors:
   - family-names: Spoorendonk
     given-names: Simon
     orcid: "https://orcid.org/0009-0007-4304-6956"
-abstract: "A concurrent mixed-integer programming solver: diversified HiGHS solvers race one model, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers improve the pooled solutions, after Mexi and Rehfeldt's Race, Exchange, Improve."
+abstract: "A concurrent mixed-integer programming solver: diversified HiGHS solvers race one model, exchange solutions and variable bounds through shared pools without a coordinator thread, and local-search and large-neighbourhood-search workers improve the pooled solutions, after Mexi and Rehfeldt's Race, Exchange, Improve. It runs as a command-line solver, from Python or as a C++ library, and a CUDA build, on a machine with a GPU, adds mip-heuristics' GPU feasibility-jump race to the first MIP seat."
 repository-code: "https://github.com/spoorendonk/mip-concurrent"
 url: "https://spoorendonk.dk/mip-concurrent/"
 license: MIT
+version: 0.1.0
+date-released: 2026-12-10
 keywords:
   - mixed-integer programming
   - parallel portfolio
