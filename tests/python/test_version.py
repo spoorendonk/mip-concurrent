@@ -32,8 +32,21 @@ def test_python_m_prints_the_version() -> None:
     assert proc.stdout == f"mip-concurrent {mip_concurrent.__version__}\n"
 
 
+def test_python_m_help_prints_the_usage() -> None:
+    for flag in ("--help", "-h"):
+        proc = subprocess.run(
+            [sys.executable, "-m", "mip_concurrent", flag],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.startswith("usage: python -m mip_concurrent")
+        assert proc.stderr == ""
+
+
 def test_python_m_without_version_is_a_usage_error() -> None:
-    for args in ([], ["--help"], ["model.mps"], ["--version", "extra"]):
+    for args in ([], ["model.mps"], ["--version", "extra"], ["--help", "extra"]):
         proc = subprocess.run(
             [sys.executable, "-m", "mip_concurrent", *args],
             capture_output=True,
