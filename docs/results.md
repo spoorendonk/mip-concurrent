@@ -108,6 +108,12 @@ anything about `mipfeas` as a whole.
   after, not interleaved with them; a few of the earlier runs, rerun after
   each later set, took about as long as the first time. cuOpt's runs were
   made later still, as a set of their own.
+- cuOpt's incumbent times are generous to it: they are on its own solver
+  clock, which starts once its start-up is done, a few seconds after its
+  model read ends (by its logs and the times its files were written), while
+  the race's, HiGHS's and SCIP's clocks start when the model is read. On
+  their clock cuOpt's primal integrals are somewhat higher and its lead
+  smaller; it stays well ahead.
 - cuOpt's log prints objectives to 7 significant digits, so its objectives
   are known to about 5e-7, relative, and one that close to the reference
   objective counts as optimal found.
