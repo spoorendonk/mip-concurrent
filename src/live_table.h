@@ -4,7 +4,7 @@
 // limits, then a table row per new best objective and, when none has come for
 // a while, a heartbeat row.  Engine-free, like the race.  The rows' format is
 // described in bench/README.md, The race's log, and read back by
-// bench/stages.py.
+// bench/stages.py and bench/solve_trace.py.
 
 #include "api.h"
 #include "original_model.h"

@@ -32,6 +32,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGES = os.path.join(HERE, "stages.py")
@@ -2332,6 +2333,137 @@ class RaceScoring(unittest.TestCase):
         self.assertEqual(rows["stage1"][5:7], ["-", "-"])
 
 
+# ── solve traces ─────────────────────────────────────────────────────────────
+
+
+class SolveTrace(unittest.TestCase):
+    """bench/solve_trace.py on hand-made logs, through its command line."""
+
+    def test_a_finished_run(self) -> None:
+        log = live_log([(10, 604), (50, 302)], "optimal", 60)
+        log = log.replace("dual bound  -inf", "dual bound  302")
+        # A value the log gives as `-` is `na`, an unknown node count the last
+        # known one, and the end takes the last row's.
+        self.assertEqual(
+            convert(self, log),
+            "* solvetrace file model.trc: ID = mip-concurrent Instance = model\n"
+            "* fields are lineNum, seriesID, node, seconds, bestFound, bestBound\n"
+            "1, S, 0, 0, na, na\n"
+            "2, T, 0, 1.000, na, na\n"
+            "3, I, 0, 10.000, 604, na\n"
+            "4, T, 0, 11.000, 604, -100000.0\n"
+            "5, I, 1, 50.000, 302, -100000.0\n"
+            "6, T, 1, 51.000, 302, -100000.0\n"
+            "7, E, 1, 60.000, 302, 302\n"
+            "* solvetrace file closed\n",
+        )
+
+    def test_an_older_builds_log(self) -> None:
+        log = race_log([(10, 604), (50, 302)], "time limit", 100.25)
+        self.assertEqual(
+            trace_records(self, convert(self, log)),
+            [
+                ["S", "0", "0", "na", "na"],
+                ["I", "0", "10.000", "604", "na"],
+                ["I", "0", "50.000", "302", "na"],
+                ["E", "0", "100.250", "302", "na"],
+            ],
+        )
+
+    def test_a_run_that_found_nothing(self) -> None:
+        for log in (live_log, race_log):
+            recs = trace_records(self, convert(self, log([], "time limit", 100)))
+            self.assertEqual(recs[-1], ["E", "0", "100.000", "na", "na"])
+            self.assertEqual({r[3] for r in recs}, {"na"})
+
+    def test_a_killed_run(self) -> None:
+        # Cut within the second incumbent's row, as the file ends or with a
+        # runner's words after it: the row is no record, and there is no end.
+        log = live_log([(10, 604), (50, 302)], "optimal", 60)
+        cut = log[: log.index(" local mip")]
+        for text in (cut, f"{cut}\n--- runner ---\nTIMEOUT: process killed\n"):
+            recs = trace_records(self, convert(self, text))
+            self.assertEqual([r[0] for r in recs], ["S", "T", "I", "T"])
+        # Cut within the result's time: 6 s is not when the run ended.
+        cut = log[: log.index("\ntime  ") + len("\ntime        6")]
+        recs = trace_records(self, convert(self, cut))
+        self.assertEqual([r[0] for r in recs], ["S", "T", "I", "T", "I", "T"])
+
+    def test_a_maximization(self) -> None:
+        log = live_log([(5, -1.5), (20, 7.25)], "optimal", 30)
+        log = log.replace("minimize", "maximize")
+        log = log.replace("dual bound  -inf", "dual bound  7.25")
+        recs = trace_records(self, convert(self, log), maximize=True)
+        self.assertEqual([r[3] for r in recs if r[0] == "I"], ["-1.5", "7.25"])
+        self.assertEqual(recs[-1], ["E", "1", "30.000", "7.25", "7.25"])
+        # Nothing found: the objective is -inf and the bound inf.
+        log = live_log([], "time limit", 100).replace("bound  -inf", "bound  inf")
+        log = log.replace("objective   inf", "objective   -inf")
+        recs = trace_records(self, convert(self, log), maximize=True)
+        self.assertEqual(recs[-1], ["E", "0", "100.000", "na", "na"])
+
+    def test_a_log_of_something_else(self) -> None:
+        # Only the start, and a word about it: a run killed before its first
+        # row looks the same.
+        with self.assertWarns(UserWarning):
+            recs = trace_records(self, convert(self, "Running HiGHS 1.16.1\n"))
+        self.assertEqual(recs, [["S", "0", "0", "na", "na"]])
+
+
+def convert(case: unittest.TestCase, log: str) -> str:
+    """The trace bench/solve_trace.py writes of `log`, what it says on stderr
+    as a warning."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [os.path.join(tmp, name) for name in ("model.log", "model.trc")]
+        with open(paths[0], "w") as f:
+            f.write(log)
+        script = os.path.join(HERE, "solve_trace.py")
+        proc = subprocess.run(
+            [sys.executable, script, *paths],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        case.assertEqual(proc.returncode, 0, proc.stderr)
+        if proc.stderr:
+            warnings.warn(proc.stderr, stacklevel=2)
+        with open(paths[1]) as f:
+            return f.read()
+
+
+def trace_records(
+    case: unittest.TestCase, text: str, maximize: bool = False
+) -> list[list[str]]:
+    """The records of the solve trace `text` without their line numbers, once
+    the format holds: the comments, the fields, the series in order, monotone
+    times and incumbents that improve."""
+    lines = text.splitlines()
+    case.assertRegex(lines[0], r"^\* solvetrace file \S+\.trc: ID = \S+ Instance = ")
+    case.assertTrue(lines[1].startswith("* fields are lineNum, seriesID, node, "))
+    case.assertEqual(lines[-1], "* solvetrace file closed")
+    number = r"(?:na|-?\d\S*)"
+    for i, line in enumerate(lines[2:-1], 1):
+        case.assertRegex(
+            line, rf"^{i}, [SITE], \d+, \d+(\.\d+)?, {number}, {number}$", text
+        )
+    recs = [line.split(", ")[1:] for line in lines[2:-1]]
+    case.assertRegex("".join(r[0] for r in recs), r"^S[IT]*E?$")
+    times = [float(r[2]) for r in recs]
+    case.assertEqual(times, sorted(times))
+    # No record's solution is worse than the one before it, and each `I`'s is
+    # better.
+    sense = -1.0 if maximize else 1.0
+    best = math.inf
+    for series, _, _, found, _ in recs:
+        key = math.inf if found == "na" else sense * float(found)
+        if series == "I":
+            case.assertLess(key, best)
+        else:
+            case.assertLessEqual(key, best + 1e-9 * max(1.0, abs(key)))
+        best = min(best, key)
+    return recs
+
+
 # ── paired comparisons ───────────────────────────────────────────────────────
 #
 # Race logs over three seeds, each one incumbent at z* at time t: p = 2 on
@@ -3006,6 +3138,13 @@ class RaceEndToEnd(StagesCase):
             self.assertNotRegex(text, r"(?m)^incumbent ", log)
             self.assertRegex(text, r"(?m)^cpu         \d+ \S+ \S+$", log)
             self.assertRegex(text, r"(?m)^racecpu     \S+$", log)
+            # As a solve trace: a start, its rows and an end, proved.
+            recs = trace_records(self, convert(self, text))
+            found = [float(r[3]) for r in recs if r[0] == "I"]
+            self.assertEqual(found, [z for _, z, _ in stages_py.race_incumbents(text)])
+            self.assertEqual(recs[-1][0], "E")
+            z, bound = map(float, recs[-1][3:])
+            self.assertAlmostEqual(z, bound, delta=1e-4 * abs(z))
         mtimes = [os.path.getmtime(p) for p in logs]
 
         # A rerun launches nothing.
