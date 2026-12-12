@@ -23,7 +23,10 @@ integral of stock HiGHS in mip-heuristics' 600 s run.
 - **cuOpt:** the release's `cuopt_cli` with its defaults but the threads,
   limit and seed, so in its opportunistic (not deterministic) mode; its
   incumbents are the new solutions its log reports, from its heuristics
-  (GPU ones included) and its tree search, each timed on its solver clock.
+  (GPU ones included) and its tree search. It has two rows, two readings of
+  the same solves: cuOpt, at the times the log prints, and cuOpt, common
+  clock, with them moved onto the other solvers' clock (see
+  [Known issues](#known-issues)).
 - **Metric:** the primal integral of each run over its first 600 s, as
   `mipfeas` defines it (see [Problem](index.md#problem)); each ratio is the
   race's over the other solver's, paired by instance: the geometric mean of
@@ -48,6 +51,7 @@ integral of stock HiGHS in mip-heuristics' 600 s run.
 | Stock HiGHS | 1.3754 | 6 | 4 / 2 | 117.3 | 0.3668 | 2.9 | 0.316 [0.168, 0.596] | 15 / 8 / 2 |
 | SCIP concurrent | 1.2626 | 8 | 2 / 2 | 47.3 | 0.6946 | 14.1 | 0.344 [0.168, 0.705] | 14 / 9 / 2 |
 | cuOpt | 0.0701 | 23 | 8 / 7 | 4.7 | 0.0156 | 13.8 | 6.119 [2.845, 13.158] | 3 / 2 / 20 |
+| cuOpt, common clock | 0.0795 | 23 | 8 / 7 | 6.1 | 0.0156 | 13.8 | 5.402 [2.624, 11.120] | 3 / 2 / 20 |
 
 Race PI / arm PI: the geometric mean over the instances of the race's primal integral divided by the arm's, each shifted by 0.001, with its 95% confidence interval; below 1 the race is better, and an interval that excludes 1 means the difference holds. Runs killed for not returning, scored on what they had found: Stock HiGHS 1, SCIP concurrent 1.
 <!-- results:end -->
@@ -59,33 +63,33 @@ towards the race; it was not picked on SCIP or cuOpt, and no ratio says
 anything about `mipfeas` as a whole.
 
 <!-- per-instance:start -->
-| Instance | Primal integral: race | Stock HiGHS | SCIP concurrent | cuOpt | First solution [s]: race | Stock HiGHS | SCIP concurrent | cuOpt |
-|---|---|---|---|---|---|---|---|---|
-| `app1-2` | 0.920 | 2.000 | 0.202 | 0.005 | 164.3 | - | 11.9 | 1.5 |
-| `bnatt400` | 0.400 | 0.232 | 0.429 | 0.006 | 119.9 | 69.5 | 128.7 | 1.7 |
-| `cryptanalysiskb128n5obj16` | 0.853 | 2.000 | 2.000 | 0.037 | 255.9 | - | - | 11.1 |
-| `fhnw-binpack4-48` | 0.007 | 2.000 | 2.000 | 0.001 | 2.0 | - | - | 0.2 |
-| `germanrr` | 0.036 | 0.194 | 2.000 | 0.043 | 5.2 | 55.2 | - | 1.6 |
-| `gfd-schedulen180f7d50m30k18` | 2.000 | 2.000 | 2.000 | 0.182 | - | - | - | 54.6 |
-| `momentum1` | 0.050 | 2.000 | 0.105 | 0.385 | 14.8 | - | 4.8 | 74.3 |
-| `neos-1354092` | 2.000 | 2.000 | 2.000 | 0.172 | - | - | - | 2.6 |
-| `neos-2746589-doon` | 0.054 | 1.178 | 2.000 | 0.038 | 15.5 | 350.6 | - | 4.9 |
-| `neos-3024952-loue` | 0.073 | 0.252 | 0.721 | 0.390 | 0.1 | 75.3 | 154.1 | 0.0 |
-| `neos-3656078-kumeu` | 0.031 | 2.000 | 2.000 | 0.017 | 2.5 | - | - | 0.5 |
-| `neos-4532248-waihi` | 0.109 | 0.206 | 2.000 | 0.003 | 2.4 | 42.4 | - | 0.8 |
-| `neos-5104907-jarama` | 2.000 | 2.000 | 2.000 | 0.141 | - | - | - | 23.2 |
-| `ns1644855` | 0.651 | 2.000 | 0.697 | 0.094 | 0.2 | - | 78.5 | 1.0 |
-| `ns1760995` | 0.166 | 2.000 | 2.000 | 0.035 | 1.7 | - | - | 0.3 |
-| `ns1952667` | 2.000 | 2.000 | 2.000 | 0.424 | - | - | - | 127.2 |
-| `peg-solitaire-a3` | 2.000 | 2.000 | 2.000 | 2.000 | - | - | - | - |
-| `physiciansched3-3` | 1.350 | 2.000 | 2.000 | 0.164 | 403.9 | - | - | 9.3 |
-| `radiationm40-10-02` | 0.378 | 2.000 | 0.346 | 0.002 | 2.9 | - | 3.8 | 0.4 |
-| `rail01` | 2.000 | 1.976 | 2.000 | 2.000 | - | 592.7 | - | - |
-| `rail02` | 2.000 | 2.000 | 2.000 | 0.664 | - | - | - | 16.1 |
-| `square41` | 0.642 | 2.000 | 1.093 | 0.150 | 5.1 | - | 148.7 | 1.9 |
-| `square47` | 0.745 | 2.000 | 1.483 | 0.154 | 7.9 | - | 342.4 | 4.0 |
-| `supportcase19` | 2.000 | 2.000 | 2.000 | 0.015 | - | - | - | 4.5 |
-| `supportcase22` | 2.000 | 2.000 | 2.000 | 0.123 | - | - | - | 28.9 |
+| Instance | Primal integral: race | Stock HiGHS | SCIP concurrent | cuOpt | cuOpt, common clock | First solution [s]: race | Stock HiGHS | SCIP concurrent | cuOpt | cuOpt, common clock |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `app1-2` | 0.920 | 2.000 | 0.202 | 0.005 | 0.010 | 164.3 | - | 11.9 | 1.5 | 3.0 |
+| `bnatt400` | 0.400 | 0.232 | 0.429 | 0.006 | 0.011 | 119.9 | 69.5 | 128.7 | 1.7 | 3.2 |
+| `cryptanalysiskb128n5obj16` | 0.853 | 2.000 | 2.000 | 0.037 | 0.041 | 255.9 | - | - | 11.1 | 12.4 |
+| `fhnw-binpack4-48` | 0.007 | 2.000 | 2.000 | 0.001 | 0.001 | 2.0 | - | - | 0.2 | 0.2 |
+| `germanrr` | 0.036 | 0.194 | 2.000 | 0.043 | 0.048 | 5.2 | 55.2 | - | 1.6 | 3.1 |
+| `gfd-schedulen180f7d50m30k18` | 2.000 | 2.000 | 2.000 | 0.182 | 0.187 | - | - | - | 54.6 | 56.1 |
+| `momentum1` | 0.050 | 2.000 | 0.105 | 0.385 | 0.389 | 14.8 | - | 4.8 | 74.3 | 75.6 |
+| `neos-1354092` | 2.000 | 2.000 | 2.000 | 0.172 | 0.176 | - | - | - | 2.6 | 3.9 |
+| `neos-2746589-doon` | 0.054 | 1.178 | 2.000 | 0.038 | 0.044 | 15.5 | 350.6 | - | 4.9 | 6.8 |
+| `neos-3024952-loue` | 0.073 | 0.252 | 0.721 | 0.390 | 0.391 | 0.1 | 75.3 | 154.1 | 0.0 | 0.0 |
+| `neos-3656078-kumeu` | 0.031 | 2.000 | 2.000 | 0.017 | 0.022 | 2.5 | - | - | 0.5 | 1.9 |
+| `neos-4532248-waihi` | 0.109 | 0.206 | 2.000 | 0.003 | 0.005 | 2.4 | 42.4 | - | 0.8 | 1.0 |
+| `neos-5104907-jarama` | 2.000 | 2.000 | 2.000 | 0.141 | 0.148 | - | - | - | 23.2 | 25.3 |
+| `ns1644855` | 0.651 | 2.000 | 0.697 | 0.094 | 0.096 | 0.2 | - | 78.5 | 1.0 | 1.0 |
+| `ns1760995` | 0.166 | 2.000 | 2.000 | 0.035 | 0.036 | 1.7 | - | - | 0.3 | 0.3 |
+| `ns1952667` | 2.000 | 2.000 | 2.000 | 0.424 | 0.431 | - | - | - | 127.2 | 129.2 |
+| `peg-solitaire-a3` | 2.000 | 2.000 | 2.000 | 2.000 | 2.000 | - | - | - | - | - |
+| `physiciansched3-3` | 1.350 | 2.000 | 2.000 | 0.164 | 0.169 | 403.9 | - | - | 9.3 | 10.8 |
+| `radiationm40-10-02` | 0.378 | 2.000 | 0.346 | 0.002 | 0.002 | 2.9 | - | 3.8 | 0.4 | 0.4 |
+| `rail01` | 2.000 | 1.976 | 2.000 | 2.000 | 2.000 | - | 592.7 | - | - | - |
+| `rail02` | 2.000 | 2.000 | 2.000 | 0.664 | 0.668 | - | - | - | 16.1 | 17.6 |
+| `square41` | 0.642 | 2.000 | 1.093 | 0.150 | 0.159 | 5.1 | - | 148.7 | 1.9 | 4.9 |
+| `square47` | 0.745 | 2.000 | 1.483 | 0.154 | 0.170 | 7.9 | - | 342.4 | 4.0 | 8.8 |
+| `supportcase19` | 2.000 | 2.000 | 2.000 | 0.015 | 0.022 | - | - | - | 4.5 | 6.7 |
+| `supportcase22` | 2.000 | 2.000 | 2.000 | 0.123 | 0.128 | - | - | - | 28.9 | 30.4 |
 <!-- per-instance:end -->
 
 ## Known issues
@@ -108,12 +112,23 @@ anything about `mipfeas` as a whole.
   after, not interleaved with them; a few of the earlier runs, rerun after
   each later set, took about as long as the first time. cuOpt's runs were
   made later still, as a set of their own.
-- cuOpt's incumbent times are generous to it: they are on its own solver
-  clock, which starts once its start-up is done, a few seconds after its
-  model read ends (by its logs and the times its files were written), while
-  the race's, HiGHS's and SCIP's clocks start when the model is read. On
-  their clock cuOpt's primal integrals are somewhat higher and its lead
-  smaller; it stays well ahead.
+- cuOpt's printed times are generous to it: they are on its own solver
+  clock, which starts once its start-up is done, one to five seconds after
+  its model read ends, while the race's, HiGHS's and SCIP's clocks start
+  when the model is read. The common clock row adds that gap to each run's
+  times, and reads the run at 600 s on that clock. The gap is not logged: it
+  is worked out from the times the log file was created and last written and
+  the read and solve times it prints, and is slightly too long, by what
+  passes between cuOpt's last reading of its clock and its last line.
+- A solution cuOpt prints before its version banner is on a third clock,
+  which starts somewhere between the other two. The common clock row leaves
+  it at its printed time, as if that clock started when the model is read:
+  the reading most favourable to cuOpt.
+- cuOpt's printed times are close to those of `mipfeas`'s own cuOpt 26.10
+  traces, though not on the same clock: a run typically differs by hundredths
+  of a second, and by a few seconds at most. So the cuOpt row is timed nearly
+  as the benchmark times cuOpt, and the common clock row as the other solvers
+  here are.
 - cuOpt's log prints objectives to 7 significant digits, so its objectives
   are known to about 5e-7, relative, and one that close to the reference
   objective counts as optimal found.
@@ -128,8 +143,10 @@ bench/stages.py run --suite hard25 --pin --arms scip --scip <driver> --instances
 # cuOpt's arm, one solve at a time (cuopt_cli from the libcuopt-cu13 wheel), each into <run>/<instance>/seed0/.
 /usr/bin/time -v -o <run>/<instance>/seed0/time taskset -c 0-15 cuopt_cli --num-cpu-threads 16 \
   --time-limit 600 --random-seed 0 --log-file <run>/<instance>/seed0/cuopt.log --log-to-console false <instance>.mps.gz
-# Into the tree, as its cuopt arm.
-bench/stages.py import-cuopt <run> --output <tree>
+# When its log files were created and last written, recorded where they were written (a copy is created anew).
+find <run> -name cuopt.log -printf '%p birth=%B@ mtime=%T@\n' > <log-times>
+# Into the tree, as its cuopt arm, and as cuopt-aligned on the common clock.
+bench/stages.py import-cuopt <run> --output <tree> --log-times <log-times>
 # Its report, which writes the per-run rows <tree>/runs.csv.
 bench/stages.py report --suite hard25 --output <tree>
 # Append them to the committed extract under a name of their own (it keeps earlier runs).

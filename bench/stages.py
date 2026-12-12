@@ -71,7 +71,6 @@ import functools
 import hashlib
 import importlib
 import io
-import itertools
 import json
 import math
 import os
@@ -1740,13 +1739,19 @@ CUOPT_BEST_RE = re.compile(
     r"^Best objective (\S+), best bound (\S+), gap (\S+)%\.$", re.MULTILINE
 )
 CUOPT_OPTIMAL_RE = re.compile(r"^Optimal solution found\b", re.MULTILINE)
+# A line of `import-cuopt --log-times`: a log file's birth and last write, as
+# GNU find prints them with -printf '%p birth=%B@ mtime=%T@\n'.
+CUOPT_LOG_TIMES_RE = re.compile(
+    r"^(?:.*/)?([^/\n]+/seed\d+)/cuopt\.log birth=([\d.]+) mtime=([\d.]+)$",
+    re.MULTILINE,
+)
 
 
 def parse_cuopt_log(ph: ModuleType, path: str, offset: float = 0.0):
     """A cuOpt log as the harness's `SolveResult`, its solver clock's times
     (every time after the version banner, the solve time included) `offset`
-    seconds later.  A solution printed before the banner stays at its printed
-    time.
+    seconds later, to the millisecond both are given in.  A solution printed
+    before the banner stays at its printed time.
 
     cuOpt prints a line per solution any of its parts found, not in time
     order (its sub-MIP lines arrive late) and not always improving, so the
@@ -1769,16 +1774,16 @@ def parse_cuopt_log(ph: ModuleType, path: str, offset: float = 0.0):
         if CUOPT_BANNER_RE.match(line):
             shift = offset
         elif m := CUOPT_SOLUTION_RE.match(line):
-            found.append((float(m[2]) + shift, float(m[1]), -math.inf))
+            found.append((round(float(m[2]) + shift, 3), float(m[1]), -math.inf))
         elif m := CUOPT_BNB_RE.match(line):
             cols = m[2].split()
             z, bound = cols[2:4] if m[1] in CUOPT_NODE_LETTERS else cols[0:2]
-            found.append((float(cols[-1]) + shift, float(z), float(bound)))
+            found.append((round(float(cols[-1]) + shift, 3), float(z), float(bound)))
     for t, z, bound in sorted(found, key=lambda f: f[0]):
         if not r.incumbents or z < r.incumbents[-1].objective:
             r.incumbents.append(ph.Incumbent(t, z, "", 0, bound))
     if m := CUOPT_EXPLORED_RE.search(text):
-        r.solve_time = float(m[1]) + offset
+        r.solve_time = round(float(m[1]) + offset, 3)
         optimal = CUOPT_OPTIMAL_RE.search(text)
         r.status = RACE_STATUS["optimal" if optimal else "time limit"]
     if r.incumbents:
@@ -1795,44 +1800,49 @@ def offset_path(log: str) -> str:
     return log.removesuffix(".log") + ".offset"
 
 
-def cuopt_offsets(runs: list[tuple[str, float]]) -> list[float] | str:
-    """Each run's clock offset, or why the runs give none: the solver clock's
-    zero in seconds after the end of the model read, for each (run directory,
-    process wall seconds).
+def cuopt_offsets(
+    log_times: str | None, runs: list[tuple[str, float]]
+) -> list[float] | str:
+    """Each run's clock offset, or why there is none: the solver clock's zero
+    in seconds after the end of the model read, for each (run directory
+    `<instance>/seed<k>`, process wall seconds).
 
-    Nothing logs it, so it comes from when the run's files were last written.
-    `/usr/bin/time` writes its record as the process ends, so the process
-    started its wall time before that, and the read ended the logged read
-    time later; the solver's clock started the logged solve time before the
-    log's last write.  An upper bound: the log's last write comes after the
-    solver last read its clock, and whatever the process did before the read
-    (loading its libraries, setting up CUDA) counts as after it.
+    Nothing logs it, so it comes from two times of the log file as cuOpt
+    wrote it, recorded in the file `log_times` (CUOPT_LOG_TIMES_RE).
+    `cuopt_cli` creates the log right before it starts the read's timer, with
+    its libraries loaded and CUDA set up (`run_single_file` in its source, at
+    v26.10.01), so the read ended the logged read time after the log's birth;
+    the solver's clock started the logged solve time before the log's last
+    write.  An upper bound, by what passes between the solver last reading
+    its clock and that write.
 
-    A copy that did not keep the files' times gives each file the time it was
-    copied.  That shows as a log written after its process ended, as a solver
-    clock started before the read ended, or as runs that overlap, which one
-    GPU's, made one at a time, do not.  A single run so copied may pass.
+    A copied file is born when it is copied, so the times are recorded where
+    the run was made.  Those of a copy give a negative offset: it was born
+    after the log's last write, or as it was written.
     """
-    offsets, spans = [], []
+    if log_times is None:
+        return "no --log-times"
+    with open(log_times) as f:
+        times = {
+            m[1]: (float(m[2]), float(m[3]))
+            for m in CUOPT_LOG_TIMES_RE.finditer(f.read())
+        }
+    offsets = []
     for src, wall in runs:
-        log = os.path.join(src, "cuopt.log")
-        with open(log) as f:
+        with open(os.path.join(src, "cuopt.log")) as f:
             text = f.read()
         read, end = CUOPT_READ_RE.search(text), CUOPT_EXPLORED_RE.search(text)
         if not (read and end and CUOPT_BANNER_RE.search(text)):
-            return f"{log} lacks its read time, version banner or solve time"
-        ended = os.stat(os.path.join(src, "time")).st_mtime
-        written = os.stat(log).st_mtime
-        offset = (written - float(end[1])) - (ended - wall + float(read[1]))
+            return f"{src}'s log lacks its read time, version banner or solve time"
+        run = "/".join(os.path.normpath(src).split(os.sep)[-2:])
+        if run not in times:
+            return f"{log_times} has no birth and last write of {run}'s log"
+        born, written = times[run]
+        offset = (written - float(end[1])) - (born + float(read[1]))
         # The wall time is logged to 0.01 s.
-        if written > ended + 0.01 or offset < 0:
-            return f"{src}'s file times are not the run's"
+        if offset < 0 or written - born > wall + 0.01:
+            return f"{log_times}'s times of {run}'s log are not the run's"
         offsets.append(offset)
-        spans.append((ended - wall, ended, src))
-    spans.sort()
-    for (_, ended, a), (started, _, b) in itertools.pairwise(spans):
-        if started < ended - 0.01:
-            return f"by their file times {a} and {b} ran at once"
     return offsets
 
 
@@ -1843,9 +1853,9 @@ def cmd_import_cuopt(args: argparse.Namespace) -> None:
     record of the process; each log lands where `report` reads it, and the
     record as a CPU record `measure` would write (user + system seconds,
     wall seconds), so its busy threads read as a HiGHS run's do.  Each run's
-    clock offset (`cuopt_offsets`) is recorded beside its log, for the
-    `cuopt-aligned` arm; where the runs give none, it says why and records
-    none.  Refuses to overwrite a run already in the tree."""
+    clock offset (`cuopt_offsets`, from `--log-times`) is recorded beside its
+    log, for the `cuopt-aligned` arm; where there is none for a run, it says
+    why and records none for any.  Refuses to overwrite a run already in the tree."""
     output = os.path.abspath(args.output)
     moves = []
     for inst in sorted(os.listdir(args.source)):
@@ -1877,7 +1887,9 @@ def cmd_import_cuopt(args: argparse.Namespace) -> None:
         system = float(fields["System time (seconds)"])
         records.append(f"cpu {user + system:.17g} {wall:.17g}\n")
         walls.append(wall)
-    offsets = cuopt_offsets([(src, w) for (src, _, _), w in zip(moves, walls)])
+    offsets = cuopt_offsets(
+        args.log_times, [(src, w) for (src, _, _), w in zip(moves, walls)]
+    )
     for (src, log, cpu), record in zip(moves, records):
         os.makedirs(os.path.dirname(log), exist_ok=True)
         shutil.copyfile(os.path.join(src, "cuopt.log"), log)
@@ -3104,6 +3116,12 @@ def main() -> None:
     )
     import_cuopt.add_argument("source", help="the run's directory")
     import_cuopt.add_argument("--output", required=True, help="results tree")
+    import_cuopt.add_argument(
+        "--log-times",
+        help="birth and last write of each cuopt.log where the run was made, for"
+        " the clock offsets: find <run> -name cuopt.log -printf"
+        " '%%p birth=%%B@ mtime=%%T@\\n'",
+    )
     for name in ("run", "report"):
         s = sub.add_parser(name)
         s.add_argument(

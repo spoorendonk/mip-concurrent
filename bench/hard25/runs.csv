@@ -199,3 +199,28 @@ run,config,seed,instance,feasible,t_first,primal_bound,reference,primal_integral
 157,cuopt,0,square47,True,3.988,17.0,15.9999999997877,0.15391,False,False,600.0,Time limit reached,False,0.058824,14.145
 157,cuopt,0,supportcase19,True,4.496,12677210.0,12677205.99992052,0.014987,True,False,600.0,Time limit reached,False,0.0,9.610
 157,cuopt,0,supportcase22,True,28.91,111.0,110.0,0.122605,False,False,600.0,Time limit reached,False,0.009009,10.461
+164,cuopt-aligned,0,app1-2,True,3.025,-41.0,-41.0,0.010083,True,True,486.152,Optimal,False,0.0,13.803
+164,cuopt-aligned,0,bnatt400,True,3.208,1.0,1.0,0.010693,True,True,275.678,Optimal,False,0.0,15.613
+164,cuopt-aligned,0,cryptanalysiskb128n5obj16,True,12.421,0.0,0.0,0.041403,True,True,27.986,Optimal,False,0.0,13.002
+164,cuopt-aligned,0,fhnw-binpack4-48,True,0.234,0.0,0.0,0.00078,True,True,3.153,Optimal,False,0.0,7.158
+164,cuopt-aligned,0,germanrr,True,3.067,48709610.0,47095869.649,0.047568,False,False,600.0,Time limit reached,False,0.03313,14.707
+164,cuopt-aligned,0,gfd-schedulen180f7d50m30k18,True,56.056,1.0,1.0,0.186853,True,True,56.056,Optimal,False,0.0,12.910
+164,cuopt-aligned,0,momentum1,True,75.608,128417.5,109143.4935,0.389246,False,False,600.0,Time limit reached,False,0.150089,15.534
+164,cuopt-aligned,0,neos-1354092,True,3.923,55.0,46.0,0.176008,False,False,600.0,Time limit reached,False,0.163636,14.762
+164,cuopt-aligned,0,neos-2746589-doon,True,6.752,2031.1,2008.199999999999,0.044179,False,False,600.0,Time limit reached,False,0.011275,15.385
+164,cuopt-aligned,0,neos-3024952-loue,True,0.027,43486.0,26756.0,0.390754,False,False,600.0,Time limit reached,False,0.384722,15.738
+164,cuopt-aligned,0,neos-3656078-kumeu,True,1.857,-12982.0,-13172.2,0.021936,False,False,600.0,Time limit reached,False,0.01444,11.671
+164,cuopt-aligned,0,neos-4532248-waihi,True,0.996,61.6,61.59999999999999,0.005364,True,False,600.0,Time limit reached,False,0.0,15.059
+164,cuopt-aligned,0,neos-5104907-jarama,True,25.254,952.0,935.0,0.147875,False,False,600.0,Time limit reached,False,0.017857,13.650
+164,cuopt-aligned,0,ns1644855,True,0.998,-1517.0,-1524.33333333333,0.096343,False,False,600.0,Time limit reached,False,0.004811,15.093
+164,cuopt-aligned,0,ns1760995,True,0.251,-536.1425,-549.21438505,0.035688,False,False,600.0,Time limit reached,False,0.023801,13.248
+164,cuopt-aligned,0,ns1952667,True,129.177,0.0,0.0,0.43059,True,True,129.197,Optimal,False,0.0,14.509
+164,cuopt-aligned,0,peg-solitaire-a3,False,,inf,1.0,2.0,False,False,600.0,Time limit reached,False,2.0,14.484
+164,cuopt-aligned,0,physiciansched3-3,True,10.79,3005360.0,2623271.326667,0.168542,False,False,600.0,Time limit reached,False,0.127136,14.000
+164,cuopt-aligned,0,radiationm40-10-02,True,0.385,155336.0,155328.0,0.002238,False,True,31.222,Optimal,False,5.2e-05,12.866
+164,cuopt-aligned,0,rail01,False,,inf,-70.5699643,2.0,False,False,600.0,Time limit reached,False,2.0,12.941
+164,cuopt-aligned,0,rail02,True,17.617,-102.7222,-200.4499077,0.667591,False,False,600.0,Time limit reached,False,0.487542,9.980
+164,cuopt-aligned,0,square41,True,4.902,17.0,15.0,0.159412,False,False,600.0,Time limit reached,False,0.117647,12.923
+164,cuopt-aligned,0,square47,True,8.826,17.0,15.9999999997877,0.169562,False,False,600.0,Time limit reached,False,0.058824,14.145
+164,cuopt-aligned,0,supportcase19,True,6.729,12677210.0,12677205.99992052,0.02243,True,False,600.0,Time limit reached,False,0.0,9.610
+164,cuopt-aligned,0,supportcase22,True,30.428,111.0,110.0,0.127642,False,False,600.0,Time limit reached,False,0.009009,10.461

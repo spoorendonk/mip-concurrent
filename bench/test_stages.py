@@ -2665,38 +2665,41 @@ class CuoptScoring(unittest.TestCase):
         "                                  41.7%       10.00\n"
     )
 
-    def cuopt_run(self, logs: dict[str, str], started: float = 1e9) -> str:
-        """A cuOpt run directory of one solve per instance, back to back, its
-        files' times the run's: each process lives 605 s, its log last written
-        1 s before its end, so the solver clock (600.01 s at the end) starts
-        3.99 s in, and 3.90 s after the read (0.09 s)."""
+    def cuopt_run(self, logs: dict[str, str]) -> str:
+        """A cuOpt run directory of one solve per instance, its processes each
+        605 s long."""
         run = os.path.join(self.tmp.name, "run")
         for inst, text in logs.items():
             d = os.path.join(run, inst, "seed0")
             os.makedirs(d)
-            for name, content, at in (
-                ("cuopt.log", text, started + 604),
-                (
-                    "time",
-                    (
-                        "\tUser time (seconds): 100.50\n"
-                        "\tSystem time (seconds): 20.50\n"
-                        "\tElapsed (wall clock) time (h:mm:ss or m:ss): 10:05.00\n"
-                    ),
-                    started + 605,
-                ),
-            ):
-                path = os.path.join(d, name)
-                with open(path, "w") as f:
-                    f.write(content)
-                os.utime(path, (at, at))
-            started += 606
+            with open(os.path.join(d, "cuopt.log"), "w") as f:
+                f.write(text)
+            with open(os.path.join(d, "time"), "w") as f:
+                f.write(
+                    "\tUser time (seconds): 100.50\n"
+                    "\tSystem time (seconds): 20.50\n"
+                    "\tElapsed (wall clock) time (h:mm:ss or m:ss): 10:05.00\n"
+                )
         return run
 
-    def import_cuopt(self, run: str) -> tuple[str, str]:
-        """The tree the run was imported into, and what the import said."""
+    def import_cuopt(
+        self, run: str, times: dict[str, tuple[float, float]] | None
+    ) -> tuple[str, str]:
+        """The tree the run was imported into, and what the import said, with
+        each log's birth and last write recorded as `times` (None: no record)."""
         tree = os.path.join(self.tmp.name, "tree")
-        p = stages("import-cuopt", run, "--output", tree)
+        record = []
+        if times is not None:
+            path = os.path.join(self.tmp.name, "log-times")
+            with open(path, "w") as f:
+                # `time`'s line is not the log's.
+                f.writelines(
+                    f"./tree/{inst}/seed0/cuopt.log birth={born:.10f} mtime={written:.10f}\n"
+                    f"./tree/{inst}/seed0/time birth={born - 1:.10f} mtime={written + 1:.10f}\n"
+                    for inst, (born, written) in times.items()
+                )
+            record = ["--log-times", path]
+        p = stages("import-cuopt", run, "--output", tree, *record)
         self.assertEqual(p.returncode, 0, p.stderr)
         return tree, p.stdout
 
@@ -2744,11 +2747,17 @@ class CuoptScoring(unittest.TestCase):
                         "No feasible solution was found within the time limit.",
                     ),
                 }
-            )
+            ),
+            # The read took 0.09 s from the log's birth, and the solver clock
+            # read 600.01 s at its last write.
+            {"found": (1e9, 1e9 + 604), "none": (2e9, 2e9 + 602.5)},
         )
-        self.assertIn("clock offsets: 3.90 to 3.90 s, median 3.90 s", said)
-        with open(os.path.join(tree, "cuopt", "seed0", "none.offset")) as f:
-            self.assertEqual(f.read(), "offset 3.900\n")
+        self.assertIn("clock offsets: 2.40 to 3.90 s, median 3.15 s", said)
+        offsets = {}
+        for inst in ("found", "none"):
+            with open(os.path.join(tree, "cuopt", "seed0", f"{inst}.offset")) as f:
+                offsets[inst] = f.read()
+        self.assertEqual(offsets, {"found": "offset 3.900\n", "none": "offset 2.400\n"})
         out = self.report(tree)
         self.assertNotIn("Late returns", out)
 
@@ -2766,7 +2775,7 @@ class CuoptScoring(unittest.TestCase):
         )
         self.assertEqual(
             [round(float(r["time"]), 2) for r in aligned],
-            [0.2, 4.15, 13.9, 603.91, 603.91],
+            [0.2, 4.15, 13.9, 603.91, 602.41],
         )
         # Both readings are rows of the per-run table, with one CPU record.
         runs = {(r["config"], r["instance"]): r for r in rows("runs.csv")}
@@ -2779,34 +2788,43 @@ class CuoptScoring(unittest.TestCase):
         self.assertEqual(runs["cuopt-aligned", "found"]["t_first"], "0.2")
         self.assertEqual(runs["cuopt-aligned", "none"]["feasible"], "False")
 
-    def no_offsets(self, touched: tuple[str, ...], why: str) -> None:
-        """An import of two runs whose `touched` files were all written later,
-        at one time, records no offset and says why."""
+    def test_import_without_usable_log_times(self) -> None:
+        # One run's times are its own, the other's are not: no run gets an
+        # offset, and the import says why.
         log = cuopt_log(self.BANNER)
-        run = self.cuopt_run({"a": log, "b": log})
-        for d, _, files in os.walk(run):
-            for f in files:
-                if f in touched:
-                    os.utime(os.path.join(d, f), (2e9, 2e9))
-        tree, said = self.import_cuopt(run)
-        self.assertIn("no clock offsets recorded", said)
-        self.assertIn(why, said)
-        self.assertEqual(
-            sorted(os.listdir(os.path.join(tree, "cuopt", "seed0"))),
-            ["a.log", "b.log"],
-        )
-        # The report is the as-printed one alone.
-        self.assertNotIn("cuopt-aligned", self.report(tree))
-        self.assertFalse(os.path.exists(os.path.join(tree, "traces-aligned.csv")))
-
-    def test_import_of_a_copy_without_file_times(self) -> None:
-        self.no_offsets(("cuopt.log", "time"), "ran at once")
-
-    def test_import_of_a_log_written_after_its_run(self) -> None:
-        self.no_offsets(("cuopt.log",), "file times are not the run's")
+        own = (1e9, 1e9 + 604)
+        for name, times, why in (
+            ("no record", None, "no --log-times"),
+            ("a run missing", {"a": own}, "no birth and last write of b/seed0's log"),
+            # A copy that kept the last write, and one that did not.
+            ("copied", {"a": own, "b": (2e9, 1e9 + 604)}, "b/seed0's log are not"),
+            ("rewritten", {"a": own, "b": (2e9, 2e9)}, "b/seed0's log are not"),
+            # Written to after its process, of 605 s, had ended.
+            ("touched", {"a": own, "b": (1e9, 1e9 + 606)}, "b/seed0's log are not"),
+        ):
+            with self.subTest(name):
+                tree, said = self.import_cuopt(
+                    self.cuopt_run({"a": log, "b": log}), times
+                )
+                self.assertIn("no clock offsets recorded", said)
+                self.assertIn(why, said)
+                self.assertEqual(
+                    sorted(os.listdir(os.path.join(tree, "cuopt", "seed0"))),
+                    ["a.log", "b.log"],
+                )
+                if times is None:
+                    # The report is the as-printed one alone.
+                    self.assertNotIn("cuopt-aligned", self.report(tree))
+                    self.assertFalse(
+                        os.path.exists(os.path.join(tree, "traces-aligned.csv"))
+                    )
+                for d in ("run", "tree"):
+                    shutil.rmtree(os.path.join(self.tmp.name, d))
 
     def test_log_without_a_banner_gives_no_offset(self) -> None:
-        _, said = self.import_cuopt(self.cuopt_run({"a": cuopt_log("")}))
+        _, said = self.import_cuopt(
+            self.cuopt_run({"a": cuopt_log("")}), {"a": (1e9, 1e9 + 604)}
+        )
         self.assertIn("lacks its read time, version banner or solve time", said)
 
 

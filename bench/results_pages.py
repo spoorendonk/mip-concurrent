@@ -45,13 +45,25 @@ DEFAULT_HARNESS = ROOT / "build" / "_deps" / "mip_heuristics-src" / "bench"
 # The race's arm and each comparator's, as stages.py names them, with the
 # comparator's name on the pages.
 RACE = "stage4"
-OTHERS = {"vanilla": "Stock HiGHS", "scip": "SCIP concurrent", "cuopt": "cuOpt"}
+OTHERS = {
+    "vanilla": "Stock HiGHS",
+    "scip": "SCIP concurrent",
+    "cuopt": "cuOpt",
+    "cuopt-aligned": "cuOpt, common clock",
+}
 # The summary's rows, in order.
 ARMS = {RACE: "The race", **OTHERS}
 # The run each arm's rows on the pages come from: HiGHS v1.16.1 and the
 # race's CUDA build (#147's runs) and SCIP 10.1.0 scored as returned, in run
-# 155; cuOpt 26.10.1 on the same host, in run 157.
-RUN = {RACE: "155", "vanilla": "155", "scip": "155", "cuopt": "157"}
+# 155; cuOpt 26.10.1 on the same host, in run 157, and the same solves with
+# their times on the others' clock, in run 164.
+RUN = {
+    RACE: "155",
+    "vanilla": "155",
+    "scip": "155",
+    "cuopt": "157",
+    "cuopt-aligned": "164",
+}
 
 
 def load_harness(bench: Path) -> ModuleType:
