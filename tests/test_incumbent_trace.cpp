@@ -97,8 +97,10 @@ TEST_CASE("a maximising trace keeps rising objectives", "[trace]") {
 
 TEST_CASE("finish closes the trace with a better reported objective", "[trace]") {
     IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now());
-    trace.record(0, 4.0);
+    trace.record(0, 4.0, 'T');
     const std::vector<Incumbent> entries = trace.finish(2.0, 5);
+    CHECK(entries.front().source == 'T');
+    CHECK(entries.back().source == mip_concurrent::kUnknownSource);
     REQUIRE(entries.size() == 2);
     CHECK(entries.back().objective == 2.0);
     CHECK(entries.back().worker == 5);
@@ -242,13 +244,15 @@ TEST_CASE("a refused or non-improving publish records nothing", "[trace][pool]")
     IncumbentTrace trace(model.sense, IncumbentTrace::Clock::now());
     ExchangePool pool(model, 4, &trace);
     CHECK(pool.publish(0, {0.0}) == PublishResult::kInvalid);  // x >= 1 violated
-    CHECK(pool.publish(0, {5.0}) == PublishResult::kNewBest);
-    CHECK(pool.publish(1, {3.0}) != PublishResult::kNewBest);
-    CHECK(pool.publish(1, {8.0}) == PublishResult::kNewBest);
+    CHECK(pool.publish(0, {5.0}, 'M') == PublishResult::kNewBest);
+    CHECK(pool.publish(1, {3.0}, 'J') != PublishResult::kNewBest);
+    CHECK(pool.publish(1, {8.0}, 8.0, 'T') == PublishResult::kNewBest);
     const std::vector<Incumbent> entries = trace.finish(pool.best_objective(), 1);
     REQUIRE(entries.size() == 2);
     CHECK(entries[0].objective == 5.0);
     CHECK(entries[0].worker == 0);
+    CHECK(entries[0].source == 'M');
     CHECK(entries[1].objective == 8.0);
     CHECK(entries[1].worker == 1);
+    CHECK(entries[1].source == 'T');
 }

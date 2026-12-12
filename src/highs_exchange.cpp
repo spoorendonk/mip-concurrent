@@ -1,5 +1,6 @@
 #include "highs_exchange.h"
 
+#include "api.h"
 #include "exchange_pool.h"
 #include "lp_data/HConst.h"
 #include "lp_data/HighsCallback.h"
@@ -35,10 +36,15 @@ ExchangeSide::ExchangeSide(ExchangePool& pool, int worker, ObjSense sense,
     }
 }
 
+char incumbent_source(const HighsCallbackOutput& out) {
+    return out.mip_solution_source == ' ' ? kUnknownSource : out.mip_solution_source;
+}
+
 void ExchangeSide::publish(const HighsCallbackOutput& out) {
     const PublishResult published = [&] {
         const ExchangeTimer timer(counts_.publish_s);
-        return pool_.publish(worker_, out.mip_solution, out.objective_function_value);
+        return pool_.publish(worker_, out.mip_solution, out.objective_function_value,
+                             incumbent_source(out));
     }();
     counts_.published += static_cast<std::size_t>(published == PublishResult::kAccepted ||
                                                   published == PublishResult::kNewBest);

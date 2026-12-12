@@ -252,7 +252,10 @@ missing bound is the infinity of its side.
 The trace's last entry is the reported objective, up to a relative 1e-9.
 
 `Incumbent` is one entry of the trace: `time_s` (seconds since the race
-started), `objective` and `worker` (the worker that found it).
+started), `objective`, `worker` (the worker that found it) and `source`
+(what found it, the letter of the command line's table: `L` an LNS worker, `M`
+a LocalMIP worker, `J` an FJ worker, or the letter HiGHS's own log gives a
+HiGHS seat's solution; `*` when unknown).
 
 `WorkerRow` is one worker's line of the command line's table: `seat`,
 `status` (a `WorkerStatus`), `primal_bound`, `dual_bound`, `run_time_s`, the

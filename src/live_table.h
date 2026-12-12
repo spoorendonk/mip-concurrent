@@ -68,17 +68,12 @@ public:
     static constexpr double kHeartbeatS = 10.0;
 
 private:
-    struct Worker {
-        char letter;
-        std::string seat;
-    };
-
     // One row; `finder` is null for a heartbeat.
     void row(double time_s, const Incumbent* finder, double dual_bound, std::int64_t nodes);
 
     const Write write_;
     double sense_ = 1.0;
-    std::vector<Worker> workers_;
+    std::vector<std::string> seats_;
     std::size_t rows_ = 0;
     // The best objective so far, the last incumbent row's, and the last
     // row's time, a heartbeat's included.

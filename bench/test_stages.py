@@ -1785,7 +1785,8 @@ def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
 def live_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     """`race_log`'s run from a build that prints the race live: a header, a row
     per new best objective with heartbeat rows between, then the result lines
-    without the incumbent lines.  Worker 1's seat has a blank in its name, as a
+    without the incumbent lines.  Worker 0, a HiGHS seat, finds by one source
+    after another, a capital, a small letter and none.  Worker 1's seat has a blank in its name, as a
     --config portfolio's may."""
     command, *result = race_log(timeline, status, run_time).splitlines()
     rows = [
@@ -1799,7 +1800,9 @@ def live_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
         "     1.000                   -            -        -        0",
     ]
     for i, (t, z) in enumerate(timeline):
-        letter, finder = ("*", "0 default") if i % 2 == 0 else ("M", "1 local mip")
+        letter, finder = (
+            ("Tz*"[i // 2 % 3], "0 default") if i % 2 == 0 else ("M", "1 local mip")
+        )
         # Nothing but the objective is known at the first.
         bound, gap, nodes = ("-", "-", "-") if i == 0 else (-1e5, "12.34%", i)
         rows += [
@@ -3393,7 +3396,9 @@ class RaceEndToEnd(StagesCase):
             (row,) = csv.DictReader(f)
         self.assertEqual((row["killed"], row["feasible"]), ("True", "True"))
         # Every row it printed, read here column by column, and no end.
-        rows = [ln.split() for ln in text.splitlines() if ln.startswith("* ")]
+        rows = [
+            ln.split() for ln in text.splitlines() if re.match(r"[A-Za-z*] +\d", ln)
+        ]
         self.assertEqual(
             traces(tree)["stage1", name],
             [("incumbent", float(r[1]), float(r[2])) for r in rows],

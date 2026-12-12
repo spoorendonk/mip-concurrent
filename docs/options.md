@@ -201,10 +201,12 @@ LocalMIP or FJ worker whose effort comes to no work on the model (below
 Output: while the race runs, a header (the model, the workers, the limits) and a
 table with a row per new incumbent, the race's best solution so far:
   <letter> <time> <objective> <dual bound> <gap> <nodes> <worker> <seat>
-The letter is the kind of worker that found it: L an LNS worker, M LocalMIP,
-J FJ, * a HiGHS seat.  The time is in seconds since the race started, the nodes
-are the HiGHS seats' together, and '-' is a value not known yet.  After 10 s
-without a row comes one with no letter, worker or seat: the race as it stands.
+The letter says what found it: L an LNS worker, M a LocalMIP worker, J an FJ
+worker, or the letter HiGHS's own log gives a HiGHS seat's solution, * for none;
+the header lists them, and the worker and seat tell a letter both use apart.
+The time is in seconds since the race started, the nodes are the HiGHS seats'
+together, and '-' is a value not known yet.  After 10 s without a row comes one
+with no letter, worker or seat: the race as it stands.
 Once the race is over: a line per worker; the race's status, objective, dual
 bound, gap, time and winner; then per-worker statistics.
 

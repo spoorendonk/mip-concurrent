@@ -75,7 +75,9 @@ endif()
 # Version 26: re-anchored on HiGHS v1.16.1; a MIP solve keeps its
 #            objective_bound (#141).
 # Version 27: randomized rounding and shifting poll the race's stop (#153).
-set(PATCH_VERSION "27")
+# Version 28: the improving-solution callback carries the solution's source
+#            letter (#161).
+set(PATCH_VERSION "28")
 set(MARKER "mip-concurrent patch version ${PATCH_VERSION} active")
 file(READ "${IO_DIR}/HighsIO.cpp" IO_CONTENT)
 string(FIND "${IO_CONTENT}" "${MARKER}" _marker_found)
@@ -1094,6 +1096,8 @@ bool HighsMipSolverData::importExternalSolution(
     if (upper_bound < upper_bound_before && mipsolver.callback_->user_callback &&
         mipsolver.callback_->active[kCallbackMipImprovingSolution]) {
       mipsolver.callback_->clearHighsCallbackOutput();
+      mipsolver.callback_->data_out.mip_solution_source =  // mip-concurrent #161
+          solutionSourceToString(kSolutionSourceUserSolution).front();
       mipsolver.callback_->data_out.mip_solution = mipsolver.solution_;
       const bool interrupt = interruptFromCallbackWithData(
           kCallbackMipImprovingSolution, mipsolver.solution_objective_,
@@ -3118,4 +3122,105 @@ if(_found EQUAL -1)
     message(STATUS "Applied the rounding heuristics' poll of the stop (#153) to HighsPrimalHeuristics.cpp")
 else()
     message(STATUS "Rounding heuristics' poll of the stop (#153) already in HighsPrimalHeuristics.cpp, skipping")
+endif()
+
+# ── The improving-solution callback carries the solution's source (#161) ──
+# HiGHS's log letters each new incumbent with the heuristic that found it
+# (solutionSourceToString's code), but its improving-solution callback did not
+# say.  addIncumbent still has the source where it calls saveReportMipSolution,
+# which makes that callback, so it is passed on there and handed over as the
+# log's letter in a new field of the callback's output, blank for none:
+#   - a model presolve solves outright is reported by HighsMipSolver::run
+#     without addIncumbent, and gets HiGHS's letter for an empty MIP (P), as a
+#     model presolve leaves without columns does;
+#   - a start solution, reported by checkAddSolution, has no letter in HiGHS's
+#     log either, and stays blank;
+#   - a repaired import is reported by importExternalSolution (above), which
+#     sets the user solution's (X) itself, as the log letters it.
+set(_key "mip-concurrent #161")
+file(READ "${SOURCE_DIR}/highs/lp_data/HighsCallback.h" SOURCE_CB_H_CONTENT)
+string(FIND "${SOURCE_CB_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  std::vector<double> mip_solution;\n")
+    mc_replace_once(SOURCE_CB_H_CONTENT "${_anchor}"
+        "${_anchor}  // ${_key}: the letter HiGHS's log gives the improving solution's source;\n  // blank for none, and in every other callback.\n  char mip_solution_source = ' ';\n"
+        "the callback's solution source (#161)")
+    mc_expect("${SOURCE_CB_H_CONTENT}" "char mip_solution_source = ' ';" 1 "HighsCallback.h"
+        "the callback's solution source (#161)")
+    file(WRITE "${SOURCE_DIR}/highs/lp_data/HighsCallback.h" "${SOURCE_CB_H_CONTENT}")
+    message(STATUS "Applied the callback's solution source (#161) to HighsCallback.h")
+else()
+    message(STATUS "Callback's solution source (#161) already in HighsCallback.h, skipping")
+endif()
+
+file(READ "${SOURCE_DIR}/highs/lp_data/HighsCallback.cpp" SOURCE_CB_CPP_CONTENT)
+string(FIND "${SOURCE_CB_CPP_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    set(_anchor "  this->data_out.mip_solution.clear();\n")
+    mc_replace_once(SOURCE_CB_CPP_CONTENT "${_anchor}"
+        "${_anchor}  this->data_out.mip_solution_source = ' ';  // ${_key}\n"
+        "the solution source's reset (#161)")
+    mc_expect("${SOURCE_CB_CPP_CONTENT}" "${_key}" 1 "HighsCallback.cpp"
+        "the solution source's reset (#161)")
+    file(WRITE "${SOURCE_DIR}/highs/lp_data/HighsCallback.cpp" "${SOURCE_CB_CPP_CONTENT}")
+    message(STATUS "Applied the solution source's reset (#161) to HighsCallback.cpp")
+else()
+    message(STATUS "Solution source's reset (#161) already in HighsCallback.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolverData.h" SOURCE_DATA_H_CONTENT)
+string(FIND "${SOURCE_DATA_H_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(SOURCE_DATA_H_CONTENT
+        "  void saveReportMipSolution(const double new_upper_limit);\n"
+        "  // ${_key}: `solution_source` goes to the improving-solution callback.\n  void saveReportMipSolution(const double new_upper_limit,\n                             const int solution_source = kSolutionSourceNone);\n"
+        "saveReportMipSolution's declaration (#161)")
+    mc_expect("${SOURCE_DATA_H_CONTENT}" "${_key}" 1 "HighsMipSolverData.h"
+        "saveReportMipSolution's declaration (#161)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.h" "${SOURCE_DATA_H_CONTENT}")
+    message(STATUS "Applied saveReportMipSolution's source (#161) to HighsMipSolverData.h")
+else()
+    message(STATUS "saveReportMipSolution's source (#161) already in HighsMipSolverData.h, skipping")
+endif()
+
+# The exchange's definitions above carry this key too, in the repaired
+# import's report, so this file's probe is the new signature.
+file(READ "${MIP_DIR}/HighsMipSolverData.cpp" SOURCE_DATA_CONTENT)
+set(_signature "void HighsMipSolverData::saveReportMipSolution(const double new_upper_limit,\n                                               const int solution_source) {\n")
+string(FIND "${SOURCE_DATA_CONTENT}" "${_signature}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(SOURCE_DATA_CONTENT
+        "void HighsMipSolverData::saveReportMipSolution(const double new_upper_limit) {\n"
+        "${_signature}"
+        "saveReportMipSolution's definition (#161)")
+    set(_anchor "    if (mipsolver.callback_->active[kCallbackMipImprovingSolution]) {\n      mipsolver.callback_->clearHighsCallbackOutput();\n")
+    mc_replace_once(SOURCE_DATA_CONTENT "${_anchor}"
+        "${_anchor}      // ${_key}: the letter printDisplayLine gives it.\n      mipsolver.callback_->data_out.mip_solution_source =\n          solutionSourceToString(solution_source).front();\n"
+        "the improving-solution callback's source (#161)")
+    mc_replace_once(SOURCE_DATA_CONTENT
+        "    if (!is_user_solution && !mipsolver.submip)\n      saveReportMipSolution(new_upper_limit);\n"
+        "    if (!is_user_solution && !mipsolver.submip)\n      saveReportMipSolution(new_upper_limit, solution_source);  // ${_key}\n"
+        "addIncumbent's source (#161)")
+    # The two here and the repaired import's.
+    mc_expect("${SOURCE_DATA_CONTENT}" "${_key}" 3 "HighsMipSolverData.cpp"
+        "the improving solution's source (#161)")
+    file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${SOURCE_DATA_CONTENT}")
+    message(STATUS "Applied the improving solution's source (#161) to HighsMipSolverData.cpp")
+else()
+    message(STATUS "Improving solution's source (#161) already in HighsMipSolverData.cpp, skipping")
+endif()
+
+file(READ "${MIP_DIR}/HighsMipSolver.cpp" SOURCE_SOLVER_CONTENT)
+string(FIND "${SOURCE_SOLVER_CONTENT}" "${_key}" _found)
+if(_found EQUAL -1)
+    mc_replace_once(SOURCE_SOLVER_CONTENT
+        "      mipdata_->saveReportMipSolution(solution_objective);\n"
+        "      mipdata_->saveReportMipSolution(solution_objective,\n                                      kSolutionSourceEmptyMip);  // ${_key}\n"
+        "the source of presolve's solution (#161)")
+    mc_expect("${SOURCE_SOLVER_CONTENT}" "${_key}" 1 "HighsMipSolver.cpp"
+        "the source of presolve's solution (#161)")
+    file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${SOURCE_SOLVER_CONTENT}")
+    message(STATUS "Applied the source of presolve's solution (#161) to HighsMipSolver.cpp")
+else()
+    message(STATUS "Source of presolve's solution (#161) already in HighsMipSolver.cpp, skipping")
 endif()

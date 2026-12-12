@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -25,13 +26,13 @@ def fields(stdout: str, key: str) -> list[list[str]]:
     ]
 
 
-# The letters the live table marks an incumbent's finder with.
-ROW_STARTS = ("L ", "M ", "J ", "* ")
+# An incumbent's row: its source's letter, or `*`, then its time.
+ROW = re.compile(r"[A-Za-z*] +\d+\.\d{3} ")
 
 
 def incumbent_rows(stdout: str) -> list[list[str]]:
-    """The live table's rows that open with a finder's letter, split after it."""
-    return [line.split()[1:] for line in stdout.splitlines() if line[:2] in ROW_STARTS]
+    """The live table's rows that open with a source's letter, split after it."""
+    return [line.split()[1:] for line in stdout.splitlines() if ROW.match(line)]
 
 
 def test_solved_race_exits_0_with_its_result_block() -> None:

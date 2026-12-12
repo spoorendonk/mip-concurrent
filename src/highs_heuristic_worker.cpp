@@ -48,13 +48,14 @@ namespace {
 // and read on that thread only.
 class PoolSink final : public SolutionSink {
 public:
-    PoolSink(const HeuristicModel& model, ExchangePool& pool, int worker,
+    PoolSink(const HeuristicModel& model, ExchangePool& pool, int worker, char letter,
              const std::function<void()>& on_new_best)
         : SolutionSink(*model.view().integrality, worker),
           model_(model),
           pool_(pool),
           sense_(model.sense()),
           worker_(worker),
+          letter_(letter),
           on_new_best_(on_new_best) {}
 
     // The best solution, by the view's objective, it published that the pool
@@ -85,7 +86,7 @@ protected:
         const PublishResult result = [&] {
             const ExchangeTimer timer(counts_.publish_s);
             model_.to_original(solution, original_);
-            return pool_.publish(worker_, original_);
+            return pool_.publish(worker_, original_, letter_);
         }();
         counts_.published += static_cast<std::size_t>(result == PublishResult::kAccepted ||
                                                       result == PublishResult::kNewBest);
@@ -108,6 +109,8 @@ private:
     ExchangePool& pool_;
     const double sense_;
     const int worker_;
+    // The worker kind's `Incumbent::source`.
+    const char letter_;
     const std::function<void()>& on_new_best_;
     double best_objective_ = std::numeric_limits<double>::infinity();
     bool found_ = false;
@@ -568,7 +571,7 @@ WorkerResult run_heuristic_worker(const HeuristicModel& model, const WorkerConfi
     HighsOptions options;
     options.output_flag = false;
     const ProblemView& view = model.view();
-    PoolSink sink(model, pool, worker, on_new_best);
+    PoolSink sink(model, pool, worker, config.kind == WorkerKind::kFj ? 'J' : 'M', on_new_best);
     // Both run on this thread: mip-heuristics runs the one slot on its
     // caller's thread.
     double pool_read_s = 0.0;

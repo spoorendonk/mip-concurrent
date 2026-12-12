@@ -339,13 +339,13 @@ PIN_RE = re.compile(r"^set\(MIP_HEURISTICS_SHA\s+([0-9a-f]{40})\)", re.MULTILINE
 RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time)\s+(.*)$")
 # A new best objective of the race, its time, objective and worker read by
 # `race_incumbents`.  A row of the live table opens with its source's letter,
-# `<L, M, J or *> <s> <objective> <dual bound> <gap> <nodes> <worker> <seat>`
+# `<a letter or *> <s> <objective> <dual bound> <gap> <nodes> <worker> <seat>`
 # (a heartbeat row has no letter and no finder), a value not known yet `-`;
 # the seat closes it, so a row a kill cut short of its seat does not match.  A
 # build from before the table, and the SCIP driver, print `incumbent <s>
 # <objective> <worker>` at the end.
 RACE_ROW_RE = re.compile(
-    r"^[LMJ*] +([\d.]+) +(\S+) +\S+ +\S+ +\S+ +(\d+) +\S.*$", re.MULTILINE
+    r"^[A-Za-z*] +([\d.]+) +(\S+) +\S+ +\S+ +\S+ +(\d+) +\S.*$", re.MULTILINE
 )
 INCUMBENT_RE = re.compile(r"^incumbent +(\S+) +(\S+) +(\d+)$", re.MULTILINE)
 # The SCIP driver's lines after the race's (bench/scip/scip_trace.cpp).

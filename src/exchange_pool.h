@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api.h"
 #include "original_model.h"
 
 #include <algorithm>
@@ -151,8 +152,12 @@ public:
     // computes, within 1e-6 relative to max(1, |objective|): one given in
     // the wrong sense or without the offset would mis-rank the pool, so it
     // is refused as `kInvalid` rather than pooled.
-    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x);
-    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x, double objective);
+    //
+    // `source` is what found it (`Incumbent::source`), for the trace alone.
+    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x,
+                                        char source = kUnknownSource);
+    [[nodiscard]] PublishResult publish(int worker, const std::vector<double>& x, double objective,
+                                        char source = kUnknownSource);
 
     // The model every solution is checked against; read-only, so any thread
     // may read it.
@@ -263,7 +268,7 @@ private:
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
     [[nodiscard]] double from_key(double key) const { return sense_ * key; }
 
-    PublishResult insert(int worker, double objective, const std::vector<double>& x);
+    PublishResult insert(int worker, double objective, const std::vector<double>& x, char source);
 
     const OriginalModel& model_;
     const double sense_;

@@ -176,7 +176,8 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
             if (exchange) {
                 exchange->publish(*data_out);
             } else if (trace != nullptr) {
-                trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value);
+                trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value,
+                              incumbent_source(*data_out));
             }
         }
         if (board != nullptr) {

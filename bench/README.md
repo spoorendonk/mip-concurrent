@@ -252,7 +252,7 @@ A race still loads the machine itself: at the default 8 workers, `stage1`'s 10 t
 
 ## The race's log
 
-`mip-concurrent` prints a header before its workers start (its version, then `model`, `race` and `limits`: the model's size, the workers and what they share, the time limit, relative gap and seed), a live table while they run, and after the race its per-worker table, the race's status, objective, dual bound, gap, `time` (seconds from the race's start) and winner, then per-worker statistics (the second table below).
+`mip-concurrent` prints a header before its workers start (its version, then `model`, `race`, `limits` and `letters`: the model's size, the workers and what they share, the time limit, relative gap and seed, and the letters the table's rows open with), a live table while they run, and after the race its per-worker table, the race's status, objective, dual bound, gap, `time` (seconds from the race's start) and winner, then per-worker statistics (the second table below).
 
 The live table's rows are flushed as they are written, so a killed race's log holds them:
 
@@ -261,7 +261,7 @@ The live table's rows are flushed as they are written, so a killed race's log ho
 | `<letter> <s> <objective> <dual bound> <gap> <nodes> <worker> <seat>` | an incumbent: a new best objective of the race |
 | `  <s> <objective> <dual bound> <gap> <nodes>` | a heartbeat, after 10 s without a row: the race as it stands |
 
-- The letter says which kind of worker found the incumbent: `L` an LNS worker, `M` LocalMIP, `J` FJ, `*` a HiGHS seat, whose own source the race does not know. The seat's name closes the row and may hold blanks (a `--config` portfolio's).
+- The letter says what found the incumbent: `L` an LNS worker, `M` a LocalMIP worker, `J` an FJ worker, or, for a HiGHS seat, the letter HiGHS's own log gives the solution (the header lists them). The same letter can come from a worker and from a seat's own heuristic (`L` is a seat's sub-MIP too): the worker and seat tell them apart. A seat's is `*` when HiGHS names no source, as for a start solution or a final solution no callback reported, and always in a build from before the letters. `X` is a pooled solution a seat imported only as repaired (`--repair-imports`), a new point; a plain import is no new best and has no row. The seat's name closes the row and may hold blanks (a `--config` portfolio's).
 - The time is in seconds since the race started: an incumbent's is when it was recorded, not when its row was printed, which is up to 0.1 s later.
 - The objective is printed in the shortest form that reads back exactly. The dual bound is the race's best in the model's sense, to 8 digits; the nodes are the HiGHS seats' branch-and-bound nodes together, an LNS worker's sub-MIP nodes left out. Both are read when the row is printed. A value not known yet, and an infinite gap, is `-`.
 

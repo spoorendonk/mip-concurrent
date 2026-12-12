@@ -174,6 +174,7 @@ def test_trace_and_callback_agree() -> None:
     assert objectives == sorted(objectives, reverse=True)  # flugpl minimizes
     assert objectives[-1] == pytest.approx(result.objective, rel=1e-9)
     assert all(0 <= entry.worker < len(result.workers) for entry in result.trace)
+    assert all(len(entry.source) == 1 for entry in result.trace)
 
 
 def test_callback_exception_is_raised() -> None:

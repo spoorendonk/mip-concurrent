@@ -104,22 +104,24 @@ ExchangePool::ExchangePool(const OriginalModel& model, int capacity, IncumbentTr
 
 ExchangePool::~ExchangePool() = default;
 
-PublishResult ExchangePool::publish(int worker, const std::vector<double>& x) {
+PublishResult ExchangePool::publish(int worker, const std::vector<double>& x, char source) {
     const std::optional<double> objective = model_.checked_objective(x);
     if (!objective) {
         return PublishResult::kInvalid;
     }
-    return insert(worker, *objective, x);
+    return insert(worker, *objective, x, source);
 }
 
-PublishResult ExchangePool::publish(int worker, const std::vector<double>& x, double objective) {
+PublishResult ExchangePool::publish(int worker, const std::vector<double>& x, double objective,
+                                    char source) {
     if (!model_.checked_objective(x, objective)) {
         return PublishResult::kInvalid;
     }
-    return insert(worker, objective, x);
+    return insert(worker, objective, x, source);
 }
 
-PublishResult ExchangePool::insert(int worker, double objective, const std::vector<double>& x) {
+PublishResult ExchangePool::insert(int worker, double objective, const std::vector<double>& x,
+                                   char source) {
     const double k = key(objective);
     // The entry is built here, unlocked, so `try_add` holds the pool lock
     // for a pointer insert; `x` was checked before, unlocked too.
@@ -145,7 +147,7 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     lower_to(best_key_, k);
     const bool new_best = added.improved_best;
     if (new_best && trace_ != nullptr) {
-        trace_->record(static_cast<std::size_t>(worker), objective);
+        trace_->record(static_cast<std::size_t>(worker), objective, source);
     }
     // After the insertion and the fast lane, so a consumer that sees this
     // version sees both.

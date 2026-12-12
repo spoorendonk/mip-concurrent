@@ -369,7 +369,7 @@ py::dict result_dict(const mip_concurrent::Result& result) {
     dict["workers"] = workers;
     py::list trace;
     for (const mip_concurrent::Incumbent& entry : result.trace) {
-        trace.append(py::make_tuple(entry.time_s, entry.objective, entry.worker));
+        trace.append(py::make_tuple(entry.time_s, entry.objective, entry.worker, entry.source));
     }
     dict["trace"] = trace;
     return dict;
@@ -394,7 +394,7 @@ void deliver(IncumbentQueue& queue, const py::object& callable,
     }
     for (const mip_concurrent::Incumbent& entry : entries) {
         try {
-            callable(entry.time_s, entry.objective, entry.worker);
+            callable(entry.time_s, entry.objective, entry.worker, entry.source);
         } catch (py::error_already_set& error) {
             raised.emplace(std::move(error));
             return;
@@ -405,7 +405,7 @@ void deliver(IncumbentQueue& queue, const py::object& callable,
 // Reads `model_path` and races it with the options `kwargs` give, the GIL
 // released, on a thread of its own: this one wakes every `kSignalPoll` to run
 // Python's signal handlers and hand new incumbents to `on_incumbent` (a
-// callable of time, objective and worker, or None).  On an exception from
+// callable of time, objective, worker and source, or None).  On an exception from
 // either (Ctrl-C's KeyboardInterrupt) it stops the race, waits for it and
 // raises that exception.
 py::dict solve(const std::string& model_path, const py::dict& kwargs,
@@ -497,7 +497,7 @@ PYBIND11_MODULE(_core, m) {
     m.def("solve", &solve, py::arg("model_path"), py::arg("options"), py::arg("on_incumbent"),
           "Races the model file at `model_path` with `options`, the executable's flags as "
           "keywords, and returns its result as a dict; `on_incumbent`, unless None, is called "
-          "with each new incumbent's time, objective and worker. An option the executable "
+          "with each new incumbent's time, objective, worker and source. An option the executable "
           "refuses raises ValueError, an unusable model, config or log directory, or a race "
           "whose every HiGHS worker failed, RuntimeError.");
     m.attr("keywords") = keyword_names();

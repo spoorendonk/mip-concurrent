@@ -64,7 +64,7 @@ TEST_CASE("the header names the model, the race and its limits", "[live]") {
     CHECK(
         text.contains("\nrace     6 threads: 2 HiGHS seats, 1 LNS, 1 LocalMIP, 1 FJ; "
                       "exchange on, bound sharing on\n"));
-    CHECK(text.contains("\nlimits   time 600 s, relative gap 0, seed 7\n"));
+    CHECK(text.contains("\nlimits   time 600 s, relative gap 0, seed 7\nletters  LNS worker L, "));
     CHECK(text.ends_with(
         "\n\n      time           objective   dual bound      gap    nodes  found by\n"));
     CHECK(live.rows() == 0);
@@ -82,18 +82,20 @@ TEST_CASE("the header names a maximising race without a time limit", "[live]") {
 
 TEST_CASE("a row per incumbent names its finder", "[live]") {
     Table table;
-    table.live.update(17.0,
-                      std::vector<Incumbent>{{.time_s = 16.094, .objective = 2961.6, .worker = 1}},
-                      1958.1, 0);
+    table.live.update(
+        17.0,
+        std::vector<Incumbent>{{.time_s = 16.094, .objective = 2961.6, .worker = 1, .source = 'L'}},
+        1958.1, 0);
     table.live.update(
         60.0,
-        std::vector<Incumbent>{{.time_s = 34.601, .objective = 2012.0, .worker = 0},
-                               {.time_s = 58.266, .objective = 2008.1999999999998, .worker = 2},
-                               {.time_s = 59.0, .objective = 2007.5, .worker = 3}},
+        std::vector<Incumbent>{
+            {.time_s = 34.601, .objective = 2012.0, .worker = 0, .source = 'T'},
+            {.time_s = 58.266, .objective = 2008.1999999999998, .worker = 2, .source = 'M'},
+            {.time_s = 59.0, .objective = 2007.5, .worker = 3, .source = 'J'}},
         2004.9, 410);
     CHECK(table.text ==
           "L   16.094              2961.6       1958.1   33.88%        0  1 lns\n"
-          "*   34.601                2012       2004.9    0.35%      410  0 default\n"
+          "T   34.601                2012       2004.9    0.35%      410  0 default\n"
           "M   58.266  2008.1999999999998       2004.9    0.16%      410  2 local mip\n"
           "J   59.000              2007.5       2004.9    0.13%      410  3 -\n");
     CHECK(table.live.rows() == 4);

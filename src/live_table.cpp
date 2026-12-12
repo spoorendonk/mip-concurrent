@@ -18,20 +18,17 @@ namespace mip_concurrent {
 
 namespace {
 
-// A row's first column: who found the incumbent.
-char letter(WorkerKind kind) {
-    switch (kind) {
-        case WorkerKind::kMip:
-            return '*';
-        case WorkerKind::kLocalMip:
-            return 'M';
-        case WorkerKind::kFj:
-            return 'J';
-        case WorkerKind::kLns:
-            return 'L';
-    }
-    return '*';
-}
+// The letters a row may open with (`Incumbent::source`), the header's last
+// lines.  A HiGHS seat's are the ones HiGHS's log prints for its solution
+// sources, in its words; a test holds them to the key that log opens with.
+constexpr std::string_view kLetters =
+    "letters  LNS worker L, LocalMIP worker M, FJ worker J; a HiGHS seat's as in its log:\n"
+    "         B branching, C central rounding, F feasibility pump, H heuristic,\n"
+    "         I shifting, J feasibility jump, L sub-MIP, P empty MIP,\n"
+    "         R randomized rounding, S solve LP, T evaluate node, U unbounded,\n"
+    "         X user solution, Y HiGHS solution, Z ZI round, l trivial lower,\n"
+    "         p trivial point, u trivial upper, z trivial zero, A FPR, D FPR LP,\n"
+    "         G Scylla, M local MIP, N ruin, O recombine; * unknown\n";
 
 // "12 HiGHS seats, 2 LNS, 2 LocalMIP": the kinds that run, with their
 // workers.
@@ -81,11 +78,11 @@ std::string_view bound_sharing_name(BoundSharing sharing) {
 void LiveTable::header(const ModelSummary& model, const Options& options,
                        std::span<const WorkerConfig> configs) {
     sense_ = static_cast<double>(model.sense);
-    workers_.clear();
-    workers_.reserve(configs.size());
+    seats_.clear();
+    seats_.reserve(configs.size());
     std::size_t threads = 0;
     for (const WorkerConfig& config : configs) {
-        workers_.push_back({.letter = letter(config.kind), .seat = config.name});
+        seats_.push_back(config.name);
         threads += config.threads;
     }
     write_(std::format(
@@ -93,6 +90,7 @@ void LiveTable::header(const ModelSummary& model, const Options& options,
         "model    {}: {} rows, {} columns ({} integer), {} nonzeros, {}\n"
         "race     {} threads: {}; exchange {}, bound sharing {}\n"
         "limits   time {}, relative gap {:g}, seed {}\n"
+        "{}"
         "\n"
         "{:>10}  {:>18}  {:>11}  {:>7}  {:>7}  found by\n",
         kVersion, model.name.empty() ? "unnamed" : model.name, model.rows, model.columns,
@@ -101,7 +99,8 @@ void LiveTable::header(const ModelSummary& model, const Options& options,
         worker_mix(configs), options.solution_exchange ? "on" : "off",
         bound_sharing_name(options.bound_sharing),
         options.time_limit_s < kNoTimeLimit ? std::format("{} s", options.time_limit_s) : "none",
-        options.gaps.relative, options.seed, "time", "objective", "dual bound", "gap", "nodes"));
+        options.gaps.relative, options.seed, kLetters, "time", "objective", "dual bound", "gap",
+        "nodes"));
 }
 
 void LiveTable::row(double time_s, const Incumbent* finder, double dual_bound, std::int64_t nodes) {
@@ -113,10 +112,9 @@ void LiveTable::row(double time_s, const Incumbent* finder, double dual_bound, s
     std::string found_by;
     if (finder != nullptr) {
         const std::size_t i = finder->worker;
-        const bool known = i < workers_.size();
-        who = known ? workers_[i].letter : '*';
+        who = finder->source;
         found_by = std::format("  {} {}", i,
-                               known && !workers_[i].seat.empty() ? workers_[i].seat.c_str() : "-");
+                               i < seats_.size() && !seats_[i].empty() ? seats_[i].c_str() : "-");
     }
     write_(std::format("{} {:>8.3f}  {:>18}  {:>11}  {:>7}  {:>7}{}\n", who, time_s, objective,
                        dual, gap, nodes, found_by));

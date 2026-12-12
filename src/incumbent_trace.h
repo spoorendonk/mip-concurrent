@@ -44,11 +44,12 @@ public:
     IncumbentTrace(const IncumbentTrace&) = delete;
     IncumbentTrace& operator=(const IncumbentTrace&) = delete;
 
-    // Records `objective`, found by `worker`, if it beats the last entry in
+    // Records `objective`, found by `worker` through `source`
+    // (`Incumbent::source`), if it beats the last entry in
     // the model's sense by more than `kImportMargin`: one within it is the
     // last entry found again, whose time and finder the trace keeps.
     // Thread-safe.
-    void record(std::size_t worker, double objective);
+    void record(std::size_t worker, double objective, char source = kUnknownSource);
 
     // Copies of the entries from the `first`-th on, so far; empty when there
     // are none.  Thread-safe.  An entry's time is read under the lock this
@@ -61,8 +62,9 @@ public:
     // last entry, by the margin `record` takes, it is appended at the current
     // time: the race may report a worker's own final solution that no publish
     // ranked, a pool refusal or a solution HiGHS never passed through its
-    // callback, and the trace's last entry is the reported objective, up to
-    // the margin, in every other case.  Without a winner nothing is appended.
+    // callback, so its source is unknown, and the trace's last entry is the
+    // reported objective, up to the margin, in every other case.  Without a winner nothing is
+    // appended.
     [[nodiscard]] std::vector<Incumbent> finish(double objective,
                                                 std::optional<std::size_t> winner);
 
@@ -70,7 +72,7 @@ private:
     // Minimisation form, so lower is better in either sense.
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
     // Appends under `mutex_`, which the caller holds, then `notify`.
-    void append_locked(std::size_t worker, double objective);
+    void append_locked(std::size_t worker, double objective, char source);
     // Calls `on_record_` with `entry`; a throwing callback terminates rather
     // than unwinding through a worker's publish.
     void notify(const Incumbent& entry) const;

@@ -249,6 +249,7 @@ TEST_CASE("on_incumbent hears exactly the result's trace, in order", "[highs][ap
         CHECK(heard[i].time_s == result->trace[i].time_s);
         CHECK(heard[i].objective == result->trace[i].objective);
         CHECK(heard[i].worker == result->trace[i].worker);
+        CHECK(heard[i].source == result->trace[i].source);
     }
 }
 

@@ -334,7 +334,9 @@ SubSolveResult solve_neighbourhood(const HighsLp& model, std::span<const Fixing>
         }
         const PublishResult published = [&] {
             const ExchangeTimer timer(result.publish_s);
-            return pool.publish(worker, data_out->mip_solution, data_out->objective_function_value);
+            // The LNS worker's own letter, not its sub-solve's source.
+            return pool.publish(worker, data_out->mip_solution, data_out->objective_function_value,
+                                'L');
         }();
         result.published += static_cast<std::size_t>(published == PublishResult::kAccepted ||
                                                      published == PublishResult::kNewBest);

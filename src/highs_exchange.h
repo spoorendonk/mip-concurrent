@@ -38,6 +38,10 @@ struct ExchangeOptions {
     bool repair_imports = false;
 };
 
+// The `Incumbent::source` of an improving solution HiGHS reports: its log's
+// letter, `kUnknownSource` where the log has none (a start solution).
+char incumbent_source(const HighsCallbackOutput& out);
+
 // One worker's side of the solution exchange.
 //
 // Out of the worker: HiGHS's improving-solution callback hands each new

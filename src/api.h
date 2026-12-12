@@ -242,6 +242,9 @@ enum class RaceStatus {
 
 std::string_view to_string(RaceStatus status);
 
+// An `Incumbent::source` nobody named.
+inline constexpr char kUnknownSource = '*';
+
 // One improvement of the race's best objective.
 struct Incumbent {
     // Wall-clock seconds since the race started.
@@ -250,6 +253,11 @@ struct Incumbent {
     double objective = 0.0;
     // The worker that found it.
     std::size_t worker = 0;
+    // What found it, the live table's letter: an LNS worker's L, a LocalMIP
+    // worker's M, an FJ worker's J, or the letter HiGHS's own log gives a
+    // HiGHS seat's solution, as T for one at a node (the command line's header
+    // and HiGHS's log name each); `kUnknownSource` when the engine named none.
+    char source = kUnknownSource;
 };
 
 // One worker of a race: the row the command line's table prints.

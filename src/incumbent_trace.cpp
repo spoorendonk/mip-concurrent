@@ -29,12 +29,13 @@ IncumbentTrace::IncumbentTrace(OriginalModel::Sense sense, Clock::time_point sta
     entries_.reserve(kReservedEntries);
 }
 
-void IncumbentTrace::append_locked(std::size_t worker, double objective) {
+void IncumbentTrace::append_locked(std::size_t worker, double objective, char source) {
     if (!entries_.empty() && !(key(objective) < tightened(key(entries_.back().objective)))) {
         return;
     }
     const double time_s = std::chrono::duration<double>(Clock::now() - start_).count();
-    entries_.push_back({.time_s = time_s, .objective = objective, .worker = worker});
+    entries_.push_back(
+        {.time_s = time_s, .objective = objective, .worker = worker, .source = source});
     notify(entries_.back());
 }
 
@@ -51,9 +52,9 @@ void IncumbentTrace::notify(const Incumbent& entry) const {
     }
 }
 
-void IncumbentTrace::record(std::size_t worker, double objective) {
+void IncumbentTrace::record(std::size_t worker, double objective, char source) {
     const std::scoped_lock lock(mutex_);
-    append_locked(worker, objective);
+    append_locked(worker, objective, source);
 }
 
 std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
@@ -67,7 +68,7 @@ std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
 std::vector<Incumbent> IncumbentTrace::finish(double objective, std::optional<std::size_t> winner) {
     const std::scoped_lock lock(mutex_);
     if (winner) {
-        append_locked(*winner, objective);
+        append_locked(*winner, objective, kUnknownSource);
     }
     return std::move(entries_);
 }

@@ -20,6 +20,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -29,6 +30,7 @@
 #include <fstream>
 #include <latch>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <stop_token>
@@ -224,7 +226,8 @@ TEST_CASE("a race's live rows are its trace, its bound and nodes never falling",
         std::size_t worker = configs.size();
         row >> worker;
         REQUIRE(i < race.trace.size());
-        CHECK(letter == "*");
+        CHECK(letter == std::string(1, race.trace[i].source));
+        CHECK(letter != "*");
         CHECK(time == std::format("{:.3f}", race.trace[i].time_s));
         CHECK(std::stod(objective) == race.trace[i].objective);
         CHECK(worker == race.trace[i].worker);
@@ -234,6 +237,92 @@ TEST_CASE("a race's live rows are its trace, its bound and nodes never falling",
     // bell5 is not solved at the root, so the seats counted nodes; the rows
     // need not show them, if the last incumbent came at the root.
     CHECK(race.trace.back().objective == Catch::Approx(race.objective));
+}
+
+namespace {
+
+std::string lower(std::string text) {
+    std::ranges::transform(text, text.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("a seat's row has the letter HiGHS's log gives its solution", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    // With the exchange the seat's solutions reach the trace through the pool,
+    // without it straight from the callback.
+    const bool exchange = GENERATE(true, false);
+    const std::filesystem::path log_path =
+        std::filesystem::temp_directory_path() /
+        std::format("mip_concurrent_letters_{}_{}.log", ::getpid(), exchange);
+    std::vector<WorkerConfig> configs = seeded_configs(1);
+    configs[0].log_file = log_path.string();
+    configs[0].options = {{.name = "mip_max_nodes", .value = "200"}};
+    std::string text;
+    mip_concurrent::LiveTable live([&text](std::string_view lines) { text += lines; });
+    live.header({}, {}, configs);
+    const std::string header = text;
+    text.clear();
+    const RaceResult race = mip_concurrent::race_highs(
+        model, configs, kUnlimited, {}, exchange, {}, mip_concurrent::BoundSharing::kAll, {},
+        mip_concurrent::DualConfinement::kStrong, {}, &live);
+    const std::string log = read_file(log_path);
+    std::filesystem::remove(log_path);
+    INFO(log);
+    INFO(text);
+
+    // The log's lettered lines: `<letter> <nodes> <queue> <leaves> <explored>
+    // <best bound> <best solution> ...`.
+    std::vector<std::pair<char, double>> logged;
+    std::istringstream log_lines(log);
+    for (std::string line; std::getline(log_lines, line);) {
+        std::istringstream fields(line);
+        std::string letter;
+        std::string skipped;
+        double nodes = 0.0;
+        double objective = 0.0;
+        if (line.size() > 2 && line[0] == ' ' && line[1] != ' ' && line[2] == ' ' &&
+            fields >> letter >> nodes >> skipped >> skipped >> skipped >> skipped >> objective) {
+            logged.emplace_back(letter[0], objective);
+        }
+    }
+    std::vector<std::pair<char, double>> rows;
+    std::istringstream row_lines(text);
+    for (std::string line; std::getline(row_lines, line);) {
+        std::istringstream fields(line.substr(1));
+        double time = 0.0;
+        double objective = 0.0;
+        if (!line.starts_with(' ') && fields >> time >> objective) {
+            rows.emplace_back(line[0], objective);
+        }
+    }
+    REQUIRE(rows.size() == logged.size());
+    std::set<char> letters;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        CHECK(rows[i].first == logged[i].first);
+        CHECK(rows[i].second == Catch::Approx(logged[i].second).epsilon(1e-6));
+        letters.insert(rows[i].first);
+    }
+    CHECK(letters.size() > 1);
+
+    // The header lists every source of the log's key, `<letter> => <name>;`.
+    std::size_t sources = 0;
+    for (std::size_t at = log.find(" => "); at != std::string::npos;
+         at = log.find(" => ", at + 1)) {
+        const std::string name = log.substr(at + 4, log.find_first_of(";\n", at) - at - 4);
+        ++sources;
+        // mip-heuristics' second name for feasibility jump, with its letter.
+        if (name == "FJ") {
+            continue;
+        }
+        INFO(name);
+        const std::size_t listed = lower(header).find(" " + lower(name));
+        REQUIRE(listed != std::string::npos);
+        CHECK(header[listed - 1] == log[at - 1]);
+    }
+    CHECK(sources > 20);
 }
 
 TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {

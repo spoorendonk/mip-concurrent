@@ -37,6 +37,10 @@ class Incumbent:
     """The new best objective, offset included."""
     worker: int
     """The worker that found it."""
+    source: str
+    """What found it, the live table's letter: ``L`` an LNS worker, ``M`` a
+    LocalMIP worker, ``J`` an FJ worker, or the letter HiGHS's own log gives a
+    HiGHS seat's solution; ``*`` when unknown."""
 
 
 @dataclass(frozen=True)
@@ -183,8 +187,8 @@ def solve(
     hand_over = (
         None
         if on_incumbent is None
-        else lambda time, objective, worker: on_incumbent(
-            Incumbent(time, objective, worker)
+        else lambda time, objective, worker, source: on_incumbent(
+            Incumbent(time, objective, worker, source)
         )
     )
     if isinstance(model, (str, os.PathLike)):

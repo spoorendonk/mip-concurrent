@@ -79,7 +79,7 @@ class Lead:
 
 WORKER_ROW = re.compile(r"^ +(\d+)  (\S+) ")
 RUN_TIME = re.compile(r"^time +([\d.]+)$")
-INCUMBENT = re.compile(r"^[LMJ*] +([\d.]+) +(\S+) +\S+ +\S+ +\S+ +(\d+) +\S")
+INCUMBENT = re.compile(r"^[A-Za-z*] +([\d.]+) +(\S+) +\S+ +\S+ +\S+ +(\d+) +\S")
 
 
 def read_race(text: str) -> tuple[list[str], list[Lead], float]:

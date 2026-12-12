@@ -35,7 +35,7 @@ import sys
 # opens with its finder's letter and closes with the finder, worker and seat, so
 # one that a kill cut short does not match; a heartbeat's has neither.
 VALUES = r" +(\d+\.\d+) +(\S+) +(\S+) +(?:-|\S+%) +(-|\d+)"
-INCUMBENT_ROW_RE = re.compile(rf"[LMJ*]{VALUES} +\d+ +\S.*")
+INCUMBENT_ROW_RE = re.compile(rf"[A-Za-z*]{VALUES} +\d+ +\S.*")
 HEARTBEAT_ROW_RE = re.compile(rf" {VALUES}")
 # An older build's solution, and the result lines an `E` record is made of.
 INCUMBENT_RE = re.compile(r"incumbent +(\d+\.\d+) +(\S+) +\d+")
