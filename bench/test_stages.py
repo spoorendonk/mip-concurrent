@@ -1798,9 +1798,11 @@ def live_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     ]
     for i, (t, z) in enumerate(timeline):
         letter, finder = ("*", "0 default") if i % 2 == 0 else ("M", "1 local mip")
+        # Nothing but the objective is known at the first.
+        bound, gap, nodes = ("-", "-", "-") if i == 0 else (-1e5, "12.34%", i)
         rows += [
-            f"{letter}{t:>9.3f} {z!r:>19} {-1e5:>12} {'12.34%':>8} {i:>8}  {finder}",
-            f" {t + 1:>9.3f} {z!r:>19} {-1e5:>12} {'12.34%':>8} {i:>8}",
+            f"{letter} {t:>8.3f} {z!r:>19} {bound:>12} {gap:>8} {nodes:>8}  {finder}",
+            f"  {t + 1:>8.3f} {z!r:>19} {-1e5:>12} {'12.34%':>8} {i:>8}",
         ]
     result = [line for line in result if not line.startswith("incumbent")]
     return "\n".join(["\n".join(rows), *result]) + "\n"
