@@ -143,7 +143,7 @@ Nothing formats on save, and no hook formats for you. `pre-commit` *checks*: the
 
 **Use the venv's clang tools, not PATH.** The pinned 22.1.8 pair lives in `.venv/bin`, the exact path `cmake/Lint.cmake` searches; a different major version formats differently and fails the `clang_format` ctest gate.
 
-The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push`, wcp's; see Hooks Are Files In This Repository) and are this repo's local CI: no GitHub runner builds or tests (the docs workflow only deploys the site, Documentation Site). `cmake -B build` points `core.hooksPath` at them (option `MIP_CONCURRENT_INSTALL_GIT_HOOKS`, ON), as does `wcp init`; by hand: `git config core.hooksPath .githooks`. `pre-push` checks linear history and the review receipt (Self-Review), then runs the `clean`/`build`/`test` blocks below in a fresh worktree outside the checkout, lint gates included. Of `.claude/`, only `settings.json` and `statusline.sh` are tracked.
+The hooks are **tracked in `.githooks/`** (`commit-msg`, `pre-commit`, `pre-push`, wcp's; see Hooks Are Files In This Repository) and are this repo's local CI: no GitHub runner gates anything (the docs workflow only deploys the site, Documentation Site; the weekly arm64 workflow is a check-up, Build & Test). `cmake -B build` points `core.hooksPath` at them (option `MIP_CONCURRENT_INSTALL_GIT_HOOKS`, ON), as does `wcp init`; by hand: `git config core.hooksPath .githooks`. `pre-push` checks linear history and the review receipt (Self-Review), then runs the `clean`/`build`/`test` blocks below in a fresh worktree outside the checkout, lint gates included. Of `.claude/`, only `settings.json` and `statusline.sh` are tracked.
 
 **Do not `git push` while a timed benchmark is running**: `pre-push` runs a full rebuild from a clean tree (in its own worktree, so this checkout's `build/` is untouched), which loads every core and distorts the timings; `git config hooks.localCiCpus <list>` pins it to some CPUs. Commit freely; push when the machine is idle.
 
@@ -304,9 +304,9 @@ The branch-and-bound engine is HiGHS, built with the heuristics of [mip-heuristi
 
 ## Build & Test
 
-**`.githooks/pre-push` parses these three fenced blocks by tag** (`clean`, `build`, `test`) and runs them as the push gate, in a worktree at the tip of the pushed branch, with `.venv/bin` on PATH; it skips them for a push that changes only documentation. Keep them executable as written and keep the tags.
+**`.githooks/pre-push` parses these three fenced blocks by tag** (`clean`, `build`, `test`) and runs them as the push gate, in a worktree at the tip of the pushed branch, with `.venv/bin` on PATH; it skips them for a push that changes only documentation. The weekly arm64 workflow (below) runs the same three after the `tools` block, all four read by tag too. Keep them executable as written and keep the tags.
 
-```bash
+```tools
 # Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
 # searches; without it the gates are unregistered and ctest is green having
 # linted nothing.  Made by uv: pre-commit's `uv run` replaces a venv uv did
@@ -348,13 +348,15 @@ apt-get update && apt-get install -y g++-14 make cmake ccache git python3-dev pi
 PIPX_BIN_DIR=/usr/local/bin pipx install uv
 git config --global --add safe.directory '*'
 git clone /src /root/mip-concurrent && cd /root/mip-concurrent
-#   then the venv block above.
+#   then the tools block above.
 # Each time: `limactl start mipc`, `nerdctl start gate`, `nerdctl exec` as above, then in the container
 cd /root/mip-concurrent && git fetch && git checkout --detach origin/main   # the checkout's main, not GitHub's
 export CC=gcc-14 CXX=g++-14 PATH="$PWD/.venv/bin:$PATH"
 #   the clean, build and test blocks; and, back on the host,
 limactl stop mipc
 ```
+
+`.github/workflows/arm64.yml` checks this port weekly and by hand (`gh workflow run arm64.yml`): the `tools`, `clean`, `build` and `test` blocks above on main, CPU only, on GitHub's hosted `ubuntu-24.04-arm` runner. Nothing waits on it and a red run opens no issue: whoever sees it files or fixes. Never give it a push or pull_request trigger. It installs the container's apt packages above, less those the hosted image has: change the two together.
 
 Ubuntu 24.04's default GCC 13 has no `<print>`, so configure refuses it. `docs/quickref.md` has a user's steps; keep it in step. `sysfs_cores` (`src/cli.h`) reads the core count from a sysfs tree, so a topology no gate machine has is tested on a canned one (`tests/test_cli.cpp`): a hybrid part's efficiency cores count like its performance cores.
 

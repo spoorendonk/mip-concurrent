@@ -1,0 +1,86 @@
+# A weekly check that the arm64 Linux port still builds and passes the gate.
+# It is not a gate itself: the local CI of .githooks/pre-push is, on the
+# machine that pushes, and nothing waits on this run. So it has no push or
+# pull_request trigger, and a red run opens no issue: whoever sees it files or
+# fixes.
+#
+# It runs the blocks the push gate runs, read from CLAUDE.md's Build & Test as
+# the hook reads them, so the two cannot drift. CPU only.
+#
+# GitHub disables a schedule after 60 days without repository activity; run it
+# by hand, or enable it again on the Actions page.
+name: arm64
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 3 * * 2" # Tuesdays 03:41 UTC
+
+permissions:
+  contents: read
+
+# Queue, never cancel: a run by hand must not cost the week's scheduled one.
+concurrency:
+  group: arm64
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # GitHub's hosted arm64 Ubuntu: 4 CPUs and 16 GB for a public repository
+    # (https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      # Ubuntu 24.04's default GCC 13 has no <print>.
+      CC: gcc-14
+      CXX: g++-14
+      CCACHE_MAXSIZE: 1G
+    steps:
+      # The full history, tags included: docs/conf.py names the version from it.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Install the compiler, ccache and Python's headers
+        run: |
+          echo "BEGUN=$(date +%s)" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ccache python3-dev
+      # An entry cannot be overwritten, so each run saves its own and starts
+      # from the newest. GitHub evicts one unused for 7 days, so a scheduled
+      # run that starts late builds cold.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-arm64-
+      - name: Read the blocks from CLAUDE.md
+        run: |
+          for block in tools clean build test; do
+            sed -n -e '/^## Build & Test/,/^## /{' \
+              -e "/^\`\`\`$block\$/,/^\`\`\`\$/{ /^\`\`\`/d; p; }" \
+              -e '}' CLAUDE.md > "$RUNNER_TEMP/$block.sh"
+            if ! [ -s "$RUNNER_TEMP/$block.sh" ]; then
+              echo "::error::CLAUDE.md has no \`$block\` block under ## Build & Test"
+              exit 1
+            fi
+          done
+      - name: Tools
+        run: |
+          bash -ex "$RUNNER_TEMP/tools.sh"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Clean
+        run: bash -ex "$RUNNER_TEMP/clean.sh"
+      - name: Build
+        run: bash -ex "$RUNNER_TEMP/build.sh"
+      - name: Test
+        run: bash -ex "$RUNNER_TEMP/test.sh"
+      - name: Report the duration
+        if: ${{ !cancelled() && env.BEGUN }}
+        run: |
+          {
+            echo "Gate on $(nproc) CPUs: $((($(date +%s) - BEGUN) / 60)) min."
+            echo '```'
+            ccache --show-stats
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
