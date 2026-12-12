@@ -326,7 +326,17 @@ SUITES = {
 HARNESS_PATHS = ("bench", "cmake/FetchHiGHS.cmake")
 PIN_RE = re.compile(r"^set\(MIP_HEURISTICS_SHA\s+([0-9a-f]{40})\)", re.MULTILINE)
 # The race's output lines this driver reads (src/cli.h documents them).
-RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time|incumbent)\s+(.*)$")
+RACE_LINE_RE = re.compile(r"^(status|objective|dual bound|gap|time)\s+(.*)$")
+# A new best objective of the race, its time, objective and worker read by
+# `race_incumbents`.  A row of the live table opens with its source's letter,
+# `<L, M, J or *> <s> <objective> <dual bound> <gap> <nodes> <worker> <seat>`
+# (a heartbeat row has no letter and no finder); the seat closes it, so a row
+# a kill cut short of its seat does not match.  A build from before the table,
+# and the SCIP driver, print `incumbent <s> <objective> <worker>` at the end.
+RACE_ROW_RE = re.compile(
+    r"^[LMJ*] +([\d.]+) +(\S+) +\S+ +\S+ +\d+ +(\d+) +\S.*$", re.MULTILINE
+)
+INCUMBENT_RE = re.compile(r"^incumbent +(\S+) +(\S+) +(\d+)$", re.MULTILINE)
 # The SCIP driver's lines after the race's (bench/scip/scip_trace.cpp).
 SCIP_PRESOLVE_RE = re.compile(r"^presolve\s+(\S+)$", re.MULTILINE)
 SCIP_CHECK_RE = re.compile(r"^trace check (\S+)$", re.MULTILINE)
@@ -382,8 +392,6 @@ CPU_RE = re.compile(r"^cpu\s+\d+\s+(\S+)\s+(\S+)$", re.MULTILINE)
 # which counts the engine threads the `cpu` lines miss: `racecpu <cpu s>`.
 RACE_CPU_RE = re.compile(r"^racecpu\s+(\S+)$", re.MULTILINE)
 RACE_TIME_RE = re.compile(r"^time\s+(\S+)$", re.MULTILINE)
-# The worker of an incumbent line: the publisher that improved the race's best.
-INCUMBENT_WORKER_RE = re.compile(r"^incumbent\s+\S+\s+\S+\s+(\d+)$", re.MULTILINE)
 # The race's status, as HiGHS's Solving report words it, so the harness's
 # status rules (time limit, optimal) read a race as they read HiGHS.
 RACE_STATUS = {
@@ -1062,9 +1070,9 @@ def run_race(
     resume; one the runner had to kill, at the harness's own limit of
     1.5 x the time limit + 120 s, a `.log` with the harness's kill marker,
     scored as killed and reported as a failure, as the harness's
-    `run_single` reports a killed HiGHS run.  The race prints its trace only
-    at the end, so a killed race has no incumbents and scores as finding
-    nothing.  The race stops itself at the limit; the kill is for a hang.
+    `run_single` reports a killed HiGHS run.  It scores on the incumbents it
+    printed before the kill: none from a build that prints its trace only at
+    the end.  The race stops itself at the limit; the kill is for a hang.
     """
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = race_command(binary, model, args, arm, seed)
@@ -1646,12 +1654,20 @@ def harness_bench(output: str, build_dir: str) -> str:
     return os.path.join(build_source(build_dir, pinned_sha()), "bench")
 
 
+def race_incumbents(text: str) -> list[tuple[float, float, int]]:
+    """Each new best objective in a race's log `text`, in order: its time, the
+    objective and the worker that published it."""
+    rows = RACE_ROW_RE.findall(text) or INCUMBENT_RE.findall(text)
+    return [(float(t), float(z), int(worker)) for t, z, worker in rows]
+
+
 def parse_race_log(ph: ModuleType, path: str):
     """A race's log as the harness's `SolveResult`, so its functions score it.
 
     The incumbents are the race's trace; status, bounds, gap and time come
     from the race's result lines.  A killed race carries the harness's kill
-    marker and no result, as a killed HiGHS run carries no Solving report.
+    marker and no result, as a killed HiGHS run carries no Solving report; it
+    has the incumbents it printed by then.
     """
     with open(path) as f:
         text = f.read()
@@ -1670,11 +1686,9 @@ def parse_race_log(ph: ModuleType, path: str):
             r.dual_bound = float(value)
         elif key == "gap":
             r.gap = float(value.rstrip("%")) / 100.0
-        elif key == "time":
-            r.solve_time = float(value)
         else:
-            t, z, _worker = value.split()
-            r.incumbents.append(ph.Incumbent(float(t), float(z), "", 0))
+            r.solve_time = float(value)
+    r.incumbents = [ph.Incumbent(t, z, "", 0) for t, z, _ in race_incumbents(text)]
     # The harness's word for a killed run without a report, as its parser
     # sets it, so the per-run table agrees across arm types.
     if r.killed and not r.status:
@@ -1942,8 +1956,8 @@ def lns_counts(path: str) -> tuple[dict[str, tuple[int, int, int]], bool] | None
         decided = int(improved) + int(no_better) + int(limit)
         counts[op] = (t + int(tried), i + int(improved), d + decided)
     workers = {int(r[0]) for r in rows}
-    last = INCUMBENT_WORKER_RE.findall(text)
-    return counts, bool(last) and int(last[-1]) in workers
+    found = race_incumbents(text)
+    return counts, bool(found) and found[-1][2] in workers
 
 
 def race_cpu(path: str) -> tuple[float, float] | None:

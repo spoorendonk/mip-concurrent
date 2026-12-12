@@ -1739,7 +1739,7 @@ RACE_RUNS = {
     "30n20b8": ([(10, 604), (50, 302)], "optimal", 50),
     # Nothing found by the limit.
     "air05": ([], "time limit", 100),
-    # Killed: a race prints its trace at the end, so a killed one has none.
+    # Killed before it printed an incumbent.
     "neos-911970": ([], KILLED, None),
     # 2 on [0, 10), 0.5 on [10, 30), 0 after: 0.3; reached z*, unproven.
     "mik-250-20-75-4": ([(10, -26150.5), (30, -52301)], "time limit", 100),
@@ -1780,6 +1780,32 @@ def race_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     return "\n".join(rows) + "\n"
 
 
+def live_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
+    """`race_log`'s run from a build that prints the race live: a header, a row
+    per new best objective with heartbeat rows between, then the result lines
+    without the incumbent lines.  Worker 1's seat has a blank in its name, as a
+    --config portfolio's may."""
+    command, *result = race_log(timeline, status, run_time).splitlines()
+    rows = [
+        command,
+        "mip-concurrent 0.1.0",
+        "model    model: 3 rows, 2 columns (2 integer), 6 nonzeros, minimize",
+        "race     2 threads: 1 HiGHS seat, 1 LocalMIP; exchange on, bound sharing on",
+        "limits   time 100 s, relative gap 0, seed 0",
+        "",
+        "      time           objective   dual bound      gap    nodes  found by",
+        "     1.000                   -            -        -        0",
+    ]
+    for i, (t, z) in enumerate(timeline):
+        letter, finder = ("*", "0 default") if i % 2 == 0 else ("M", "1 local mip")
+        rows += [
+            f"{letter}{t:>9.3f} {z!r:>19} {-1e5:>12} {'12.34%':>8} {i:>8}  {finder}",
+            f" {t + 1:>9.3f} {z!r:>19} {-1e5:>12} {'12.34%':>8} {i:>8}",
+        ]
+    result = [line for line in result if not line.startswith("incumbent")]
+    return "\n".join(["\n".join(rows), *result]) + "\n"
+
+
 def scip_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
     """The SCIP driver's log as `run` writes it: the command, SCIP's own
     output (none of whose lines the race's parser reads), the race's result
@@ -1788,7 +1814,8 @@ def scip_log(timeline: list[tuple[float, float]], status: str, run_time) -> str:
         "$ scip_trace model.mps.gz 16 100 0",
         "SCIP version 10.1.0 [precision: 8 byte] [memory: block] [mode: optimized]",
         "presolving:",
-        "SCIP Status        : solving was interrupted [time limit reached]",
+        "L 0.5s|     1 |     0 |    25 |     - | alns|   0 |  10 |  5 | 1.0 | 2.0 ",
+        "SCIP Status       : solving was interrupted [time limit reached]",
         "Total Time         :     100.00",
         "  solving          :     100.00",
     ]
@@ -1903,6 +1930,44 @@ class RaceScoring(unittest.TestCase):
         # One per-instance row per instance, a column per arm.
         per_instance = proc.stdout.split("### Primal integral per instance", 1)[1]
         self.assertRegex(per_instance, r"(?m)^\| 30n20b8 \| 0\.1000 \| 0\.4000 \|$")
+
+    def test_live_rows_score_as_incumbent_lines(self) -> None:
+        # The same runs in both forms: the same report, rows and traces.
+        # cbs-cta's last incumbent is its LNS worker's, read from its row too.
+        reports = []
+        for log in (race_log, live_log):
+            for inst, run in RACE_RUNS.items():
+                path = os.path.join(self.tree, "stage1", "seed0", f"{inst}.log")
+                with open(path, "w") as f:
+                    f.write(log(*run))
+                    if inst == "cbs-cta":
+                        f.write("lns         1 mutation 4 2 2 0\n")
+            proc = self.report()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(os.path.join(self.tree, "runs.csv")) as f:
+                reports.append((proc.stdout, f.read(), traces(self.tree)))
+        self.assertRegex(reports[0][0], r"(?m)^\| stage1 \| .* \| 1/1 \|$")
+        self.assertEqual(reports[0], reports[1])
+
+    def test_a_killed_race_scores_the_rows_it_printed(self) -> None:
+        # Killed while it wrote its second incumbent's row, at 50 s: 2 on
+        # [0, 10), 0.5 on [10, 100).  The cut row is no incumbent.
+        text = live_log([(10, 604), (50, 302)], "optimal", 50)
+        cut = text[: text.index(" local mip")]
+        self.assertRegex(cut, r"\nM +50\.000 +302 .* 1$")
+        with open(os.path.join(self.tree, "stage1", "seed0", "30n20b8.log"), "w") as f:
+            f.write(f"{cut}\n--- runner ---\nTIMEOUT: process killed after 270.0s\n")
+        proc = self.report()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(self.tree, "runs.csv")) as f:
+            got = {(r["config"], r["instance"]): r for r in csv.DictReader(f)}
+        row = got["stage1", "30n20b8"]
+        self.assertAlmostEqual(float(row["primal_integral"]), 0.65, 6)
+        self.assertEqual((row["killed"], row["feasible"]), ("True", "True"))
+        self.assertEqual(row["status"], "Killed (timeout)")
+        self.assertEqual(
+            traces(self.tree)["stage1", "30n20b8"], [("incumbent", 10, 604)]
+        )
 
     def test_report_scores_scip_as_a_race(self) -> None:
         # The SCIP driver's log is SCIP's own output, then the race's lines
