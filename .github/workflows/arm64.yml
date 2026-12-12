@@ -19,11 +19,8 @@ on:
 permissions:
   contents: read
 
-# Queue, never cancel: a run by hand must not cost the week's scheduled one.
-concurrency:
-  group: arm64
-  cancel-in-progress: false
-
+# No concurrency group: the runs share nothing, and a group keeps one pending
+# run, so a run by hand could cancel the week's scheduled one.
 jobs:
   gate:
     # GitHub's hosted arm64 Ubuntu: 4 CPUs and 16 GB for a public repository
