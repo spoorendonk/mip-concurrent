@@ -11,6 +11,7 @@
 #include "highs_worker.h"
 #include "incumbent_trace.h"
 #include "instances.h"
+#include "live_table.h"
 #include "portfolio.h"
 #include "race.h"
 #include "small_models.h"
@@ -22,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -174,6 +176,64 @@ TEST_CASE("a worker with permuted rows solves the model as read", "[highs]") {
     CHECK(result.status == WorkerStatus::kOptimal);
     CHECK(result.primal_bound == Catch::Approx(kFlugplOptimum));
     CHECK(is_feasible(model, result.solution));
+}
+
+TEST_CASE("a race's live rows are its trace, its bound and nodes never falling", "[highs][race]") {
+    const HighsLp model = read(kBranchingModel);
+    const std::vector<WorkerConfig> configs = seeded_configs(4);
+    std::string text;
+    mip_concurrent::LiveTable live([&text](std::string_view lines) { text += lines; });
+    live.header({}, {}, configs);
+    text.clear();
+    const RaceResult race = mip_concurrent::race_highs(
+        model, configs, kUnlimited, {}, /*exchange=*/true, {}, mip_concurrent::BoundSharing::kAll,
+        {}, mip_concurrent::DualConfinement::kStrong, {}, &live);
+    REQUIRE(!race.trace.empty());
+    CHECK(live.rows() == race.trace.size());
+
+    std::istringstream lines(text);
+    std::string line;
+    std::size_t i = 0;
+    double last_dual = -std::numeric_limits<double>::infinity();
+    std::int64_t last_nodes = 0;
+    while (std::getline(lines, line)) {
+        INFO(line);
+        // A heartbeat, on a machine slow enough for one.
+        const bool heartbeat = line.starts_with(' ');
+        std::istringstream row(line);
+        std::string letter;
+        std::string time;
+        std::string objective;
+        std::string dual;
+        std::string gap;
+        std::int64_t nodes = -1;
+        if (!heartbeat) {
+            row >> letter;
+        }
+        row >> time >> objective >> dual >> gap >> nodes;
+        REQUIRE(row);
+        const double dual_bound =
+            dual == "-" ? -std::numeric_limits<double>::infinity() : std::stod(dual);
+        CHECK(dual_bound >= last_dual);
+        CHECK(nodes >= last_nodes);
+        last_dual = dual_bound;
+        last_nodes = nodes;
+        if (heartbeat) {
+            continue;
+        }
+        std::size_t worker = configs.size();
+        row >> worker;
+        REQUIRE(i < race.trace.size());
+        CHECK(letter == "*");
+        CHECK(time == std::format("{:.3f}", race.trace[i].time_s));
+        CHECK(std::stod(objective) == race.trace[i].objective);
+        CHECK(worker == race.trace[i].worker);
+        ++i;
+    }
+    CHECK(i == race.trace.size());
+    // bell5 is not solved at the root, so the seats counted nodes; the rows
+    // need not show them, if the last incumbent came at the root.
+    CHECK(race.trace.back().objective == Catch::Approx(race.objective));
 }
 
 TEST_CASE("a requested stop ends every HiGHS worker", "[highs][race]") {

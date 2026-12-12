@@ -1,10 +1,11 @@
-// mip-concurrent: races single-threaded HiGHS workers on one model and prints
-// each worker's outcome.
+// mip-concurrent: races single-threaded HiGHS workers on one model, prints the
+// race's progress as it runs, then each worker's outcome.
 
 #include "api.h"
 #include "cli.h"
 #include "highs_solve.h"
 #include "highs_worker.h"
+#include "live_table.h"
 #include "lns.h"
 #include "race.h"
 #include "race_board.h"
@@ -151,33 +152,21 @@ void print_root_basis(const mip_concurrent::RaceResult& race) {
     }
 }
 
-// The `bound sharing` line's word for `sharing`.
-std::string_view bound_sharing_name(mip_concurrent::BoundSharing sharing) {
-    switch (sharing) {
-        case mip_concurrent::BoundSharing::kOff:
-            return "off";
-        case mip_concurrent::BoundSharing::kIntegers:
-            return "on, integers only";
-        case mip_concurrent::BoundSharing::kAll:
-            return "on";
-    }
-    return "?";
-}
-
-// The worker table (`print_workers`), then the race's result and whether its
-// workers shared solutions and bounds, then each worker's statistics
-// (`print_worker_stats`), then the race's incumbent trace (the formats are in
-// bench/README.md, The race's log).
+// What follows the live table (`LiveTable`) once the race is over: the worker
+// table (`print_workers`), then the race's result and whether its workers
+// shared solutions and bounds, then each worker's statistics
+// (`print_worker_stats`; the formats are in bench/README.md, The race's log).
 void print_result(const mip_concurrent::RaceResult& race, std::span<const WorkerConfig> configs,
                   bool exchange, mip_concurrent::BoundSharing bound_sharing,
                   mip_concurrent::DualConfinement confinement) {
+    std::println("");
     print_workers(race.workers, configs);
     std::println("");
     std::println("status      {} ({})", mip_concurrent::to_string(race.status),
                  mip_concurrent::to_string(race.reason));
-    // Bounds and the trace at full precision: the benchmark compares
-    // objectives across arms within 1e-6 absolute, which a rounded print
-    // would turn into wins and losses at large objectives.
+    // Bounds at full precision, as the live table's objectives are: the
+    // benchmark compares objectives across arms within 1e-6 absolute, which a
+    // rounded print would turn into wins and losses at large objectives.
     std::println("objective   {:.17g}", race.objective);
     std::println("dual bound  {:.17g}", race.dual_bound);
     // A gap below 1e-9 is rounding, printed as none.
@@ -201,7 +190,7 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     // above are zero by construction.
     std::println("exchange    {}", exchange ? "on" : "off");
     // `validate` refuses kAll without bound sharing.
-    std::println("bound sharing {}{}", bound_sharing_name(bound_sharing),
+    std::println("bound sharing {}{}", mip_concurrent::bound_sharing_name(bound_sharing),
                  confinement == mip_concurrent::DualConfinement::kAll
                      ? ", every dual reduction confined"
                      : "");
@@ -212,10 +201,6 @@ void print_result(const mip_concurrent::RaceResult& race, std::span<const Worker
     }
     print_worker_stats(race);
     print_root_basis(race);
-    for (const mip_concurrent::Incumbent& incumbent : race.trace) {
-        std::println("incumbent   {:.3f} {:.17g} {}", incumbent.time_s, incumbent.objective,
-                     incumbent.worker);
-    }
 }
 
 int run(std::span<const std::string_view> args) {
@@ -232,7 +217,13 @@ int run(std::span<const std::string_view> args) {
         std::println("mip-concurrent {}", mip_concurrent::kVersion);
         return 0;
     }
-    const auto solved = mip_concurrent::solve_cli(*cli, {});
+    // stdio, not std::print, which throws on a failed write: a full disk
+    // under a redirected log must not end the race.
+    mip_concurrent::LiveTable live([](std::string_view lines) {
+        std::fwrite(lines.data(), 1, lines.size(), stdout);
+        std::fflush(stdout);
+    });
+    const auto solved = mip_concurrent::solve_cli(*cli, {}, live);
     if (!solved) {
         std::println(stderr, "mip-concurrent: {}", solved.error());
         return 1;

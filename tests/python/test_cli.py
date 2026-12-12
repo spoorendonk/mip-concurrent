@@ -25,6 +25,15 @@ def fields(stdout: str, key: str) -> list[list[str]]:
     ]
 
 
+# The letters the live table marks an incumbent's finder with.
+ROW_STARTS = ("L ", "M ", "J ", "* ")
+
+
+def incumbent_rows(stdout: str) -> list[list[str]]:
+    """The live table's rows that open with a finder's letter, split after it."""
+    return [line.split()[1:] for line in stdout.splitlines() if line[:2] in ROW_STARTS]
+
+
 def test_solved_race_exits_0_with_its_result_block() -> None:
     proc = run(FLUGPL, "--threads", "2", "--time-limit", "10", "--mip-rel-gap", "0")
     assert proc.returncode == 0, proc.stderr
@@ -32,12 +41,15 @@ def test_solved_race_exits_0_with_its_result_block() -> None:
     objective = float(fields(proc.stdout, "objective")[0][0])
     winner = fields(proc.stdout, "winner")[0]
     assert winner[0] == "worker" and winner[1] in ("0", "1")
-    # The trace improves in order and ends at the objective reported.
-    trace = fields(proc.stdout, "incumbent")
-    assert trace
-    times = [float(t) for t, _, _ in trace]
+    # The header comes first, then the table's rows, then the result.
+    assert proc.stdout.startswith("mip-concurrent ")
+    assert "\nmodel    flugpl: 18 rows, 18 columns (11 integer), " in proc.stdout
+    # The rows improve in order and end at the objective reported.
+    rows = incumbent_rows(proc.stdout)
+    assert rows
+    times = [float(row[0]) for row in rows]
     assert times == sorted(times)
-    objectives = [float(o) for _, o, _ in trace]
+    objectives = [float(row[1]) for row in rows]
     assert objectives == sorted(objectives, reverse=True)  # flugpl minimizes
     # Within the import margin: a winner's own arithmetic may differ by an ulp.
     assert objectives[-1] == pytest.approx(objective, rel=1e-9)
@@ -49,7 +61,7 @@ def test_infeasible_race_exits_0_without_a_winner(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert fields(proc.stdout, "status")[0][0] == "infeasible"
     assert fields(proc.stdout, "winner") == [["none"]]
-    assert fields(proc.stdout, "incumbent") == []
+    assert incumbent_rows(proc.stdout) == []
 
 
 def test_usage_error_exits_2_with_the_usage() -> None:

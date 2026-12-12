@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -53,6 +54,14 @@ void IncumbentTrace::notify(const Incumbent& entry) const {
 void IncumbentTrace::record(std::size_t worker, double objective) {
     const std::scoped_lock lock(mutex_);
     append_locked(worker, objective);
+}
+
+std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
+    const std::scoped_lock lock(mutex_);
+    if (first >= entries_.size()) {
+        return {};
+    }
+    return {std::next(entries_.begin(), static_cast<std::ptrdiff_t>(first)), entries_.end()};
 }
 
 std::vector<Incumbent> IncumbentTrace::finish(double objective, std::optional<std::size_t> winner) {

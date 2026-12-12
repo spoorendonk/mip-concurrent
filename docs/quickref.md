@@ -83,7 +83,7 @@ The library, its CMake setup and the HiGHS it brings: [C++ reference](cpp.md).
 
 ## Output and exit codes
 
-- stdout: a line per worker, then `status`, `objective`, `dual bound`, `gap`, `winner`, per-worker statistics and the `incumbent` trace (every line's fields: [the race's log](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/README.md#the-races-log)).
+- stdout: while the race runs, a header and a table with a row per new best solution (its time, objective, dual bound, gap, nodes and finder) or after 10 s without one; then a line per worker, `status`, `objective`, `dual bound`, `gap`, `winner` and per-worker statistics (every line's fields: [the race's log](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/README.md#the-races-log)).
 - Exit status 0 when a HiGHS worker ended without an error, 1 when every one failed or the model or config could not be used, 2 for a usage error; in Python, `ValueError` and `RuntimeError`.
 
 [Options](options.md) · [C++ reference](cpp.md) · [Python reference](autoapi/mip_concurrent/index) · [llms.txt](https://spoorendonk.dk/mip-concurrent/llms.txt) / [llms-full.txt](https://spoorendonk.dk/mip-concurrent/llms-full.txt)

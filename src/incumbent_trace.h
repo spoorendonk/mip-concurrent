@@ -21,7 +21,7 @@ namespace mip_concurrent {
 // with exchange, the publisher whose publish the pool counted a new best
 // (`ExchangePool`), so every entry is a solution the pool checked; without
 // it, each HiGHS worker on a new incumbent of its own.  Read by the driver
-// once every worker has joined (`finish`).
+// while the workers run (`since`) and once every one has joined (`finish`).
 //
 // `mutex_` guards `entries_`.  It is taken only on an improvement, which is
 // rare next to anything else a worker does, and held for one comparison, one
@@ -50,6 +50,12 @@ public:
     // Thread-safe.
     void record(std::size_t worker, double objective);
 
+    // Copies of the entries from the `first`-th on, so far; empty when there
+    // are none.  Thread-safe.  An entry's time is read under the lock this
+    // takes, so one a later call returns is no earlier than a clock read
+    // before this call.
+    [[nodiscard]] std::vector<Incumbent> since(std::size_t first) const;
+
     // The trace, once no thread records any more.  `objective` and `winner`
     // are the race's reported result.  When the reported objective beats the
     // last entry, by the margin `record` takes, it is appended at the current
@@ -72,7 +78,7 @@ private:
     const double sense_;
     const Clock::time_point start_;
     const OnRecord on_record_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::vector<Incumbent> entries_;
 };
 

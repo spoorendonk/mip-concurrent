@@ -5,7 +5,9 @@
 #include "highs_api.h"
 #include "highs_portfolio.h"
 #include "highs_worker.h"
+#include "live_table.h"
 #include "lp_data/HighsLp.h"
+#include "original_model.h"
 #include "portfolio.h"
 
 #include <algorithm>
@@ -142,11 +144,24 @@ std::expected<std::vector<WorkerConfig>, std::string> worker_configs(const Optio
     return configs;
 }
 
+// `model` as the live table's header names it.
+ModelSummary summary(const HighsLp& model) {
+    const auto integers = std::ranges::count_if(
+        model.integrality_, [](HighsVarType type) { return type != HighsVarType::kContinuous; });
+    return {.name = model.model_name_,
+            .rows = static_cast<std::size_t>(model.num_row_),
+            .columns = static_cast<std::size_t>(model.num_col_),
+            .integers = static_cast<std::size_t>(integers),
+            .nonzeros = static_cast<std::size_t>(model.a_matrix_.numNz()),
+            .sense = model.sense_ == ObjSense::kMinimize ? OriginalModel::Sense::kMinimize
+                                                         : OriginalModel::Sense::kMaximize};
+}
+
 }  // namespace
 
 std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options options,
-                                                  std::stop_token stop,
-                                                  const Callbacks& callbacks) {
+                                                  std::stop_token stop, const Callbacks& callbacks,
+                                                  LiveTable* live) {
     // The race's own stop, which the caller's `stop` requests from any thread
     // until the race returns; the callback is declared after the source, so
     // it is gone before the source is.  A stop already requested runs
@@ -203,11 +218,14 @@ std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options 
     if (race_stop.stop_requested()) {
         return std::unexpected("stopped before the race");
     }
+    if (live != nullptr) {
+        live->header(summary(model), options, *configs);
+    }
     try {
         RaceResult race =
             race_highs(model, *configs, options.time_limit_s, race_stop,
                        /*exchange=*/true, options.gaps, options.bound_sharing, options.heuristics,
-                       options.dual_confinement, callbacks.on_incumbent);
+                       options.dual_confinement, callbacks.on_incumbent, live);
         return SolvedRace{.race = std::move(race), .configs = std::move(*configs)};
     } catch (const std::invalid_argument& refused) {
         // A model whose columns the race cannot check solutions over.
@@ -215,7 +233,8 @@ std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options 
     }
 }
 
-std::expected<SolvedRace, std::string> solve_cli(const CliArgs& cli, std::stop_token stop) {
+std::expected<SolvedRace, std::string> solve_cli(const CliArgs& cli, std::stop_token stop,
+                                                 LiveTable& live) {
     const auto model = read_model(cli.model_path);
     if (!model) {
         return std::unexpected(model.error());
@@ -223,7 +242,7 @@ std::expected<SolvedRace, std::string> solve_cli(const CliArgs& cli, std::stop_t
     const Callbacks callbacks{.on_incumbent = {}, .on_log = [](std::string_view message) {
                                   std::println(stderr, "{}", message);
                               }};
-    return solve_race(*model, static_cast<const Options&>(cli), std::move(stop), callbacks);
+    return solve_race(*model, static_cast<const Options&>(cli), std::move(stop), callbacks, &live);
 }
 
 Result to_result(const SolvedRace& solved) {

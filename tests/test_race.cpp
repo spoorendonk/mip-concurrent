@@ -26,6 +26,8 @@ using mip_concurrent::WorkerStatus;
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
 constexpr std::size_t kWorkers = 4;
 constexpr double kUnlimited = mip_concurrent::kNoTimeLimit;
 
@@ -205,6 +207,70 @@ TEST_CASE("an exception in one worker stops the others and is rethrown", "[race]
         return wait_for_stop(token);
     };
     REQUIRE_THROWS_AS(race(kWorkers, kUnlimited, {}, body), std::runtime_error);
+}
+
+TEST_CASE("the tick runs on the caller's thread while the workers run", "[race]") {
+    // The workers return only once the tick has run twice, so a race that
+    // does not tick hangs; the tick writes a plain counter, the caller's own.
+    const std::thread::id caller = std::this_thread::get_id();
+    bool on_caller = true;
+    int ticks = 0;
+    std::latch ticked(2);
+    const RaceRun run = race(
+        kWorkers, Clock::time_point::max(), {},
+        [&](std::size_t, const std::stop_token&) {
+            ticked.wait();
+            return WorkerResult{.status = WorkerStatus::kOptimal};
+        },
+        [&] {
+            on_caller = on_caller && std::this_thread::get_id() == caller;
+            if (++ticks <= 2) {
+                ticked.count_down();
+            }
+        });
+    CHECK(on_caller);
+    CHECK(ticks >= 2);
+    CHECK_FALSE(run.timed_out);
+    CHECK(run.workers.size() == kWorkers);
+}
+
+TEST_CASE("the tick goes on past the deadline until the last worker returns", "[race]") {
+    // The deadline has passed at the start, so the stop is requested at
+    // once; worker 0 returns late, after two ticks that saw the stop.
+    const std::stop_source stop;
+    std::latch ticked(2);
+    int after_stop = 0;
+    const RaceRun run = race(
+        kWorkers, Clock::now(), stop,
+        [&](std::size_t worker, const std::stop_token& token) {
+            if (worker == 0) {
+                ticked.wait();
+            }
+            return wait_for_stop(token);
+        },
+        [&] {
+            if (stop.stop_requested() && ++after_stop <= 2) {
+                ticked.count_down();
+            }
+        });
+    CHECK(after_stop >= 2);
+    CHECK(run.timed_out);
+}
+
+TEST_CASE("an exception in the tick stops the workers and is rethrown", "[race]") {
+    const std::stop_source stop;
+    int ticks = 0;
+    const auto tick = [&ticks] {
+        ++ticks;
+        throw std::runtime_error("tick failed");
+    };
+    REQUIRE_THROWS_AS(
+        race(
+            kWorkers, Clock::time_point::max(), stop,
+            [](std::size_t, const std::stop_token& token) { return wait_for_stop(token); }, tick),
+        std::runtime_error);
+    CHECK(stop.stop_requested());
+    CHECK(ticks == 1);
 }
 
 TEST_CASE("a race has failed when every MIP worker has, whatever the heuristics did", "[race]") {

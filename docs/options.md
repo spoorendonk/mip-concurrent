@@ -192,9 +192,15 @@ LocalMIP or FJ worker whose effort comes to no work on the model (below
   --root-lp-race-min-nonzeros n
                   the nonzeros 'auto' needs (default: 100000)
 
-Output: a line per worker; the race's status, objective, dual bound, gap, time
-and winner; per-worker statistics; then a line per new best objective:
-  incumbent   <seconds since the race started> <objective> <worker>
+Output: while the race runs, a header (the model, the workers, the limits) and a
+table with a row per new incumbent, the race's best solution so far:
+  <letter> <time> <objective> <dual bound> <gap> <nodes> <worker> <seat>
+The letter is the kind of worker that found it: L an LNS worker, M LocalMIP,
+J FJ, * a HiGHS seat.  The time is in seconds since the race started, the nodes
+are the HiGHS seats' together, and '-' is a value not known yet.  After 10 s
+without a row comes one with no letter, worker or seat: the race as it stands.
+Once the race is over: a line per worker; the race's status, objective, dual
+bound, gap, time and winner; then per-worker statistics.
 
 Exit status: 0 when at least one HiGHS worker ended without an error, 1 when
 every HiGHS worker failed or the model or config could not be used, 2 for a

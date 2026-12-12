@@ -13,6 +13,7 @@
 #include "highs_run.h"
 #include "incumbent_trace.h"
 #include "least_violated.h"
+#include "live_table.h"
 #include "lns.h"
 #include "original_model.h"
 #include "race_board.h"
@@ -149,17 +150,20 @@ WorkerStatus to_worker_status(HighsModelStatus status) {
 // which, like the callback, lives on the worker's thread.  With a board,
 // every MIP callback also reports the worker's dual bound and checks the race's gap; a gap stop
 // sets every worker's terminator before the check returns, so this worker stops at its next limit
-// check.  Without an exchange but with a `trace`, each new incumbent is recorded there as `worker`.
-// The callback holds `exchange`, `board`, `trace` and `search_started` by reference: HiGHS invokes
-// it only inside `Highs::run`, and all outlive that call, `exchange` and `search_started` as locals
-// of `run_highs_worker`, the others as the race's.
+// check.  It also hands the board the nodes searched since the last, `nodes` keeping the highest
+// count so far: HiGHS's default, -1, and a count that falls add nothing.
+// Without an exchange but with a `trace`, each new incumbent is recorded there as `worker`.
+// The callback holds `exchange`, `board`, `trace`, `search_started` and `nodes` by reference: HiGHS
+// invokes it only inside `Highs::run`, and all outlive that call, `exchange`, `search_started` and
+// `nodes` as locals of `run_highs_worker`, the others as the race's.
 void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBoard* board,
                      bool at_race_tolerance, IncumbentTrace* trace, int worker,
-                     std::optional<std::chrono::steady_clock::time_point>& search_started) {
+                     std::optional<std::chrono::steady_clock::time_point>& search_started,
+                     std::int64_t& nodes) {
     if (exchange) {
         trace = nullptr;  // the pool records improvements
     }
-    highs.setCallback([&exchange, board, at_race_tolerance, trace, worker, &search_started](
+    highs.setCallback([&exchange, board, at_race_tolerance, trace, worker, &search_started, &nodes](
                           int callback_type, const std::string& /*message*/,
                           const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
                           void* /*user_data*/) {
@@ -177,6 +181,10 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
         }
         if (board != nullptr) {
             board->report_dual(data_out->mip_dual_bound, at_race_tolerance);
+            if (data_out->mip_node_count > nodes) {
+                board->count_nodes(data_out->mip_node_count - nodes);
+                nodes = data_out->mip_node_count;
+            }
             board->check_gap();
         }
     });
@@ -463,8 +471,9 @@ WorkerResult run_highs_worker(const HighsLp& model, const WorkerConfig& config,
                              .repair_imports = config.repair_imports,
                          });
     }
-    start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker,
-                    result.search_started);
+    std::int64_t nodes = 0;
+    start_callbacks(highs, exchange, board, at_race_tolerance, trace, worker, result.search_started,
+                    nodes);
     set_root_hooks(highs, publishes_root_lp ? pool : nullptr, side.get());
     // FJ and LocalMIP at the roots and in the tree, as the config's
     // `mip_local_search_freq` asks (none by HiGHS's default).
@@ -766,7 +775,8 @@ void report_root_lp_race(const RootLpSides* sides, std::chrono::steady_clock::ti
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
                       BoundSharing bound_sharing, const HeuristicSettings& settings,
-                      DualConfinement confinement, IncumbentTrace::OnRecord on_incumbent) {
+                      DualConfinement confinement, IncumbentTrace::OnRecord on_incumbent,
+                      LiveTable* live) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -842,6 +852,16 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     const double sense = model.sense_ == ObjSense::kMinimize ? 1.0 : -1.0;
     // Everything shared is built: the rest of the clock is the workers'.
     const double setup_time_s = std::chrono::duration<double>(Clock::now() - start).count();
+    // The live table's rows, written by this thread while it waits.  The
+    // clock is read before the trace (see `LiveTable::update`).
+    std::function<void()> tick;
+    if (live != nullptr) {
+        tick = [live, &trace, &board, start] {
+            const double now_s = std::chrono::duration<double>(Clock::now() - start).count();
+            const std::vector<Incumbent> found = trace.since(live->rows());
+            live->update(now_s, found, board.best_dual(), board.nodes());
+        };
+    }
     // Each worker runs through the board, which turns an exception into the
     // worker's error and reports a MIP worker's end, whatever it was.  The
     // race waits for the same `deadline` that every HiGHS worker's own limit
@@ -849,7 +869,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     // expires before the race's deadline: one that ends the race through the
     // board counts as the time limit (see `RaceRun::timed_out`).
     RaceRun run = race(
-        configs.size(), deadline, std::move(stop), [&](std::size_t worker, std::stop_token token) {
+        configs.size(), deadline, std::move(stop),
+        [&](std::size_t worker, std::stop_token token) {
             const WorkerConfig& config = configs[worker];
             return board.run_worker(config.kind, [&] {
                 if (config.kind == WorkerKind::kLns) {
@@ -870,7 +891,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                     &board, tolerances[worker] == loosest, &trace, bounds,
                     bound_sharing == BoundSharing::kAll, worker == root_lp_seat, side_race);
             });
-        });
+        },
+        tick);
     // Every seat is past its root by now; the side race ends before the
     // result is read.
     if (side_race != nullptr) {
@@ -879,6 +901,11 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
     report_root_lp_race(side_race, start, result);
     close_trace(result, trace);
+    if (live != nullptr) {
+        // What came since the last tick, and the entry `finish` may add.
+        live->incumbents(std::span(result.trace).subspan(live->rows()), board.best_dual(),
+                         board.nodes());
+    }
     if (bound_pool) {
         result.bound_pool = bound_pool->stats();
     }

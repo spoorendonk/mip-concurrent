@@ -7,8 +7,9 @@ race, sized by how much it improved on the one before, so that a real
 overtake stands out from a last-digit polish. Time runs on a log scale,
 which gives the opening seconds, where a first solution is shared and
 improved, room beside the long end of the race. All of it comes from what
-`mip-concurrent` prints: the worker table and the incumbent trace
-(`incumbent <s> <objective> <worker>`, one line per new best of the pool).
+`mip-concurrent` prints: the live table's incumbent rows (`<letter> <s>
+<objective> <dual bound> <gap> <nodes> <worker> <seat>`, one per new best of
+the pool) and the worker table.
 The seats' logs would add their own finds that never led and their imports
 of the race's bests, which say little and are left out. The committed figure
 is one race on INSTANCE, downloaded from MIPLIB 2017, from the repository
@@ -18,8 +19,8 @@ root:
     build/mip-concurrent momentum1.mps.gz --threads 16 --time-limit 600 > race.log
     python3 docs/figures/make_race.py race.log momentum1
 
-The race's output does not name its model, so the second argument does,
-and must be INSTANCE: the figure's title and the captions name it.
+The second argument names the race's model and must be INSTANCE: the
+figure's title and the captions name it.
 
 It writes, next to itself, `race-light.svg` and `race-dark.svg` (one per
 Furo colour mode), `logo-light.svg` and `logo-dark.svg` (the sidebar logo:
@@ -78,7 +79,7 @@ class Lead:
 
 WORKER_ROW = re.compile(r"^ +(\d+)  (\S+) ")
 RUN_TIME = re.compile(r"^time +([\d.]+)$")
-INCUMBENT = re.compile(r"^incumbent +([\d.]+) +(\S+) +(\d+)$")
+INCUMBENT = re.compile(r"^[LMJ*] +([\d.]+) +(\S+) +\S+ +\S+ +\S+ +(\d+) +\S")
 
 
 def read_race(text: str) -> tuple[list[str], list[Lead], float]:
@@ -97,9 +98,11 @@ def read_race(text: str) -> tuple[list[str], list[Lead], float]:
     if not seats or sorted(seats) != list(range(len(seats))):
         raise SystemExit("no worker table in the race's output")
     if not leads:
-        raise SystemExit("no incumbent lines in the race's output: nothing to draw")
+        raise SystemExit("no incumbent rows in the race's output: nothing to draw")
     if any(lead.worker >= len(seats) for lead in leads):
-        raise SystemExit("an incumbent line names a worker the table does not list")
+        raise SystemExit(
+            "an incumbent row names a worker the worker table does not list"
+        )
     if run_time is None:
         raise SystemExit("no `time` line in the race's output")
     return [seats[w] for w in range(len(seats))], leads, run_time

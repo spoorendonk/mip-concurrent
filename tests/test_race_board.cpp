@@ -1016,3 +1016,24 @@ TEST_CASE("a heuristic worker's result is neither a proof nor a bound", "[board]
     CHECK(result.objective == 10.0);
     CHECK(result.dual_bound == -kInf);
 }
+
+TEST_CASE("the board adds up the nodes of concurrent workers", "[board][race]") {
+    constexpr std::size_t kCounters = 4;
+    constexpr std::int64_t kCalls = 1000;
+    RaceBoard board(nullptr, Sense::kMinimize, {}, {}, kCounters);
+    CHECK(board.nodes() == 0);
+    std::latch go(kCounters);
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kCounters);
+        for (std::size_t t = 0; t < kCounters; ++t) {
+            threads.emplace_back([&] {
+                go.arrive_and_wait();
+                for (std::int64_t i = 0; i < kCalls; ++i) {
+                    board.count_nodes(3);
+                }
+            });
+        }
+    }
+    CHECK(board.nodes() == 3 * kCalls * static_cast<std::int64_t>(kCounters));
+}

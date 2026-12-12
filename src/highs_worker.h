@@ -26,6 +26,7 @@ namespace mip_concurrent {
 class BoundPool;
 class ExchangePool;
 class IncumbentTrace;
+class LiveTable;
 class RaceBoard;
 class RootLpSides;
 
@@ -274,12 +275,15 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // LNS workers sub-solve at `heuristic_tolerance`, as the LocalMIP and FJ
 // workers search.  `settings` holds the LNS, LocalMIP and FJ workers'
 // tunables.  `on_incumbent`, when set, hears each entry of the result's
-// trace as the trace records it (`IncumbentTrace`).
+// trace as the trace records it (`IncumbentTrace`).  `live`, when set, is
+// given a row for each of those entries and the heartbeats between them, all
+// on the calling thread: while it waits for the workers, and the last ones
+// before it returns.  Its header is the caller's to write first.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kAll,
                       const HeuristicSettings& settings = {},
                       DualConfinement confinement = DualConfinement::kStrong,
-                      IncumbentTrace::OnRecord on_incumbent = {});
+                      IncumbentTrace::OnRecord on_incumbent = {}, LiveTable* live = nullptr);
 
 }  // namespace mip_concurrent

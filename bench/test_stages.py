@@ -1729,8 +1729,9 @@ class Scoring(unittest.TestCase):
 
 # ── race arms ────────────────────────────────────────────────────────────────
 #
-# A race's log is mip-concurrent's result block and incumbent trace; the
-# report turns it into the harness's SolveResult and scores it with the
+# A race's log is mip-concurrent's result block and incumbent trace, its live
+# table's rows (`live_log`) or, from a build before the table, the `incumbent`
+# lines after the result (`race_log`); the report turns it into the harness's SolveResult and scores it with the
 # harness's functions.  Same T, same z*, and the `all` runs above as the
 # reference.  The race's status is its own word, which the report maps to
 # HiGHS's.
@@ -3001,7 +3002,8 @@ class RaceEndToEnd(StagesCase):
             with open(log) as f:
                 text = f.read()
             self.assertRegex(text, r"(?m)^status      optimal ", log)
-            self.assertRegex(text, r"(?m)^incumbent   [\d.]+ \S+ \d+$", log)
+            self.assertTrue(stages_py.race_incumbents(text), log)
+            self.assertNotRegex(text, r"(?m)^incumbent ", log)
             self.assertRegex(text, r"(?m)^cpu         \d+ \S+ \S+$", log)
             self.assertRegex(text, r"(?m)^racecpu     \S+$", log)
         mtimes = [os.path.getmtime(p) for p in logs]
@@ -3055,6 +3057,51 @@ class RaceEndToEnd(StagesCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("no runs of all in", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
+
+    def test_a_race_killed_after_its_first_row_scores_it(self) -> None:
+        # A model two seats find a solution of within a second and do not
+        # solve in many, so the kill finds the race running.
+        name = "issue-3166"
+        model = os.path.join(INSTANCES, f"{name}.mps")
+        out = os.path.join(self.dir, "killed")
+        with open(out, "w") as f:
+            race = subprocess.Popen(
+                [RACE, model, "--threads", "2", "--time-limit", "60"], stdout=f
+            )
+        self.addCleanup(race.wait)
+        self.addCleanup(race.kill)
+
+        def printed() -> str:
+            with open(out) as f:
+                return f.read()
+
+        self.assertTrue(wait_for(lambda: stages_py.race_incumbents(printed())))
+        race.send_signal(signal.SIGKILL)
+        self.assertEqual(race.wait(), -signal.SIGKILL)
+        text = printed()
+        self.assertNotRegex(text, r"(?m)^status ")
+
+        # Recorded as the driver records a race it kills, then scored.
+        tree = os.path.join(self.dir, "out")
+        rb = stages_py.import_harness(os.path.join(MH_SRC, "bench"), "run_benchmark")
+        log = os.path.join(tree, "stage1", "seed0", f"{name}.log")
+        os.makedirs(os.path.dirname(log))
+        rb.record_partial(log, f"$ {RACE} {model}\n{text}", 60)
+        runs = os.path.join(tree, "runs.csv")
+        proc = stages(
+            *("report", "--output", tree, "--time-limit", "60"),
+            *("--build-dir", BUILD, "--csv", runs),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(runs) as f:
+            (row,) = csv.DictReader(f)
+        self.assertEqual((row["killed"], row["feasible"]), ("True", "True"))
+        # Every row it printed, read here column by column, and no end.
+        rows = [ln.split() for ln in text.splitlines() if ln.startswith("* ")]
+        self.assertEqual(
+            traces(tree)["stage1", name],
+            [("incumbent", float(r[1]), float(r[2])) for r in rows],
+        )
 
 
 @unittest.skipUnless(

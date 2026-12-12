@@ -7,6 +7,7 @@
 #include "incumbent_trace.h"
 #include "original_model.h"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
@@ -123,6 +124,52 @@ TEST_CASE("a re-find within the margin keeps the finder and its time", "[trace]"
 TEST_CASE("finish appends nothing without a winner", "[trace]") {
     IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now());
     CHECK(trace.finish(kInf, std::nullopt).empty());
+}
+
+TEST_CASE("since returns the entries from an index on", "[trace]") {
+    IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now());
+    CHECK(trace.since(0).empty());
+    trace.record(0, 10.0);
+    trace.record(1, 7.0);
+    CHECK(trace.since(0).size() == 2);
+    const std::vector<Incumbent> last = trace.since(1);
+    REQUIRE(last.size() == 1);
+    CHECK(last[0].objective == 7.0);
+    CHECK(trace.since(2).empty());
+    CHECK(trace.since(3).empty());
+}
+
+TEST_CASE("a reader following a running trace sees each entry once", "[trace][race]") {
+    IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now());
+    std::atomic<std::size_t> writing{kThreads};
+    std::latch go(kThreads);
+    std::vector<Incumbent> read;
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kThreads);
+        for (std::size_t t = 0; t < kThreads; ++t) {
+            threads.emplace_back([&, t] {
+                go.arrive_and_wait();
+                for (std::size_t k = 0; k < kPerThread; ++k) {
+                    trace.record(t, value(t, k));
+                }
+                writing.fetch_sub(1, std::memory_order_release);
+            });
+        }
+        // The last pass starts after every record, so it reads them all.
+        for (bool last = false; !last;) {
+            last = writing.load(std::memory_order_acquire) == 0;
+            const std::vector<Incumbent> more = trace.since(read.size());
+            read.insert(read.end(), more.begin(), more.end());
+        }
+    }
+    const std::vector<Incumbent> entries = trace.finish(1.0, 0);
+    REQUIRE(read.size() == entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        CHECK(read[i].objective == entries[i].objective);
+        CHECK(read[i].worker == entries[i].worker);
+        CHECK(read[i].time_s == entries[i].time_s);
+    }
 }
 
 TEST_CASE("concurrent records leave an ordered trace of real records", "[trace][race]") {

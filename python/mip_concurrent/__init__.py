@@ -28,8 +28,8 @@ it."""
 
 @dataclass(frozen=True)
 class Incumbent:
-    """One improvement of the race's best objective: a line of the
-    executable's incumbent trace."""
+    """One improvement of the race's best objective, as the executable prints
+    in its live table."""
 
     time: float
     """Wall-clock seconds since the race started."""

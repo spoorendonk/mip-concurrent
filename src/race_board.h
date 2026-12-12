@@ -13,6 +13,7 @@
 #include <chrono>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <optional>
 #include <stop_token>
@@ -60,6 +61,9 @@ bool within_gap(double primal_key, double dual_key, const GapLimits& gaps);
 //   the join.
 // - `mip_running_`: MIP workers that have not returned, decremented once
 //   each (acq_rel), so exactly one worker sees it reach zero.
+// - `nodes_`: branch-and-bound nodes the MIP workers have counted, for
+//   display only.  Added to by every MIP worker, read by anyone; relaxed, as
+//   it guards nothing and a stale count is only shown.
 // The pool is the primal side: its best objective is a verified solution's.
 class RaceBoard {
 public:
@@ -149,6 +153,13 @@ public:
     // infinity of an empty primal bound when none has been.
     [[nodiscard]] double best_dual() const;
 
+    // A MIP worker has searched `more` nodes since its last call, `more`
+    // not negative, so `nodes` never falls.  Thread-safe.
+    void count_nodes(std::int64_t more) { nodes_.fetch_add(more, std::memory_order_relaxed); }
+
+    // The MIP workers' nodes together, as far as they have counted them.
+    [[nodiscard]] std::int64_t nodes() const { return nodes_.load(std::memory_order_relaxed); }
+
 private:
     [[nodiscard]] double pool_key() const;
 
@@ -167,6 +178,7 @@ private:
     std::atomic<double> dual_key_;
     std::atomic<StopReason> reason_{StopReason::kNone};
     std::atomic<std::size_t> mip_running_;
+    std::atomic<std::int64_t> nodes_{0};
 };
 
 // What the race found.

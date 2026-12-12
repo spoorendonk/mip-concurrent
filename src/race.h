@@ -341,8 +341,18 @@ struct RaceRun {
 // stop, and the first such exception by worker index is rethrown here after
 // every thread has joined; a body whose failure must not discard the
 // others' results catches its own (see `RaceBoard::run_worker`).
+// `tick`, when set, is called on this thread about every `kTickPeriod` from
+// the workers' start until the last body has returned, past the deadline and
+// the stop too, since a body can return late; not once more after that.  It
+// runs under no lock, so however long it takes it holds up no worker, only
+// this thread's own request of the stop at the deadline.  An exception
+// escaping it ends the ticks, requests the stop and is rethrown as a body's
+// is, after the bodies' own.
 RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point deadline,
-             std::stop_source stop, const WorkerBody& body);
+             std::stop_source stop, const WorkerBody& body, const std::function<void()>& tick = {});
+
+// How often `race` calls its tick.
+inline constexpr std::chrono::milliseconds kTickPeriod{100};
 
 // `race` with a deadline `time_limit_s` from the call; a limit of
 // `kNoTimeLimit` or more is none.

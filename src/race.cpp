@@ -1,11 +1,13 @@
 #include "race.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <ctime>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -84,6 +86,53 @@ namespace {
 // `race`).
 enum class StopStamp { kNone, kEarly, kLate };
 
+// The bodies that have not returned.  Each worker takes itself off once, under
+// `mutex_`, and notifies; the race's thread waits for the last, so it wakes
+// when that worker is done rather than at the deadline.
+class RunningBodies {
+public:
+    explicit RunningBodies(std::size_t count) : running_(count) {}
+
+    void one_returned() {
+        {
+            const std::scoped_lock lock(mutex_);
+            --running_;
+        }
+        done_.notify_one();
+    }
+
+    // Waits for every body to return, until `until` at the latest; whether
+    // they all did.  Calls `tick`, when set, every `kTickPeriod` meanwhile,
+    // with `mutex_` released, and passes its exception on.
+    bool wait(std::chrono::steady_clock::time_point until, const std::function<void()>& tick) {
+        using Clock = std::chrono::steady_clock;
+        const auto all_returned = [this] { return running_ == 0; };
+        std::unique_lock lock(mutex_);
+        while (tick) {
+            const Clock::time_point wake = std::min(until, Clock::now() + kTickPeriod);
+            if (done_.wait_until(lock, wake, all_returned)) {
+                return true;
+            }
+            if (wake == until) {
+                return false;
+            }
+            lock.unlock();
+            tick();
+            lock.lock();
+        }
+        if (until == Clock::time_point::max()) {
+            done_.wait(lock, all_returned);
+            return true;
+        }
+        return done_.wait_until(lock, until, all_returned);
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable done_;
+    std::size_t running_;
+};
+
 }  // namespace
 
 RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop,
@@ -98,7 +147,7 @@ RaceRun race(std::size_t num_workers, double time_limit_s, std::stop_source stop
 }
 
 RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point deadline,
-             std::stop_source stop, const WorkerBody& body) {
+             std::stop_source stop, const WorkerBody& body, const std::function<void()>& tick) {
     using Clock = std::chrono::steady_clock;
     const bool limited = deadline != Clock::time_point::max();
 
@@ -131,12 +180,7 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
     std::vector<WorkerResult> results(num_workers);
     std::vector<std::exception_ptr> errors(num_workers);
 
-    // `running` counts the bodies that have not returned.  Each worker
-    // decrements it once under `mutex` and notifies; this thread waits on it,
-    // so it wakes when the last worker is done rather than at the deadline.
-    std::mutex mutex;
-    std::condition_variable done;
-    std::size_t running = num_workers;
+    RunningBodies running(num_workers);
 
     std::vector<std::jthread> threads;
     threads.reserve(num_workers);
@@ -155,11 +199,7 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
                 results[i].cpu_time_s = thread_cpu_seconds() - cpu_started;
                 results[i].thread_time_s =
                     std::chrono::duration<double>(Clock::now() - started).count();
-                {
-                    const std::scoped_lock lock(mutex);
-                    --running;
-                }
-                done.notify_one();
+                running.one_returned();
             });
         }
     } catch (...) {
@@ -170,27 +210,27 @@ RaceRun race(std::size_t num_workers, std::chrono::steady_clock::time_point dead
     }
 
     // Whether every worker returned before the wait ended at the deadline.
-    bool returned = true;
-    {
-        std::unique_lock lock(mutex);
-        const auto all_returned = [&running] { return running == 0; };
-        if (limited) {
-            returned = done.wait_until(lock, deadline, all_returned);
-        } else {
-            done.wait(lock, all_returned);
+    bool returned = false;
+    std::exception_ptr tick_error;
+    try {
+        returned = running.wait(deadline, tick);
+        if (returned) {
+            // Every worker returned on its own: unless a stop was stamped
+            // already, the race's own request below ends nothing, and a wake
+            // just past the deadline must not stamp it late.
+            StopStamp none = StopStamp::kNone;
+            stamped.compare_exchange_strong(none, StopStamp::kEarly, std::memory_order_relaxed);
         }
+        stop.request_stop();
+        running.wait(Clock::time_point::max(), tick);
+    } catch (...) {
+        tick_error = std::current_exception();
+        stop.request_stop();
     }
-    if (returned) {
-        // Every worker returned on its own: unless a stop was stamped
-        // already, the race's own request below ends nothing, and a wake
-        // just past the deadline must not stamp it late.
-        StopStamp none = StopStamp::kNone;
-        stamped.compare_exchange_strong(none, StopStamp::kEarly, std::memory_order_relaxed);
-    }
-    stop.request_stop();
     threads.clear();  // joins
     stamp.reset();
 
+    errors.push_back(tick_error);
     for (const std::exception_ptr& error : errors) {
         if (error) {
             std::rethrow_exception(error);
