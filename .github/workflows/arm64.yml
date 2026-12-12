@@ -46,10 +46,10 @@ jobs:
           echo "BEGUN=$(date +%s)" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y g++-14 ccache python3-dev
-      # An entry cannot be overwritten, so each run saves its own and starts
-      # from the newest. GitHub evicts one unused for 7 days, so a scheduled
-      # run that starts late builds cold.
-      - uses: actions/cache@v6
+      # An entry cannot be overwritten, so each run saves its own (below) and
+      # starts from the newest. GitHub evicts one unused for 7 days, so a
+      # scheduled run that starts late builds cold.
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-arm64-${{ github.run_id }}-${{ github.run_attempt }}
@@ -73,6 +73,13 @@ jobs:
         run: bash -ex "$RUNNER_TEMP/clean.sh"
       - name: Build
         run: bash -ex "$RUNNER_TEMP/build.sh"
+      # Before the tests and after a failed build too: actions/cache alone
+      # saves only a green run's.
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() }}
+        with:
+          path: ~/.cache/ccache
+          key: ccache-arm64-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Test
         run: bash -ex "$RUNNER_TEMP/test.sh"
       - name: Report the duration
