@@ -7,7 +7,8 @@ scores a solver from.
 
 One file on the standard library alone, importing nothing of this project, so
 a benchmark can carry a copy.  The trace's fields are `lineNum, seriesID, node,
-seconds, bestFound, bestBound`, a value not known `na`:
+seconds, bestFound, bestBound`, a solution or bound not known `na` and a node
+count not known the last one that was, 0 before any:
 
 - `S`, the start, at 0 s;
 - `I`, a new best solution, and `T`, the race as it stands, from the rows of
@@ -38,7 +39,9 @@ INCUMBENT_ROW_RE = re.compile(rf"[LMJ*]{VALUES} +\d+ +\S.*")
 HEARTBEAT_ROW_RE = re.compile(rf" {VALUES}")
 # An older build's solution, and the result lines an `E` record is made of.
 INCUMBENT_RE = re.compile(r"incumbent +(\d+\.\d+) +(\S+) +\d+")
-RESULT_RE = re.compile(r"(objective|dual bound|time) +(\S+)")
+# The time is printed last of the three, to the millisecond: a shorter one was
+# cut by a kill, with a runner's words after it.
+RESULT_RE = re.compile(r"(objective|dual bound|time(?= +\d+\.\d{3}$)) +(\S+)")
 
 # seriesID, node, seconds, bestFound, bestBound
 Record = tuple[str, str, str, str, str]

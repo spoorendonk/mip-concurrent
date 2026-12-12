@@ -2386,8 +2386,9 @@ class SolveTrace(unittest.TestCase):
             self.assertEqual([r[0] for r in recs], ["S", "T", "I", "T"])
         # Cut within the result's time: 6 s is not when the run ended.
         cut = log[: log.index("\ntime  ") + len("\ntime        6")]
-        recs = trace_records(self, convert(self, cut))
-        self.assertEqual([r[0] for r in recs], ["S", "T", "I", "T", "I", "T"])
+        for text in (cut, f"{cut}\n--- runner ---\nTIMEOUT: process killed\n"):
+            recs = trace_records(self, convert(self, text))
+            self.assertEqual([r[0] for r in recs], ["S", "T", "I", "T", "I", "T"])
 
     def test_a_maximization(self) -> None:
         log = live_log([(5, -1.5), (20, 7.25)], "optimal", 30)

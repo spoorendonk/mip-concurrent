@@ -307,7 +307,7 @@ Under the benchmark's rules today that is `--time-limit 600`, `--mip-rel-gap 0` 
 
 **The gap must be 0.** The scorer gives a run the worst score, 2, when its trace ends more than 1 s before the limit on a solution worse than the reference. A race that stops inside its default gap of 1e-4 can do just that, and loses whatever it found; with the gap at 0 it stops early only on a proof.
 
-The trace has an `S` record at 0 s, an `I` record per incumbent row of [the log](#the-races-log) and a `T` record per heartbeat row, with the row's time, objective, dual bound and nodes, and an `E` record from the result lines, its node count the last row's. A value not known, or infinite, is `na`. A killed run's log has no result lines, so its trace has no `E` record; the scorer then ends it at the limit, on its last row. A log from a build before the live table gives its `incumbent` lines as `I` records, with node 0 and no bound.
+The trace has an `S` record at 0 s, an `I` record per incumbent row of [the log](#the-races-log) and a `T` record per heartbeat row, with the row's time, objective, dual bound and nodes, and an `E` record from the result lines. An objective or bound not known, or infinite, is `na`; a node count not known (a row's `-`, and the `E` record's, which no result line gives) is the last one that was, 0 before any, so the field is always a number. A killed run's log has no result lines, so its trace has no `E` record; the scorer then ends it at the limit, on its last row. A log from a build before the live table gives its `incumbent` lines as `I` records, with node 0 and no bound.
 
 **Checked against the benchmark's scorer**, by hand: `check_scorer.py` makes a trace of every solve of a [hard run](#the-hard-run)'s arm, scores it with the benchmark's own function and compares the primal integral with the committed row in `hard25/runs.csv`. The scorer, `create_primalintegral.py`, is in the results archive the blog post links under Downloads; it has no licence, so it is not copied here, and it needs pandas.
 
@@ -322,7 +322,7 @@ uv run --no-project --with pandas bench/check_scorer.py <archive>/create_primali
 uv run --no-project --with pandas bench/check_scorer.py <archive>/create_primalintegral.py --run 157 --config cuopt
 ```
 
-From the committed traces, every instance matches within the rows' 6-decimal rounding but one of cuOpt's, `radiationm40-10-02`: it stopped early inside cuOpt's default gap, above the reference, which the scorer gives 2 and this harness the integral it earned. SCIP is fed the solutions it returned, as `report` scores it ([SCIP concurrent](#scip-concurrent)): its recorded trace holds solutions it never gave back.
+From the committed traces, every instance matches within the rows' 6-decimal rounding but one of cuOpt's, `radiationm40-10-02`: it stopped early inside cuOpt's default gap, above the reference, which the scorer gives 2 and this harness the integral it earned. SCIP is fed the solutions it returned, as `report` scores it ([SCIP concurrent](#scip-concurrent)): its recorded trace holds solutions it never gave back. The committed traces check the records and the scoring, not `solve_trace.py`'s reading of a log: that takes the `--logs` command, on a tree's raw logs, which are not published.
 
 ## The report
 
