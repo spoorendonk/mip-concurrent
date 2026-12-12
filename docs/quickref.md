@@ -5,12 +5,17 @@
 ```bash
 # macOS (arm64) first: Apple clang from the Xcode Command Line Tools, then (coreutils for nproc):
 brew install cmake ccache coreutils
+# Ubuntu 24.04 first, x86-64 and arm64 alike (its default GCC 13 is too old), also for the pip install:
+sudo apt install g++-14 make cmake ccache git python3-dev
+export CC=gcc-14 CXX=g++-14
 
-# Build the command-line solver (fetches mip-heuristics and HiGHS; a C++23 compiler and CMake 3.25+).
+# Build the command-line solver (fetches mip-heuristics and HiGHS; a C++23 compiler, GCC 14+ if GCC, and CMake 3.25+).
 git clone https://github.com/spoorendonk/mip-concurrent && cd mip-concurrent
 # GPU (Linux, NVIDIA GPU, CUDA 13 toolkit) only: export CUDA_HOME=/usr/local/cuda first,
 # and configure builds mip-heuristics' GPU heuristics in, saying so ("CUDA: on");
 # -DMIP_CONCURRENT_CUDA=OFF builds without them, =ON with them unchecked (no version or GPU test).
+# On arm64 Linux (an NVIDIA DGX Spark, say) build with -DMIP_CONCURRENT_CUDA=OFF: the CPU build
+# is the tested one there, the CUDA build is not.
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_BUILD_TESTS=OFF
 cmake --build build -j"$(nproc)"
 

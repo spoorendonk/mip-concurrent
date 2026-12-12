@@ -14,6 +14,15 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Before the fetch and HiGHS's compile: GCC 13, Ubuntu 24.04's default, takes
+# -std=c++23 and lacks this header.
+include(CheckIncludeFileCXX)
+check_include_file_cxx(print MIP_CONCURRENT_HAS_PRINT)
+if(NOT MIP_CONCURRENT_HAS_PRINT)
+    message(FATAL_ERROR "${CMAKE_CXX_COMPILER} has no C++23 <print>, which needs GCC 14 or later. "
+                        "On Ubuntu 24.04: install g++-14, set CC=gcc-14 and CXX=g++-14, and "
+                        "configure a new build directory.")
+endif()
 
 # As a subproject (FetchContent or add_subdirectory) the project defines its
 # libraries and their install rules, `mip_concurrent::mip_concurrent`, and the

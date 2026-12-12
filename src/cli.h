@@ -4,6 +4,8 @@
 
 #include <cstddef>
 #include <expected>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -230,9 +232,17 @@ std::expected<void, std::string> validate(const Options& options);
 // Resolves `threads`, when not given, to `physical_cores`, at least 1.
 void resolve_threads(Options& options, std::size_t physical_cores);
 
-// The machine's physical cores, distinct (package, core) pairs of its online
-// CPUs as Linux's sysfs lists them; without that, the hardware threads, at
-// least 1.
+// The distinct physical cores of the CPUs that `allowed` takes (by number) in
+// `cpus`, a tree laid out as Linux's /sys/devices/system/cpu: one per
+// thread_siblings_list, whatever the core's kind, so a hybrid part's
+// efficiency cores count as its performance cores do.  0 when none can be read.
+std::size_t sysfs_cores(const std::filesystem::path& cpus,
+                        const std::function<bool(std::size_t)>& allowed);
+
+// The physical cores this process may run on, efficiency cores included: on
+// Linux `sysfs_cores` over its affinity mask (a container's cpuset shows
+// there, its CPU quota does not), on macOS all of the machine's; where they
+// cannot be read, the hardware threads, at least 1.
 std::size_t physical_cores();
 
 // The memory available for new work, in MB, Linux's MemAvailable; unset

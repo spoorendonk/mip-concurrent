@@ -5,11 +5,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -132,6 +135,45 @@ TEST_CASE("resolve_threads defaults the threads to the physical cores", "[cli]")
     mip_concurrent::resolve_threads(*given, 6);
     CHECK(given->threads == 10);
     CHECK(mip_concurrent::physical_cores() >= 1);
+}
+
+TEST_CASE("sysfs_cores counts a hybrid arm64 part's cores, performance and efficiency alike",
+          "[cli]") {
+    // Like a DGX Spark's: 20 CPUs, no SMT, two clusters of 5 efficiency
+    // then 5 performance cores, core_id restarting on each cluster; and
+    // beside the CPUs, what else Linux keeps in that directory.
+    const auto cpus =
+        std::filesystem::temp_directory_path() / std::format("mip_concurrent_sysfs_{}", ::getpid());
+    const auto write = [&](const std::string& file, std::size_t value) {
+        std::filesystem::create_directories((cpus / file).parent_path());
+        std::ofstream(cpus / file) << value << '\n';
+    };
+    for (std::size_t cpu = 0; cpu < 20; ++cpu) {
+        const std::string dir = std::format("cpu{}/", cpu);
+        write(dir + "topology/core_id", cpu % 10);
+        write(dir + "topology/cluster_id", cpu / 10);
+        write(dir + "topology/thread_siblings_list", cpu);
+        write(dir + "cpu_capacity", cpu % 10 < 5 ? 718 : 1024);
+    }
+    std::filesystem::create_directories(cpus / "cpufreq");
+    std::filesystem::create_directories(cpus / "cpuidle");
+    const auto any = [](std::size_t) { return true; };
+    const std::size_t all = mip_concurrent::sysfs_cores(cpus, any);
+    const std::size_t performance =
+        mip_concurrent::sysfs_cores(cpus, [](std::size_t cpu) { return cpu % 10 >= 5; });
+    // An offline CPU keeps its directory and loses its topology.
+    std::filesystem::remove_all(cpus / "cpu19/topology");
+    const std::size_t online = mip_concurrent::sysfs_cores(cpus, any);
+    std::filesystem::remove_all(cpus);
+
+    CHECK(all == 20);
+    CHECK(performance == 10);
+    CHECK(online == 19);
+    CHECK(mip_concurrent::sysfs_cores(cpus, any) == 0);
+    auto cli = parse({"m.mps"});
+    REQUIRE(cli.has_value());
+    mip_concurrent::resolve_threads(*cli, all);
+    CHECK(cli->threads == 20);
 }
 
 TEST_CASE("parse_args takes the LNS time limit and the heuristic budgets", "[cli]") {

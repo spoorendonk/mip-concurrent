@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -393,25 +394,19 @@ void resolve_threads(Options& options, std::size_t physical_cores) {
     }
 }
 
-#ifdef __linux__
-
-std::size_t physical_cores() {
-    // The physical cores this process may run on: the distinct sibling lists
-    // of the CPUs in its affinity mask.  A sibling list names one core on any
-    // layout, where core_id restarts on each die of a package.
-    cpu_set_t allowed;
-    CPU_ZERO(&allowed);
-    const bool has_mask = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
+std::size_t sysfs_cores(const std::filesystem::path& cpus,
+                        const std::function<bool(std::size_t)>& allowed) {
+    // A sibling list names one core on any layout, where core_id restarts on
+    // each die or cluster of a package.
     std::set<std::string> cores;
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
+    for (const auto& entry : std::filesystem::directory_iterator(cpus, ec)) {
         const std::string name = entry.path().filename().string();
         if (name.size() < 4 || !name.starts_with("cpu") ||
             !std::ranges::all_of(name.substr(3), [](char c) { return c >= '0' && c <= '9'; })) {
             continue;
         }
-        const int cpu = std::stoi(name.substr(3));
-        if (has_mask && (cpu >= CPU_SETSIZE || !CPU_ISSET(cpu, &allowed))) {
+        if (!allowed(std::stoul(name.substr(3)))) {
             continue;
         }
         // An offline CPU has no topology.
@@ -421,10 +416,20 @@ std::size_t physical_cores() {
             cores.insert(std::move(siblings));
         }
     }
-    if (!cores.empty()) {
-        return cores.size();
-    }
-    return std::max(1U, std::thread::hardware_concurrency());
+    return cores.size();
+}
+
+#ifdef __linux__
+
+std::size_t physical_cores() {
+    // Those this process may run on, by its affinity mask.
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    const bool has_mask = sched_getaffinity(0, sizeof(mask), &mask) == 0;
+    const std::size_t cores = sysfs_cores("/sys/devices/system/cpu", [&](std::size_t cpu) {
+        return !has_mask || (cpu < CPU_SETSIZE && CPU_ISSET(cpu, &mask));
+    });
+    return cores > 0 ? cores : std::max(1U, std::thread::hardware_concurrency());
 }
 
 std::optional<double> available_memory_mb() {

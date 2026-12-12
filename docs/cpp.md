@@ -37,7 +37,8 @@ target_link_libraries(solve_model PRIVATE mip_concurrent::mip_concurrent)
 
 ## Building against it
 
-With a C++23 compiler and CMake 3.25 or later, in one of two ways.
+With a C++23 compiler (GCC 14 or later, if GCC) and CMake 3.25 or later, in
+one of two ways.
 
 **As an installed package.** Build and install mip-concurrent from a clone,
 then point the program's configure at the prefix:

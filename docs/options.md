@@ -6,6 +6,12 @@ options steer and the keys of a `--config` portfolio file. In Python,
 (`lns_time_limit=3` for `--lns-time-limit 3`, `True` for a flag), with the same
 defaults. A model is read as HiGHS reads it: `.mps` or `.lp`, gzipped or not.
 
+The physical cores `--threads` defaults to are those the process may run on,
+every kind counted alike: on a hybrid machine the efficiency cores count as the
+performance cores do, so one with 10 of each races 20 threads. Set `--threads`
+to race fewer. In a Linux container a CPU set (`--cpuset-cpus`) lowers the
+default, a CPU quota (`--cpus`) does not.
+
 <!-- mip-concurrent --help: begin -->
 ```text
 usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]

@@ -335,6 +335,29 @@ Fast inner loop without the two lint gates: `ctest --test-dir build -LE lint --o
 
 **macOS** (arm64, Apple clang, libc++) builds and gates too, given an `nproc` on PATH for the blocks above (coreutils', or the group's shim) and a Python 3.10.12 or later for configure to find (`bench`'s minimum; configure fails without one, and `/usr/bin/python3` is 3.9): `.venv/bin` first on PATH supplies one, as the push gate has it. `docs/quickref.md` has a user's steps (Homebrew packages); keep it in step. Linux stays the reference, and nothing macOS needs may change Linux behaviour. `physical_cores()` and `available_memory_mb()` read `sysctl`/Mach there; the clang-tidy gate sets `SDKROOT` from `xcrun` (the pinned clang-tidy finds libc++'s headers only through it); an analyzer finding that only libc++ produces (its `std::expected` and `std::function` are misread) gets a site `NOLINT` naming that, never a check turned off; a test whose premise is HiGHS's Linux search path checks the premise and, under `__APPLE__` only, skips when it fails. Benchmarks, pinning and TSan are Linux-only.
 
+**arm64 Linux** gates with the same three blocks, in an Ubuntu 24.04 container: on an Apple silicon Mac through [Lima](https://lima-vm.io/) (`brew install lima`), whose VM caps the cores, memory and disk; on an arm64 Linux host with any container runtime, from the `run` step on. 2 GB without swap is enough at 2 jobs, which the blocks' `nproc` gives in a 2-CPU VM, with about 300 MB to spare: give a VM with more CPUs more memory. Two bench cases skip there as they would anywhere: `DryRun` with fewer than 4 physical cores, `EndToEnd` without an unpatched HiGHS. The container gates commits, not the working tree (the checkout is mounted read-only and cloned), and keeps its ccache between runs:
+
+```bash
+# Once, from the checkout: the VM, and a container in it that outlives the VM's stops.
+limactl create -y --name=mipc --cpus=2 --memory=2 --disk=30 --containerd=user --mount-only="$PWD" template:ubuntu-24.04
+limactl start mipc
+limactl shell --workdir / mipc nerdctl run -d --name gate -v "$PWD:/src:ro" ubuntu:24.04 sleep infinity
+limactl shell --workdir / mipc nerdctl exec -it gate bash
+# Once, in the container.
+apt-get update && apt-get install -y g++-14 make cmake ccache git python3-dev pipx
+PIPX_BIN_DIR=/usr/local/bin pipx install uv
+git config --global --add safe.directory '*'
+git clone /src /root/mip-concurrent && cd /root/mip-concurrent
+#   then the venv block above.
+# Each time: `limactl start mipc`, `nerdctl start gate`, `nerdctl exec` as above, then in the container
+cd /root/mip-concurrent && git fetch && git checkout --detach origin/main   # the checkout's main, not GitHub's
+export CC=gcc-14 CXX=g++-14 PATH="$PWD/.venv/bin:$PATH"
+#   the clean, build and test blocks; and, back on the host,
+limactl stop mipc
+```
+
+Ubuntu 24.04's default GCC 13 has no `<print>`, so configure refuses it. `docs/quickref.md` has a user's steps; keep it in step. `sysfs_cores` (`src/cli.h`) reads the core count from a sysfs tree, so a topology no gate machine has is tested on a canned one (`tests/test_cli.cpp`): a hybrid part's efficiency cores count like its performance cores.
+
 **CUDA**: `MIP_CONCURRENT_CUDA` (`AUTO`, the default; `ON`; `OFF`) builds the fetched mip-heuristics with `MIP_HEURISTICS_CUDA`. `AUTO` turns it on when `CUDA_HOME` is exported, its `bin/nvcc` is CUDA 13 or later (what mip-heuristics' README is tested on; 13.0 fails on glibc 2.42), `nvidia-smi -L` lists a GPU (mip-heuristics builds for arch `native`; a `MIP_HEURISTICS_CUDA_ARCHITECTURES` other than `native` skips this) and CMake's CUDA compiler check passes on that nvcc; off otherwise, for the wheel (CPU-only) and under TSan. `ON` skips those checks and fails at configure only in mip-heuristics' own (`CUDA_HOME`, its `bin/nvcc`, a CUDA compiler; no version, no GPU), and at once with the wheel or TSan. Either way the compiler is `CUDA_HOME`'s nvcc (configure fails on another, given or cached), and a cached `MIP_HEURISTICS_CUDA` that disagrees fails configure (`-UMIP_HEURISTICS_CUDA`). Configure prints `CUDA: on (…)` or `CUDA: off (why)`, and caches the outcome as `MIP_CONCURRENT_CUDA_BUILD` for the bench manifest. A CUDA build's HiGHS defaults to mip-heuristics' long-lived GPU arm (a GPU FJ race and two CPU threads) where CUDA finds a device when its options are made, so its runs are not deterministic: the adapter starts every HiGHS run, LNS sub-solves and test fixtures included, from the CPU defaults (`cpu_long_lived`), and gives the GPU race back to the first MIP seat alone, without the CPU threads (`confine_gpu_arm`). A test fixture that solves with its own `Highs` calls `cpu_long_lived` too; `CUDA_VISIBLE_DEVICES=` gives a whole process the CPU defaults but breaks the cuPDLP-C tests. The push gate builds whichever way the pushing shell's `CUDA_HOME` decides, so gate a change to the GPU path with it exported.
 
 ThreadSanitizer: `MIP_CONCURRENT_TSAN=ON` instruments every target, HiGHS included, so it needs a build directory of its own. Run the `[race]` tests there after any change to shared state; the push gate does not.
