@@ -71,6 +71,7 @@ import functools
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import math
 import os
@@ -171,14 +172,20 @@ SCIP_ARM = "scip"
 # solve) enters a tree through `import-cuopt`, and `report` reads its logs
 # with `parse_cuopt_log`.
 CUOPT_ARM = "cuopt"
-ARMS = ("vanilla", "all", *RACE_ARMS, SCIP_ARM, CUOPT_ARM)
+# The same solves with the solver clock's times moved by each run's clock
+# offset, so that they count from the end of the model read as every other
+# arm's do (#164): a second reading of the `cuopt` arm's logs, not runs of its
+# own, there when every log has an offset record (`import-cuopt`).
+CUOPT_ALIGNED_ARM = "cuopt-aligned"
+CUOPT_ARMS = (CUOPT_ARM, CUOPT_ALIGNED_ARM)
+ARMS = ("vanilla", "all", *RACE_ARMS, SCIP_ARM, *CUOPT_ARMS)
 # The arms `run` runs.
-RUN_ARMS = tuple(a for a in ARMS if a != CUOPT_ARM)
+RUN_ARMS = tuple(a for a in ARMS if a not in CUOPT_ARMS)
 # The arms that run a binary in place, from a flag, never staged into the tree.
 UNSTAGED_ARMS = ("vanilla", SCIP_ARM)
 # The arms whose logs carry their own incumbent trace, read here rather than
 # by the harness: the race's result lines (a race, scip) or cuOpt's log.
-TRACED_ARMS = (*RACE_ARMS, SCIP_ARM, CUOPT_ARM)
+TRACED_ARMS = (*RACE_ARMS, SCIP_ARM, *CUOPT_ARMS)
 # The pairs `report` compares by default, numerator first, where the tree
 # has both: what each stage's arms were added to isolate (bench/README.md),
 # each stage against the one before, and the A/A controls.  A later stage
@@ -223,6 +230,9 @@ COMPARISONS = (
     # And against cuOpt (#157).
     ("stage4", CUOPT_ARM),
     (CUOPT_ARM, "vanilla"),
+    # The same on the common clock (#164).
+    ("stage4", CUOPT_ALIGNED_ARM),
+    (CUOPT_ALIGNED_ARM, "vanilla"),
     *((arm, arm + AA_SUFFIX) for arm in STAGE_ARMS if "-" not in arm),
 )
 # An A/A twin runs at seed + this, so its difference from its arm includes
@@ -935,8 +945,13 @@ def load_instances(path: str) -> list[str]:
         return [n for n in (ln.split("#", 1)[0].strip() for ln in f) if n]
 
 
+def arm_dir(output: str, arm: str) -> str:
+    """Where an arm's runs lie: its own directory, or the one it re-reads."""
+    return os.path.join(output, CUOPT_ARM if arm == CUOPT_ALIGNED_ARM else arm)
+
+
 def log_path(output: str, arm: str, seed: int, name: str) -> str:
-    return os.path.join(output, arm, f"seed{seed}", f"{name}.log")
+    return os.path.join(arm_dir(output, arm), f"seed{seed}", f"{name}.log")
 
 
 def pending(output: str, name: str, seeds: list[int], arms) -> bool:
@@ -1697,10 +1712,14 @@ def parse_race_log(ph: ModuleType, path: str):
     return r
 
 
-# cuOpt's log (26.10.1, `cuopt_cli --log-file`), every time on its solver
-# clock, which starts after the model read as every other arm's does.  A new
-# solution before branch-and-bound or at its root, with its source (CPUFJ,
-# GPUFJ, ArcFlowDP, ...) or none:
+# cuOpt's log (26.10.1, `cuopt_cli --log-file`).  Its times are on its solver
+# clock, which starts right after the version banner is printed, seconds after
+# the model read that starts every other arm's; a solution printed before the
+# banner is on a clock of its own, started between the two.
+CUOPT_BANNER_RE = re.compile(r"^cuOpt version: ", re.MULTILINE)
+CUOPT_READ_RE = re.compile(r"^Read file .* in (\S+) seconds$", re.MULTILINE)
+# A new solution before branch-and-bound or at its root, with its source
+# (CPUFJ, GPUFJ, ArcFlowDP, ...) or none:
 CUOPT_SOLUTION_RE = re.compile(
     r"^New solution from (?:early )?primal heuristics.*?\. Objective (\S+)\."
     r".*\bTime (\S+)$"
@@ -1723,8 +1742,11 @@ CUOPT_BEST_RE = re.compile(
 CUOPT_OPTIMAL_RE = re.compile(r"^Optimal solution found\b", re.MULTILINE)
 
 
-def parse_cuopt_log(ph: ModuleType, path: str):
-    """A cuOpt log as the harness's `SolveResult`.
+def parse_cuopt_log(ph: ModuleType, path: str, offset: float = 0.0):
+    """A cuOpt log as the harness's `SolveResult`, its solver clock's times
+    (every time after the version banner, the solve time included) `offset`
+    seconds later.  A solution printed before the banner stays at its printed
+    time.
 
     cuOpt prints a line per solution any of its parts found, not in time
     order (its sub-MIP lines arrive late) and not always improving, so the
@@ -1742,18 +1764,21 @@ def parse_cuopt_log(ph: ModuleType, path: str):
         die(f"{path}: a maximization, which parse_cuopt_log does not read")
     r = ph.SolveResult()
     found: list[tuple[float, float, float]] = []
+    shift = 0.0
     for line in text.splitlines():
-        if m := CUOPT_SOLUTION_RE.match(line):
-            found.append((float(m[2]), float(m[1]), -math.inf))
+        if CUOPT_BANNER_RE.match(line):
+            shift = offset
+        elif m := CUOPT_SOLUTION_RE.match(line):
+            found.append((float(m[2]) + shift, float(m[1]), -math.inf))
         elif m := CUOPT_BNB_RE.match(line):
             cols = m[2].split()
             z, bound = cols[2:4] if m[1] in CUOPT_NODE_LETTERS else cols[0:2]
-            found.append((float(cols[-1]), float(z), float(bound)))
+            found.append((float(cols[-1]) + shift, float(z), float(bound)))
     for t, z, bound in sorted(found, key=lambda f: f[0]):
         if not r.incumbents or z < r.incumbents[-1].objective:
             r.incumbents.append(ph.Incumbent(t, z, "", 0, bound))
     if m := CUOPT_EXPLORED_RE.search(text):
-        r.solve_time = float(m[1])
+        r.solve_time = float(m[1]) + offset
         optimal = CUOPT_OPTIMAL_RE.search(text)
         r.status = RACE_STATUS["optimal" if optimal else "time limit"]
     if r.incumbents:
@@ -1765,14 +1790,62 @@ def parse_cuopt_log(ph: ModuleType, path: str):
     return r
 
 
+def offset_path(log: str) -> str:
+    """Where `import-cuopt` records a run's clock offset: beside its log."""
+    return log.removesuffix(".log") + ".offset"
+
+
+def cuopt_offsets(runs: list[tuple[str, float]]) -> list[float] | str:
+    """Each run's clock offset, or why the runs give none: the solver clock's
+    zero in seconds after the end of the model read, for each (run directory,
+    process wall seconds).
+
+    Nothing logs it, so it comes from when the run's files were last written.
+    `/usr/bin/time` writes its record as the process ends, so the process
+    started its wall time before that, and the read ended the logged read
+    time later; the solver's clock started the logged solve time before the
+    log's last write.  An upper bound: the log's last write comes after the
+    solver last read its clock, and whatever the process did before the read
+    (loading its libraries, setting up CUDA) counts as after it.
+
+    A copy that did not keep the files' times gives each file the time it was
+    copied.  That shows as a log written after its process ended, as a solver
+    clock started before the read ended, or as runs that overlap, which one
+    GPU's, made one at a time, do not.  A single run so copied may pass.
+    """
+    offsets, spans = [], []
+    for src, wall in runs:
+        log = os.path.join(src, "cuopt.log")
+        with open(log) as f:
+            text = f.read()
+        read, end = CUOPT_READ_RE.search(text), CUOPT_EXPLORED_RE.search(text)
+        if not (read and end and CUOPT_BANNER_RE.search(text)):
+            return f"{log} lacks its read time, version banner or solve time"
+        ended = os.stat(os.path.join(src, "time")).st_mtime
+        written = os.stat(log).st_mtime
+        offset = (written - float(end[1])) - (ended - wall + float(read[1]))
+        # The wall time is logged to 0.01 s.
+        if written > ended + 0.01 or offset < 0:
+            return f"{src}'s file times are not the run's"
+        offsets.append(offset)
+        spans.append((ended - wall, ended, src))
+    spans.sort()
+    for (_, ended, a), (started, _, b) in itertools.pairwise(spans):
+        if started < ended - 0.01:
+            return f"by their file times {a} and {b} ran at once"
+    return offsets
+
+
 def cmd_import_cuopt(args: argparse.Namespace) -> None:
     """`stages.py import-cuopt`: lay a cuOpt run made outside `run` out as a
     tree's `cuopt` arm.  The source holds `<instance>/seed<k>/cuopt.log`, the
     solver's log file, and `<instance>/seed<k>/time`, `/usr/bin/time -v`'s
     record of the process; each log lands where `report` reads it, and the
     record as a CPU record `measure` would write (user + system seconds,
-    wall seconds), so its busy threads read as a HiGHS run's do.  Refuses
-    to overwrite a run already in the tree."""
+    wall seconds), so its busy threads read as a HiGHS run's do.  Each run's
+    clock offset (`cuopt_offsets`) is recorded beside its log, for the
+    `cuopt-aligned` arm; where the runs give none, it says why and records
+    none.  Refuses to overwrite a run already in the tree."""
     output = os.path.abspath(args.output)
     moves = []
     for inst in sorted(os.listdir(args.source)):
@@ -1789,7 +1862,7 @@ def cmd_import_cuopt(args: argparse.Namespace) -> None:
             moves.append((src, log, cpu_path(output, CUOPT_ARM, seed_dir, inst)))
     if not moves:
         die(f"no <instance>/seed<k>/ runs in {args.source}")
-    records = []
+    records, walls = [], []
     for src, log, cpu in moves:
         if not os.path.isfile(os.path.join(src, "cuopt.log")):
             die(f"{src} has no cuopt.log")
@@ -1803,6 +1876,8 @@ def cmd_import_cuopt(args: argparse.Namespace) -> None:
         user = float(fields["User time (seconds)"])
         system = float(fields["System time (seconds)"])
         records.append(f"cpu {user + system:.17g} {wall:.17g}\n")
+        walls.append(wall)
+    offsets = cuopt_offsets([(src, w) for (src, _, _), w in zip(moves, walls)])
     for (src, log, cpu), record in zip(moves, records):
         os.makedirs(os.path.dirname(log), exist_ok=True)
         shutil.copyfile(os.path.join(src, "cuopt.log"), log)
@@ -1810,6 +1885,16 @@ def cmd_import_cuopt(args: argparse.Namespace) -> None:
         with open(cpu, "w") as f:
             f.write(record)
     print(f"imported {len(moves)} cuOpt runs into {output}/{CUOPT_ARM}")
+    if isinstance(offsets, str):
+        print(f"no clock offsets recorded, so no {CUOPT_ALIGNED_ARM} arm: {offsets}")
+        return
+    for (_, log, _), offset in zip(moves, offsets):
+        with open(offset_path(log), "w") as f:
+            f.write(f"offset {offset:.3f}\n")
+    print(
+        f"clock offsets: {min(offsets):.2f} to {max(offsets):.2f} s,"
+        f" median {median(offsets):.2f} s"
+    )
 
 
 def clip_late_runs(
@@ -1836,14 +1921,19 @@ def clip_late_runs(
     Returns (arm, seed, instance, returned at) for each run of the `shown`
     instances that returned past `ran_at`, the limit the tree ran at, and its
     grace: a run that was late, whatever `tl` cuts.  Without a manifest
-    `ran_at` is None, the limit unknown, and nothing is listed.
+    `ran_at` is None, the limit unknown, and nothing is listed.  Nor is a
+    `cuopt-aligned` run: its offset, not a late return, is past the limit.
     """
     grace = ph.MIPFEAS_LIMIT_GRACE_S
     late = []
     for arm, seeds in sorted(results.items()):
         for seed, runs in sorted(seeds.items()):
             for inst, r in sorted(runs.items()):
-                late_run = ran_at is not None and r.solve_time > ran_at + grace
+                late_run = (
+                    ran_at is not None
+                    and arm != CUOPT_ALIGNED_ARM
+                    and r.solve_time > ran_at + grace
+                )
                 if late_run and inst in shown:
                     late.append((arm, seed, inst, r.solve_time))
                 if r.solve_time <= tl + grace:
@@ -1982,7 +2072,9 @@ def cpu_path(output: str, arm: str, seed: int | str, name: str) -> str:
     """Where `run` records a HiGHS run's CPU and wall time: beside the
     harness, not in its log, which the harness owns."""
     seed_dir = seed if isinstance(seed, str) else f"seed{seed}"
-    return os.path.join(output, "_harness", "cpu", arm, seed_dir, f"{name}.txt")
+    return os.path.join(
+        arm_dir(os.path.join(output, "_harness", "cpu"), arm), seed_dir, f"{name}.txt"
+    )
 
 
 def highs_cpu(path: str) -> tuple[float, None] | None:
@@ -2006,7 +2098,7 @@ def declared_busy(records: dict, arm: str) -> str:
     is 1 or absent, its `heuristic_threads` N or absent.  Today's record
     always carries `heuristic_threads` 0, so one without it is from 1.15.1."""
     rec = records.get(arm)
-    if arm == CUOPT_ARM:
+    if arm in CUOPT_ARMS:
         # Run outside `run`, so no record declares it (`?`): its threads are
         # on its command line, its busy threads measured.
         return "?"
@@ -2032,7 +2124,7 @@ def declared_gpu(records: dict, arm: str) -> str | None:
     `all` (mip-heuristics' GPU defaults, #145), `cuopt` always, `vanilla`
     and `scip` never; None for an `all` record from before #145, which names
     no device."""
-    if arm == CUOPT_ARM:
+    if arm in CUOPT_ARMS:
         return "GPU"
     rec = records.get(arm) or {}
     if arm in RACE_ARMS or (arm == "all" and "gpu" in rec):
@@ -2073,13 +2165,19 @@ def load_race_results(
     lays them out; a `scip` run scored as returned unless `as_returned` is
     off."""
     out: dict[int, dict] = {}
-    arm_dir = os.path.join(output, arm)
-    parse = parse_cuopt_log if arm == CUOPT_ARM else parse_race_log
-    for seed_dir in sorted(os.listdir(arm_dir)):
+    runs_dir = arm_dir(output, arm)
+
+    def parse(ph: ModuleType, log: str):
+        if arm == CUOPT_ALIGNED_ARM:
+            with open(offset_path(log)) as f:
+                return parse_cuopt_log(ph, log, float(f.read().split()[1]))
+        return (parse_cuopt_log if arm == CUOPT_ARM else parse_race_log)(ph, log)
+
+    for seed_dir in sorted(os.listdir(runs_dir)):
         if not seed_dir.startswith("seed"):
             continue
         seed = int(seed_dir.removeprefix("seed"))
-        logs = os.path.join(arm_dir, seed_dir)
+        logs = os.path.join(runs_dir, seed_dir)
         out[seed] = {
             f.removesuffix(".log"): parse(ph, os.path.join(logs, f))
             for f in sorted(os.listdir(logs))
@@ -2089,6 +2187,21 @@ def load_race_results(
             for f, r in out[seed].items():
                 scip_as_returned(ph, r, os.path.join(logs, f"{f}.log"))
     return out
+
+
+def has_arm(output: str, arm: str) -> bool:
+    """Whether the tree has an arm's runs; `cuopt-aligned`'s are `cuopt`'s,
+    once every one of them has a clock offset."""
+    runs_dir = arm_dir(output, arm)
+    return os.path.isdir(runs_dir) and (
+        arm != CUOPT_ALIGNED_ARM
+        or all(
+            os.path.isfile(offset_path(os.path.join(d, f)))
+            for d, _, files in os.walk(runs_dir)
+            for f in files
+            if f.endswith(".log")
+        )
+    )
 
 
 def scip_as_returned(ph: ModuleType, r, path: str) -> None:
@@ -2338,7 +2451,7 @@ def measure_busy(
 ) -> tuple[float, float | None] | None:
     """One run's measured busy threads (`race_cpu` or `highs_cpu`), None
     without a log or a CPU record."""
-    log = os.path.join(output, a, seed_dir, f"{i}.log")
+    log = os.path.join(arm_dir(output, a), seed_dir, f"{i}.log")
     if not os.path.isfile(log):
         return None
     if a in RACE_ARMS:
@@ -2359,7 +2472,7 @@ def print_busy(
 
     rows, unmeasured = [], []
     for a in arms:
-        for seed_dir in sorted(os.listdir(os.path.join(output, a))):
+        for seed_dir in sorted(os.listdir(arm_dir(output, a))):
             if not seed_dir.startswith("seed"):
                 continue
             found = [
@@ -2372,7 +2485,7 @@ def print_busy(
             # In a tree `run` made, a HiGHS run with a log and no CPU record:
             # one run before it measured them.
             missing = measured and sum(
-                os.path.isfile(os.path.join(output, a, seed_dir, f"{i}.log"))
+                os.path.isfile(os.path.join(arm_dir(output, a), seed_dir, f"{i}.log"))
                 and highs_cpu(cpu_path(output, a, seed_dir, i)) is None
                 for i in instances
                 if a not in RACE_ARMS
@@ -2697,8 +2810,8 @@ def cmd_report(args: argparse.Namespace) -> None:
     output = os.path.abspath(args.output)
     resolve_defaults(args, output)
     bench = harness_bench(output, args.build_dir)
-    arms = args.arms or [a for a in ARMS if os.path.isdir(os.path.join(output, a))]
-    absent = [a for a in arms if not os.path.isdir(os.path.join(output, a))]
+    arms = args.arms or [a for a in ARMS if has_arm(output, a)]
+    absent = [a for a in arms if not has_arm(output, a)]
     if absent:
         die(f"no runs of {' '.join(absent)} in {output}")
     if not arms:
@@ -2739,13 +2852,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         )
     instances = ar.get_common_instances(results, arms)
     # Read before any run is cut, and the scip arm as recorded.
-    traces = trace_rows(
-        {
-            a: load_race_results(ph, output, a, False) if a == SCIP_ARM else results[a]
-            for a in arms
-        },
-        instances,
-    )
+    recorded = {
+        a: load_race_results(ph, output, a, False) if a == SCIP_ARM else results[a]
+        for a in arms
+    }
+    aligned = recorded.pop(CUOPT_ALIGNED_ARM, None)
+    traces = trace_rows(recorded, instances)
+    # The same rows with the `cuopt` arm's on the common clock.
+    aligned_traces = aligned and trace_rows(recorded | {CUOPT_ARM: aligned}, instances)
     # Late against the limit the tree ran at, which a report at a shorter
     # `tl` does not change; every run is still read cut at `tl`.
     ran_at = (read_manifest(output) or {}).get("time_limit")
@@ -2910,6 +3024,13 @@ def cmd_report(args: argparse.Namespace) -> None:
         w.writeheader()
         w.writerows(traces)
     print(f"traces: {traces_path}")
+    if aligned_traces:
+        stem, ext = os.path.splitext(traces_path)
+        with open(f"{stem}-aligned{ext}", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=TRACE_FIELDS)
+            w.writeheader()
+            w.writerows(aligned_traces)
+        print(f"traces, {CUOPT_ARM} on the common clock: {stem}-aligned{ext}")
 
 
 # The per-run traces' columns: `event` is `incumbent` for each new solution and
