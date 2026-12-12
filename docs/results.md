@@ -25,8 +25,8 @@ integral of stock HiGHS in mip-heuristics' 600 s run.
   incumbents are the new solutions its log reports, from its heuristics
   (GPU ones included) and its tree search. It has two rows, two readings of
   the same solves: cuOpt, at the times the log prints, and cuOpt, common
-  clock, with them moved onto the other solvers' clock (see
-  [Known issues](#known-issues)).
+  clock, with them moved onto the other solvers' clock, but for those printed
+  during its start-up (see [Known issues](#known-issues)).
 - **Metric:** the primal integral of each run over its first 600 s, as
   `mipfeas` defines it (see [Problem](index.md#problem)); each ratio is the
   race's over the other solver's, paired by instance: the geometric mean of
@@ -125,10 +125,11 @@ anything about `mipfeas` as a whole.
   it at its printed time, as if that clock started when the model is read:
   the reading most favourable to cuOpt.
 - cuOpt's printed times are close to those of `mipfeas`'s own cuOpt 26.10
-  traces, though not on the same clock: a run typically differs by hundredths
-  of a second, and by a few seconds at most. So the cuOpt row is timed nearly
-  as the benchmark times cuOpt, and the common clock row as the other solvers
-  here are.
+  traces, though not on the same clock: the median difference within a run is
+  hundredths of a second on most instances and a few seconds at most, while
+  single solutions can differ by more. So the cuOpt row is timed nearly as
+  the benchmark times cuOpt, and the common clock row as the other solvers
+  here are, but for the solutions of the point above.
 - cuOpt's log prints objectives to 7 significant digits, so its objectives
   are known to about 5e-7, relative, and one that close to the reference
   objective counts as optimal found.
