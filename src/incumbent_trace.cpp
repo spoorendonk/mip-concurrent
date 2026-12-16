@@ -2,11 +2,13 @@
 
 #include "exchange_pool.h"
 #include "original_model.h"
+#include "solution_files.h"
 
 #include <chrono>
 #include <cstddef>
 #include <exception>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -24,12 +26,16 @@ constexpr std::size_t kReservedEntries = 256;
 }  // namespace
 
 IncumbentTrace::IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start,
-                               OnRecord on_record)
-    : sense_(static_cast<double>(sense)), start_(start), on_record_(std::move(on_record)) {
+                               OnRecord on_record, SolutionFiles* files)
+    : sense_(static_cast<double>(sense)),
+      start_(start),
+      on_record_(std::move(on_record)),
+      files_(files) {
     entries_.reserve(kReservedEntries);
 }
 
-void IncumbentTrace::append_locked(std::size_t worker, double objective, char source) {
+void IncumbentTrace::append_locked(std::size_t worker, double objective, char source,
+                                   std::shared_ptr<const std::vector<double>> solution) {
     if (!entries_.empty() && !(key(objective) < tightened(key(entries_.back().objective)))) {
         return;
     }
@@ -37,6 +43,9 @@ void IncumbentTrace::append_locked(std::size_t worker, double objective, char so
     entries_.push_back(
         {.time_s = time_s, .objective = objective, .worker = worker, .source = source});
     notify(entries_.back());
+    if (files_ != nullptr && solution) {
+        files_->post(entries_.size(), entries_.back(), std::move(solution));
+    }
 }
 
 void IncumbentTrace::notify(const Incumbent& entry) const {
@@ -52,9 +61,10 @@ void IncumbentTrace::notify(const Incumbent& entry) const {
     }
 }
 
-void IncumbentTrace::record(std::size_t worker, double objective, char source) {
+void IncumbentTrace::record(std::size_t worker, double objective, char source,
+                            std::shared_ptr<const std::vector<double>> solution) {
     const std::scoped_lock lock(mutex_);
-    append_locked(worker, objective, source);
+    append_locked(worker, objective, source, std::move(solution));
 }
 
 std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
@@ -68,7 +78,7 @@ std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
 std::vector<Incumbent> IncumbentTrace::finish(double objective, std::optional<std::size_t> winner) {
     const std::scoped_lock lock(mutex_);
     if (winner) {
-        append_locked(*winner, objective, kUnknownSource);
+        append_locked(*winner, objective, kUnknownSource, {});
     }
     return std::move(entries_);
 }

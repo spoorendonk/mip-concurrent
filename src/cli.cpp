@@ -215,6 +215,10 @@ std::expected<void, std::string> set_option(CliArgs& cli, std::string_view arg,
         cli.config_path = value;
     } else if (arg == "--log-dir") {
         cli.log_dir = value;
+    } else if (arg == "--solution-file") {
+        cli.solution_file = value;
+    } else if (arg == "--solution-dir") {
+        cli.solution_dir = value;
     } else if (arg == "--import-tries") {
         return set_count(cli.import_tries, arg, value, 0);
     } else {

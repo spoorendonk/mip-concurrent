@@ -15,9 +15,11 @@
 #include "least_violated.h"
 #include "live_table.h"
 #include "lns.h"
+#include "lp_data/HighsModelUtils.h"
 #include "original_model.h"
 #include "race_board.h"
 #include "rng.h"
+#include "solution_files.h"
 
 #include <algorithm>
 #include <array>
@@ -176,8 +178,14 @@ void start_callbacks(Highs& highs, std::optional<ExchangeSide>& exchange, RaceBo
             if (exchange) {
                 exchange->publish(*data_out);
             } else if (trace != nullptr) {
+                // HiGHS's incumbent in the original model's space, unchecked
+                // (see `RaceResult::trace`); copied only for the files.
+                std::shared_ptr<const std::vector<double>> solution;
+                if (trace->keeps_solutions()) {
+                    solution = std::make_shared<const std::vector<double>>(data_out->mip_solution);
+                }
                 trace->record(static_cast<std::size_t>(worker), data_out->objective_function_value,
-                              incumbent_source(*data_out));
+                              incumbent_source(*data_out), std::move(solution));
             }
         }
         if (board != nullptr) {
@@ -658,12 +666,74 @@ double loosest_of(std::span<const double> tolerances) {
 // to the entry's finder.  The last entry can also be better than the
 // reported objective by more: without exchange, a worker's incumbent is
 // traced before the race checks it, and the check may refuse it.
-void close_trace(RaceResult& result, IncumbentTrace& trace) {
+// `files`, when set, gets the reported solution as its last file, from the
+// worker that reported it.
+void close_trace(RaceResult& result, IncumbentTrace& trace, SolutionFiles* files) {
     result.trace = trace.finish(result.objective, result.winner);
+    if (files != nullptr && result.winner && !result.trace.empty()) {
+        files->post_reported(result.trace.back().time_s, result.objective, *result.winner,
+                             result.solution);
+    }
     if (result.winner && !result.trace.empty() &&
         std::abs(result.trace.back().objective - result.objective) <=
             kImportMargin * std::max(1.0, std::abs(result.objective))) {
         result.winner = result.trace.back().worker;
+    }
+}
+
+// HiGHS's text for the model status that stands for `status`, a solution
+// file's second line.
+std::string highs_status_text(RaceStatus status) {
+    switch (status) {
+        case RaceStatus::kOptimal:
+            return utilModelStatusToString(HighsModelStatus::kOptimal);
+        case RaceStatus::kInfeasible:
+            return utilModelStatusToString(HighsModelStatus::kInfeasible);
+        case RaceStatus::kUnbounded:
+            return utilModelStatusToString(HighsModelStatus::kUnbounded);
+        case RaceStatus::kUnboundedOrInfeasible:
+            return utilModelStatusToString(HighsModelStatus::kUnboundedOrInfeasible);
+        case RaceStatus::kTimeLimit:
+            return utilModelStatusToString(HighsModelStatus::kTimeLimit);
+        case RaceStatus::kInterrupted:
+            return utilModelStatusToString(HighsModelStatus::kInterrupt);
+        case RaceStatus::kError:
+            return utilModelStatusToString(HighsModelStatus::kSolveError);
+    }
+    return utilModelStatusToString(HighsModelStatus::kUnknown);
+}
+
+// `output.dir`'s writer, started at the race's `start`; null without one.
+std::unique_ptr<SolutionFiles> solution_files_for(const SolutionOutput& output,
+                                                  const OriginalModel& original,
+                                                  const SolutionNames& names) {
+    if (output.dir.empty()) {
+        return nullptr;
+    }
+    return std::make_unique<SolutionFiles>(output.dir, original, names);
+}
+
+// Writes the race's last solution files once its result is final: waits for
+// `files` (null: no `--solution-dir`), then writes the reported solution to
+// `output.file`, each failure a line of `result.solution_file_errors`.
+void write_solutions(RaceResult& result, SolutionFiles* files, const SolutionOutput& output,
+                     const OriginalModel& original, const SolutionNames& names) {
+    if (files != nullptr) {
+        if (auto failed = files->finish()) {
+            result.solution_file_errors.push_back(std::move(*failed));
+        }
+    }
+    if (!output.file.empty()) {
+        const std::string status = highs_status_text(result.status);
+        auto written = write_solution_file(output.file, original, names, result.solution,
+                                           {.status = status,
+                                            .comment = {},
+                                            .objective = result.objective,
+                                            .dual_bound = result.dual_bound,
+                                            .gap = result.gap});
+        if (!written) {
+            result.solution_file_errors.push_back(std::move(written.error()));
+        }
     }
 }
 
@@ -777,7 +847,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
                       double time_limit_s, std::stop_source stop, bool exchange, GapLimits gaps,
                       BoundSharing bound_sharing, const HeuristicSettings& settings,
                       DualConfinement confinement, IncumbentTrace::OnRecord on_incumbent,
-                      LiveTable* live) {
+                      LiveTable* live, const SolutionOutput& output) {
     using Clock = std::chrono::steady_clock;
     // The race's clock: the deadline every worker's own HiGHS limit counts
     // down to, and the origin of the trace's times.
@@ -804,11 +874,15 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
         throw std::invalid_argument(std::format("cannot race this model: {}", made.error()));
     }
     const OriginalModel original = std::move(*made);
-    // The trace, the pool and the board, owned here for the race's duration,
-    // the trace declared first so it outlives the pool that writes to it.
-    // The board counts the MIP workers only: a heuristic worker proves
-    // nothing and returns only on the race's stop.
-    IncumbentTrace trace(original.sense, start, std::move(on_incumbent));
+    // The solution files, the trace, the pool and the board, owned here for
+    // the race's duration, each declared before what writes to it: the files
+    // before the trace, the trace before the pool.  The board counts the MIP
+    // workers only: a heuristic worker proves nothing and returns only on the
+    // race's stop.
+    const SolutionNames names{.columns = model.col_names_, .rows = model.row_names_};
+    const std::unique_ptr<SolutionFiles> files = solution_files_for(output, original, names);
+    SolutionFiles* const solution_files = files.get();
+    IncumbentTrace trace(original.sense, start, std::move(on_incumbent), solution_files);
     std::optional<ExchangePool> pool;
     if (exchange) {
         pool.emplace(original, kExchangeCapacity, &trace);
@@ -901,7 +975,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     }
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
     report_root_lp_race(side_race, start, result);
-    close_trace(result, trace);
+    close_trace(result, trace, solution_files);
     if (live != nullptr) {
         // What came since the last tick, and the entry `finish` may add.
         live->incumbents(std::span(result.trace).subspan(live->rows()), board.best_dual(),
@@ -917,6 +991,8 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     result.run_time_s = std::chrono::duration<double>(Clock::now() - start).count();
     result.setup_time_s = setup_time_s;
     result.start = start;
+    // After the result's time: what the files take is not the race's.
+    write_solutions(result, solution_files, output, original, names);
     return result;
 }
 

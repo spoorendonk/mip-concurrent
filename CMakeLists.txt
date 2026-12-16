@@ -401,6 +401,8 @@ add_library(mip_concurrent STATIC
     src/race.h
     src/race_board.cpp
     src/race_board.h
+    src/solution_files.cpp
+    src/solution_files.h
     src/version.h
 )
 target_include_directories(mip_concurrent PUBLIC
@@ -608,6 +610,7 @@ add_executable(mip_concurrent_tests
     tests/test_portfolio.cpp
     tests/test_race.cpp
     tests/test_race_board.cpp
+    tests/test_solution_files.cpp
     tests/test_version.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

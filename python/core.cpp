@@ -227,6 +227,8 @@ const std::vector<Keyword>& keywords() {
                       }),
         text_keyword("config", [](Options& o) -> std::string& { return o.config_path; }),
         text_keyword("log_dir", [](Options& o) -> std::string& { return o.log_dir; }),
+        text_keyword("solution_file", [](Options& o) -> std::string& { return o.solution_file; }),
+        text_keyword("solution_dir", [](Options& o) -> std::string& { return o.solution_dir; }),
         number_keyword("mip_rel_gap", [](Options& o) -> double& { return o.gaps.relative; }),
         number_keyword("mip_abs_gap", [](Options& o) -> double& { return o.gaps.absolute; }),
         switch_keyword("no_heuristics", [](Reading& r) { r.options.no_heuristics = true; }),

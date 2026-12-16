@@ -31,6 +31,9 @@ pip install git+https://github.com/spoorendonk/mip-concurrent
 # Write each worker's HiGHS log.
 ./build/mip-concurrent model.mps --log-dir logs
 
+# Write the reported solution, and each incumbent to a file of its own.
+./build/mip-concurrent model.mps --solution-file model.sol --solution-dir sols
+
 # A portfolio of your own: [seat] sections of HiGHS options.
 ./build/mip-concurrent model.mps --config portfolio.txt
 

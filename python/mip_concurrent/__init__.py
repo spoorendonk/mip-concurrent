@@ -152,7 +152,8 @@ def solve(
     leaves it out (the default stays), and any other value is the flag's
     value: a number, a path or text, as the flag takes (``lns_time_limit=3``
     is ``--lns-time-limit 3``, ``log_dir="logs"`` writes each worker's log
-    there).
+    there, ``solution_file="x.sol"`` the reported solution and
+    ``solution_dir="sols"`` a file per incumbent).
 
     ``on_incumbent``, when given, is called with each :class:`Incumbent` of
     the trace, in order, on the calling thread, about a tenth of a second
@@ -166,10 +167,11 @@ def solve(
         TypeError: a ``model`` that is neither a path nor such an object,
             or an ``on_incumbent`` that is not callable.
         ValueError: an option the executable refuses (its exit status 2).
-        RuntimeError: a model, config or log directory that cannot be used
-            (a model the object cannot write, or writes with a column's
-            integrality changed, included), or a race whose every
-            HiGHS worker failed before its time limit (its exit status 1).
+        RuntimeError: a model, config, log directory, solution file or
+            solution directory that cannot be used (a model the object
+            cannot write, or writes with a column's integrality changed,
+            included), or a race whose every HiGHS worker failed before
+            its time limit (its exit status 1).
     """
     options: dict[str, object] = {
         "seed": seed,

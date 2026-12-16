@@ -124,9 +124,10 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
                                    char source) {
     const double k = key(objective);
     // The entry is built here, unlocked, so `try_add` holds the pool lock
-    // for a pointer insert; `x` was checked before, unlocked too.
-    const SolutionPool::AddResult added =
-        pool_->try_add(k, std::make_shared<const std::vector<double>>(x), worker);
+    // for a pointer insert; `x` was checked before, unlocked too.  The
+    // trace's solution files share the vector the pool admitted.
+    auto solution = std::make_shared<const std::vector<double>>(x);
+    const SolutionPool::AddResult added = pool_->try_add(k, solution, worker);
     if (!added.accepted) {
         return PublishResult::kNotAdmitted;
     }
@@ -147,7 +148,7 @@ PublishResult ExchangePool::insert(int worker, double objective, const std::vect
     lower_to(best_key_, k);
     const bool new_best = added.improved_best;
     if (new_best && trace_ != nullptr) {
-        trace_->record(static_cast<std::size_t>(worker), objective, source);
+        trace_->record(static_cast<std::size_t>(worker), objective, source, std::move(solution));
     }
     // After the insertion and the fast lane, so a consumer that sees this
     // version sees both.

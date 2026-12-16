@@ -146,6 +146,12 @@ struct Options {
     // `--log-dir`: the directory each HiGHS and LNS worker writes its log
     // to; empty writes none.
     std::string log_dir;
+    // `--solution-file`: the file the reported solution is written to once
+    // the race is over; empty writes none.
+    std::string solution_file;
+    // `--solution-dir`: the directory each new incumbent is written to, a
+    // file each; empty writes none.
+    std::string solution_dir;
     // `--mip-rel-gap`, `--mip-abs-gap`.
     GapLimits gaps;
     // The LNS, LocalMIP and FJ workers' tunables and the side root LP race.

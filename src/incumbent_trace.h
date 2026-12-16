@@ -10,11 +10,14 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 
 namespace mip_concurrent {
+
+class SolutionFiles;
 
 // Shared state.  Owned by the race driver, which outlives every worker
 // thread.  Written by whichever thread improves the race's best objective:
@@ -32,14 +35,18 @@ namespace mip_concurrent {
 // set, is called with each entry right after its append, under the same
 // lock, so it sees the entries in the trace's order (`Callbacks::on_incumbent`
 // is the caller's contract); it is set at construction and only read after.
+// `files_`, when set, is handed each entry's solution under the same lock, so
+// its files are numbered and queued in the trace's order (`SolutionFiles`).
 class IncumbentTrace {
 public:
     using Clock = std::chrono::steady_clock;
     using OnRecord = std::function<void(const Incumbent&)>;
 
     // `start` is the race's start, which every entry's time counts from.
-    // `on_record`, when set, is called with each entry the trace keeps.
-    IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start, OnRecord on_record = {});
+    // `on_record`, when set, is called with each entry the trace keeps;
+    // `files`, when set, outlives this and is posted each entry's solution.
+    IncumbentTrace(OriginalModel::Sense sense, Clock::time_point start, OnRecord on_record = {},
+                   SolutionFiles* files = nullptr);
 
     IncumbentTrace(const IncumbentTrace&) = delete;
     IncumbentTrace& operator=(const IncumbentTrace&) = delete;
@@ -48,8 +55,15 @@ public:
     // (`Incumbent::source`), if it beats the last entry in
     // the model's sense by more than `kImportMargin`: one within it is the
     // last entry found again, whose time and finder the trace keeps.
+    // `solution`, the vector of `objective` in the original model's space,
+    // goes to the solution files with the entry; one without it gets no file.
     // Thread-safe.
-    void record(std::size_t worker, double objective, char source = kUnknownSource);
+    void record(std::size_t worker, double objective, char source = kUnknownSource,
+                std::shared_ptr<const std::vector<double>> solution = {});
+
+    // Whether `record` hands its solutions to files: a caller holding only a
+    // pointer to its vector need copy it otherwise.
+    [[nodiscard]] bool keeps_solutions() const { return files_ != nullptr; }
 
     // Copies of the entries from the `first`-th on, so far; empty when there
     // are none.  Thread-safe.  An entry's time is read under the lock this
@@ -64,15 +78,18 @@ public:
     // ranked, a pool refusal or a solution HiGHS never passed through its
     // callback, so its source is unknown, and the trace's last entry is the
     // reported objective, up to the margin, in every other case.  Without a winner nothing is
-    // appended.
+    // appended.  It gets no file: the driver posts the reported solution to
+    // the files itself (`SolutionFiles::post_reported`).
     [[nodiscard]] std::vector<Incumbent> finish(double objective,
                                                 std::optional<std::size_t> winner);
 
 private:
     // Minimisation form, so lower is better in either sense.
     [[nodiscard]] double key(double objective) const { return sense_ * objective; }
-    // Appends under `mutex_`, which the caller holds, then `notify`.
-    void append_locked(std::size_t worker, double objective, char source);
+    // Appends under `mutex_`, which the caller holds, then `notify` and
+    // posts `solution` to `files_`.
+    void append_locked(std::size_t worker, double objective, char source,
+                       std::shared_ptr<const std::vector<double>> solution);
     // Calls `on_record_` with `entry`; a throwing callback terminates rather
     // than unwinding through a worker's publish.
     void notify(const Incumbent& entry) const;
@@ -80,6 +97,7 @@ private:
     const double sense_;
     const Clock::time_point start_;
     const OnRecord on_record_;
+    SolutionFiles* const files_;
     mutable std::mutex mutex_;
     std::vector<Incumbent> entries_;
 };

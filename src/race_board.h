@@ -237,6 +237,9 @@ struct RaceResult {
     bool root_lp_race = false;
     std::string root_lp_race_winner;
     std::optional<double> root_lp_race_s;
+    // Why a solution file (`SolutionOutput`) could not be written, one line
+    // per failure; empty when every one was.  Filled by the race driver.
+    std::vector<std::string> solution_file_errors;
 };
 
 // The race's result once every worker has returned and reported to

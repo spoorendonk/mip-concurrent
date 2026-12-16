@@ -52,11 +52,15 @@ def test_switches_become_flags(tmp_path: Path) -> None:
         time_limit=10,
         no_exchange=True,
         log_dir=tmp_path,
+        solution_file=tmp_path / "final.sol",
+        solution_dir=tmp_path / "sols",
         dfs_seats=False,
     )
     assert result.status == "optimal"
     assert sum(row.imported for row in result.workers) == 0
     assert (tmp_path / "worker_0.log").stat().st_size > 0
+    assert (tmp_path / "final.sol").read_text().splitlines()[1] == "Optimal"
+    assert (tmp_path / "sols" / "sol-0001.sol").stat().st_size > 0
 
 
 def test_infeasible_has_no_solution(tmp_path: Path) -> None:

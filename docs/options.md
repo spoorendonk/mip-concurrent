@@ -16,6 +16,7 @@ default, a CPU quota (`--cpus`) does not.
 ```text
 usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                       [--seat-threads k] [--memory-limit mb] [--config file] [--log-dir dir]
+                      [--solution-file file] [--solution-dir dir]
                       [--mip-rel-gap g] [--mip-abs-gap g] [--no-heuristics]
                       [--early-fj]
                       [--no-exchange] [--no-solution-exchange] [--no-bound-sharing]
@@ -58,6 +59,26 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                   its HiGHS seats; a file without sections overrides every
                   built-in HiGHS seat with its options
   --log-dir dir   write worker i's log to dir/worker_<i>.log (default: no logs)
+  --solution-file file
+                  write the race's reported solution to file once the race is
+                  over, in HiGHS's raw solution style (HiGHS reads it back with
+                  its read_solution_file), over the model's own columns, with
+                  HiGHS's "None" without a solution; it replaces a file there
+                  (default: none)
+  --solution-dir dir
+                  write each new incumbent, as the table's rows have them, to
+                  dir/sol-<n>.sol, n from 0001, in the same style, its third
+                  line '# sequence=n time_s=t worker=w source=c', the time in
+                  seconds since the race started, and its Objective line the
+                  table's objective; the last file is the reported solution,
+                  one more, of the last row's time, when the race reports
+                  another vector of the last row's objective.
+                  A thread of its own writes them in order once the race has
+                  recorded each, so a file's date trails its time by its own
+                  write and those of the files queued before it: milliseconds
+                  for a small model, more for one with millions of columns.
+                  Made if missing; one already holding sol-*.sol files is
+                  refused (default: none)
   --mip-rel-gap g race-wide relative optimality gap, as HiGHS's option
                   (default: 1e-4); a config may not set it per seat
   --mip-abs-gap g race-wide absolute optimality gap (default: 1e-6)

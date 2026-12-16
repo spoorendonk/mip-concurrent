@@ -9,6 +9,7 @@
 #include "lp_data/HighsLp.h"
 #include "original_model.h"
 #include "portfolio.h"
+#include "solution_files.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -157,6 +158,38 @@ ModelSummary summary(const HighsLp& model) {
                                                          : OriginalModel::Sense::kMaximize};
 }
 
+// Readies `--solution-dir` and `--solution-file` before the race, so a path
+// that cannot take them fails at once rather than after a long solve:
+// creates the directory, refuses one that holds an earlier race's files
+// (their numbers would mix with this race's), and probes the first file
+// the writer would create in it, and the file's own (`probe_solution_file`).
+// A directory it created stays when this or a later setup step fails, as
+// `--log-dir`'s does.
+std::expected<void, std::string> prepare_solution_output(const Options& options) {
+    if (!options.solution_dir.empty()) {
+        const std::filesystem::path dir = options.solution_dir;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            return std::unexpected(std::format("cannot create solution directory '{}': {}",
+                                               options.solution_dir, ec.message()));
+        }
+        if (holds_solution_files(dir)) {
+            return std::unexpected(
+                std::format("solution directory '{}' already holds sol-*.sol files: give one "
+                            "without them",
+                            options.solution_dir));
+        }
+        if (auto probed = probe_solution_file(dir / solution_file_name(1)); !probed) {
+            return probed;
+        }
+    }
+    if (!options.solution_file.empty()) {
+        return probe_solution_file(options.solution_file);
+    }
+    return {};
+}
+
 }  // namespace
 
 std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options options,
@@ -188,6 +221,9 @@ std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options 
             return std::unexpected(
                 std::format("cannot create log directory '{}': {}", options.log_dir, ec.message()));
         }
+    }
+    if (auto output = prepare_solution_output(options); !output) {
+        return std::unexpected(std::move(output.error()));
     }
     // `auto` settled on the model, so the memory guard and the core warning
     // count the side race only where it would start.
@@ -225,7 +261,11 @@ std::expected<SolvedRace, std::string> solve_race(const HighsLp& model, Options 
         RaceResult race =
             race_highs(model, *configs, options.time_limit_s, race_stop,
                        /*exchange=*/true, options.gaps, options.bound_sharing, options.heuristics,
-                       options.dual_confinement, callbacks.on_incumbent, live);
+                       options.dual_confinement, callbacks.on_incumbent, live,
+                       {.file = options.solution_file, .dir = options.solution_dir});
+        for (const std::string& error : race.solution_file_errors) {
+            log(callbacks, std::format("mip-concurrent: warning: {}", error));
+        }
         return SolvedRace{.race = std::move(race), .configs = std::move(*configs)};
     } catch (const std::invalid_argument& refused) {
         // A model whose columns the race cannot check solutions over.
