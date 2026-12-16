@@ -17,6 +17,9 @@ date-released: 2026-12-16
 doi: 10.5281/zenodo.25057945
 identifiers:
   - type: doi
+    value: 10.5281/zenodo.25301428
+    description: "Version DOI of v0.1.1."
+  - type: doi
     value: 10.5281/zenodo.25057946
     description: "Version DOI of v0.1.0."
 keywords:
