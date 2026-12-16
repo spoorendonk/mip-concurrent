@@ -71,7 +71,7 @@ hooks):
 include(FetchContent)
 FetchContent_Declare(mip_concurrent
     GIT_REPOSITORY https://github.com/spoorendonk/mip-concurrent.git
-    GIT_TAG v0.1.0
+    GIT_TAG v0.1.1
     GIT_SHALLOW ON)
 FetchContent_MakeAvailable(mip_concurrent)
 

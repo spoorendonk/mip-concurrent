@@ -10,8 +10,8 @@ abstract: "A concurrent mixed-integer programming solver: diversified HiGHS solv
 repository-code: "https://github.com/spoorendonk/mip-concurrent"
 url: "https://spoorendonk.dk/mip-concurrent/"
 license: MIT
-version: 0.1.0
-date-released: 2026-12-10
+version: 0.1.1
+date-released: 2026-12-16
 # doi: the Zenodo concept DOI, which always resolves to the latest version;
 # each release's version DOI goes in identifiers, newest first.
 doi: 10.5281/zenodo.25057945

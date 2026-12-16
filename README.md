@@ -121,7 +121,7 @@ Cite the paper for the design and this repository for the code. GitHub's *Cite t
   title     = {mip-concurrent},
   author    = {Spoorendonk, Simon},
   year      = {2026},
-  version   = {0.1.0},
+  version   = {0.1.1},
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.25057945},
   url       = {https://doi.org/10.5281/zenodo.25057945}
