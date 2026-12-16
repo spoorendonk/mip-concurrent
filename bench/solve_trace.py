@@ -2,7 +2,8 @@
 """A mip-concurrent log as a GAMS solve trace, the file the mipfeas benchmark
 scores a solver from.
 
-    mip-concurrent <model> --time-limit <s> --mip-rel-gap <gap> --threads <n> > <log>
+    mip-concurrent <model> --time-limit <s> --mip-rel-gap <rel-gap> --mip-abs-gap <abs-gap> \\
+        --threads <n> > <log>
     solve_trace.py <log> <trc>
 
 One file on the standard library alone, importing nothing of this project, so

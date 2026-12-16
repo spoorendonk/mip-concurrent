@@ -304,16 +304,17 @@ The driver writes the command line, the race's output and any stderr to `<arm>/s
 
 ## The benchmark's solve trace
 
-The [mipfeas benchmark](https://www.gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/) ([results](https://plato.asu.edu/ftp/mipfeas.html)) scores every solver from a GAMS [solve trace file](https://www.gams.com/latest/docs/UG_SolverUsage.html#ADVANCED_USAGE_SOLVETRACE). [`solve_trace.py`](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/solve_trace.py) writes one from a saved log of `mip-concurrent`. It is one file on the Python standard library that imports nothing of this project, so the benchmark can carry a copy. One run of the benchmark, its limit, gap and threads the benchmark's to set:
+The [mipfeas benchmark](https://www.gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/) ([results](https://plato.asu.edu/ftp/mipfeas.html)) scores every solver from a GAMS [solve trace file](https://www.gams.com/latest/docs/UG_SolverUsage.html#ADVANCED_USAGE_SOLVETRACE). [`solve_trace.py`](https://github.com/spoorendonk/mip-concurrent/blob/main/bench/solve_trace.py) writes one from a saved log of `mip-concurrent`. It is one file on the Python standard library that imports nothing of this project, so the benchmark can carry a copy. One run of the benchmark, its limit, gaps and threads the benchmark's to set:
 
 ```bash
-mip-concurrent <model> --time-limit <seconds> --mip-rel-gap <gap> --threads <threads> > <log>
+mip-concurrent <model> --time-limit <seconds> --mip-rel-gap <rel-gap> --mip-abs-gap <abs-gap> \
+    --threads <threads> > <log>
 solve_trace.py <log> <trc>
 ```
 
-Under the benchmark's rules today that is `--time-limit 600`, `--mip-rel-gap 0` and the thread count its maintainer sets (ReXi and SCIP's concurrent solve run with 10 there). Its scorer reads the instance, platform and solver off the trace's name, `<instance>_<platform>_<solver>.trc`.
+Under the benchmark's rules today that is `--time-limit 600`, `--mip-rel-gap 0`, `--mip-abs-gap 0` and the thread count its maintainer sets (ReXi and SCIP's concurrent solve run with 10 there). Its scorer reads the instance, platform and solver off the trace's name, `<instance>_<platform>_<solver>.trc`.
 
-**The gap must be 0.** The scorer gives a run the worst score, 2, when its trace ends more than 1 s before the limit on a solution worse than the reference. A race that stops inside its default gap of 1e-4 can do just that, and loses whatever it found; with the gap at 0 it stops early only on a proof.
+**Both gaps must be 0.** The scorer gives a run the worst score, 2, when its trace ends more than 1 s before the limit on a solution worse than the reference. A race that stops inside its default relative gap of 1e-4 can do just that, and loses whatever it found; inside its default absolute gap of 1e-6 it can too, where the objective is about 2 or less in absolute value, as the scorer compares the two to six decimals of their relative difference. With both gaps at 0 it stops early only on a proof, as the benchmark's other solvers do: the benchmark's GAMS model sets the relative gap (`optcr`) to 0, and GAMS's absolute gap (`optca`) is 0 by default.
 
 The trace has an `S` record at 0 s, an `I` record per incumbent row of [the log](#the-races-log) and a `T` record per heartbeat row, with the row's time, objective, dual bound and nodes, and an `E` record from the result lines. An objective or bound not known, or infinite, is `na`; a node count not known (a row's `-`, and the `E` record's, which no result line gives) is the last one that was, 0 before any, so the field is always a number. A killed run's log has no result lines, so its trace has no `E` record; the scorer then ends it at the limit, on its last row. A log from a build before the live table gives its `incumbent` lines as `I` records, with node 0 and no bound.
 
