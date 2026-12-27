@@ -22,7 +22,7 @@
 # clang-tidy 22.1.8; a different major version is a configure-time warning
 # (a hard error when MIP_CONCURRENT_REQUIRE_LINT is ON).
 #
-# Install with CLAUDE.md's lint-tools block (`uv venv`, then
+# Install with AGENTS.md's lint-tools block (`uv venv`, then
 # `uv pip install` of clang-format==22.1.8 and clang-tidy==22.1.8).
 # `.venv/bin` is searched first, so that install is picked up automatically.
 
@@ -31,7 +31,7 @@ set(MIP_CONCURRENT_CLANG_TOOLS_VERSION "22"
 
 option(MIP_CONCURRENT_REQUIRE_LINT
        "Fail configuration when the clang tools are missing or the wrong major version. \
-The build block in CLAUDE.md sets this ON so a missing tool can never silently drop the gate." OFF)
+The build block in AGENTS.md sets this ON so a missing tool can never silently drop the gate." OFF)
 
 set(_lint_hint "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin")
 

@@ -17,7 +17,7 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
 ## Content
 
-- The pages follow the group's README standard (`areas/spoorendonk/readme-guide.md` in the brain). `docs/index.md` includes the README from `<!-- docs:start -->`, its own light and dark figures in place of what the README has between `<!-- figure:start -->` and `<!-- figure:end -->`.
+- `docs/index.md` includes the README from `<!-- docs:start -->`, its own light and dark figures in place of what the README has between `<!-- figure:start -->` and `<!-- figure:end -->`.
 - User-facing pages only. `bench/README.md`, `dev/` and other development material stay off the site, linked by absolute GitHub URL, as is every repository file that is not a page.
 - No issue numbers, commit hashes or development status on the README, a page or `--help`.
 - The README's examples run in `python_smoke` (`tests/python/test_readme.py`).

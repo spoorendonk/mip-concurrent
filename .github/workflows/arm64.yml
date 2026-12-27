@@ -4,7 +4,7 @@
 # pull_request trigger, and a red run opens no issue: whoever sees it files or
 # fixes.
 #
-# It runs the blocks the push gate runs, read from CLAUDE.md's Build & Test as
+# It runs the blocks the push gate runs, read from AGENTS.md's Build & Test as
 # the hook reads them, so the two cannot drift. CPU only.
 #
 # GitHub disables a schedule after 60 days without repository activity; run it
@@ -51,14 +51,14 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-arm64-
-      - name: Read the blocks from CLAUDE.md
+      - name: Read the blocks from AGENTS.md
         run: |
           for block in tools clean build test; do
             sed -n -e '/^## Build & Test/,/^## /{' \
               -e "/^\`\`\`$block\$/,/^\`\`\`\$/{ /^\`\`\`/d; p; }" \
-              -e '}' CLAUDE.md > "$RUNNER_TEMP/$block.sh"
+              -e '}' AGENTS.md > "$RUNNER_TEMP/$block.sh"
             if ! [ -s "$RUNNER_TEMP/$block.sh" ]; then
-              echo "::error::CLAUDE.md has no \`$block\` block under ## Build & Test"
+              echo "::error::AGENTS.md has no \`$block\` block under ## Build & Test"
               exit 1
             fi
           done

@@ -80,7 +80,7 @@ inline bool lower_to(std::atomic<double>& target, double value) {
 }
 
 // The solution pool every worker publishes to and imports from, in the
-// original model's space (CLAUDE.md, Boundaries).  No coordinator thread:
+// original model's space (AGENTS.md, Boundaries).  No coordinator thread:
 // each operation runs on the calling worker's thread.
 //
 // Three pieces of shared state; the pool object is owned by the driver and

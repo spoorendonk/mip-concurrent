@@ -1,6 +1,25 @@
 # Build reference
 
-Reference for changing the build, its dependencies or a port. The commands every session needs are in `CLAUDE.md`, Build & Test; the reasons behind a setting are in the comments of `CMakeLists.txt`.
+Reference for changing the build, its dependencies, the hooks or a port. The commands every session needs are in `AGENTS.md`, Build & Test; the reasons behind a setting are in the comments of `CMakeLists.txt`.
+
+## Tools and lint configuration
+
+GCC 14 or later: GCC 13 has no `<print>`. Both clang tools are pinned to 22.1.8 in `.venv/bin`, the exact path `cmake/Lint.cmake` searches. With `-DMIP_CONCURRENT_REQUIRE_LINT=ON`, a missing tool, another major version or no Python with the docs group fails configure; without it configure only warns and leaves the `lint` tests and `docs_build` unregistered.
+
+`.clang-format` and `.clang-tidy` stay identical to mip-heuristics': change them in both or neither.
+
+## The hooks and the push gate
+
+The hooks are self-contained shell scripts tracked in `.githooks/`, so any clone is gated by them, and they are the only gate: on GitHub a push runs nothing but the docs deploy, and `arm64.yml` is a weekly check-up. `cmake -B build` points `core.hooksPath` at them when it is unset (by hand: `git config core.hooksPath .githooks`). They are unedited copies, refreshed whole: what is this repository's own goes into a tagged block of `AGENTS.md` or into `.checking-tools`, not into a hook.
+
+- `commit-msg` refuses a subject that is no Conventional Commit and warns of one over 72 characters.
+- `pre-commit` formats the staged files (clang-format; ruff, with its safe fixes), then checks all tracked C++ and Python. No tests, no clang-tidy, and no mypy, which the project does not configure. Its clang-format is the `.checking-tools` version in a directory of its own, not `.venv`'s; without it a commit is refused, with the `uv` command that installs it.
+- `pre-push` checks linear history and the review receipt, then runs the `clean`, `build` and `test` blocks of `AGENTS.md`, Build & Test, in a fresh worktree at the pushed commit (`.githooks/local-ci`). It reads the blocks by tag, and the weekly arm64 workflow reads those and `tools`. It skips the build for a docs-only push, but not for one that changes `AGENTS.md` or a path the `ci-code` block matches: the sources the docs gates read.
+- `git config hooks.localCiCpus <list>` pins the push gate to those CPUs.
+
+The tool versions are named in `.checking-tools`, the `tools` block and `cmake/Lint.cmake`: change them together.
+
+On GitHub, a ruleset refuses force pushes and merge commits on `main`. Remotes are HTTPS.
 
 ## mip-heuristics and HiGHS
 
@@ -32,6 +51,8 @@ A changed patch there can move every benchmark here.
 
 ## Targets and packaging
 
+- One root `CMakeLists.txt` defines every target and test (the lint tests in `cmake/Lint.cmake`), and a new source joins its target's explicit list there. Dependencies come through FetchContent, pinned to a tag or commit.
+- `mip_concurrent` (the race, configuration, command line and pools) links `mip_heuristics_core` **privately** and its headers include no HiGHS header; `mip_concurrent_highs` is the adapter, and the executable and tests link both. The one link-time exception to keeping the engine inside the adapter is mip-heuristics' `SolutionPool`, which the exchange pool holds privately behind a pointer.
 - **Subproject mode** (not `PROJECT_IS_TOP_LEVEL`): the project defines its two libraries, their install rules and the patched `highs::highs` alone. A consumer-facing target goes above the `return()`s in `CMakeLists.txt`, a development one below. `tests/subproject` (target `mip_concurrent_subproject`) fails when the subproject defines another target or registers a test.
 - **The installed package** is `mip_concurrent` (`cmake/mip_concurrent-config.cmake.in`): `mip_concurrent::mip_concurrent` (the adapter, `mip_concurrent_highs`), `mip_concurrent::race` beneath it, the headers `api.h` and `highs_api.h` alone under `include/mip_concurrent`, and the patched `highs` package from the same prefix only. A header that either of those comes to include is installed with them.
 - **The C++ consumer** (`tests/consumer`, an example written to be read): the build installs this tree into `build/consumer/prefix` and builds the program against it with `find_package`, compiling each installed header from the prefix too (target `mip_concurrent_consumer`). ctest `cpp_consumer` only runs it on flugpl, and `cpp_consumer_check_*` run its output check on canned outputs. Its install copies every target with an install rule, so `_consumer_deps` must hold each one the `mip-concurrent` executable does not already depend on.
@@ -62,6 +83,7 @@ Install ccache: the push gate rebuilds from a clean tree every time, and `MIP_CO
 - `ON` skips those checks and fails at configure only in mip-heuristics' own, and at once with the wheel or TSan.
 - The compiler is always `CUDA_HOME`'s nvcc. A cached `MIP_HEURISTICS_CUDA` that disagrees fails configure (`-UMIP_HEURISTICS_CUDA`).
 - Configure prints `CUDA: on (…)` or `CUDA: off (why)`, and caches the outcome as `MIP_CONCURRENT_CUDA_BUILD` for the bench manifest.
+- The push gate builds whichever way the pushing shell decides, so gate a change to the GPU path with `CUDA_HOME` exported.
 
 A CUDA build's HiGHS defaults to mip-heuristics' long-lived GPU arm (a GPU FJ race and two CPU threads) where a device is found, so its runs are not deterministic. The adapter therefore starts every HiGHS run from the CPU defaults (`cpu_long_lived`) and gives the GPU race back to the first MIP seat alone, without the CPU threads (`confine_gpu_arm`). `CUDA_VISIBLE_DEVICES=` gives a whole process the CPU defaults but breaks the cuPDLP-C tests.
 
@@ -91,7 +113,7 @@ apt-get update && apt-get install -y g++-14 make cmake ccache git python3-dev pi
 PIPX_BIN_DIR=/usr/local/bin pipx install uv
 git config --global --add safe.directory '*'
 git clone /src /root/mip-concurrent && cd /root/mip-concurrent
-#   then CLAUDE.md's tools block.
+#   then AGENTS.md's tools block.
 # Each time: `limactl start mipc`, `nerdctl start gate`, `nerdctl exec` as above, then in the container
 cd /root/mip-concurrent && git fetch && git checkout --detach origin/main   # the checkout's main, not GitHub's
 export CC=gcc-14 CXX=g++-14 PATH="$PWD/.venv/bin:$PATH"

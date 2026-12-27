@@ -1,7 +1,7 @@
 #pragma once
 
 // The bound pool: globally valid variable bounds every worker publishes to
-// and imports from, over the original model's columns (CLAUDE.md,
+// and imports from, over the original model's columns (AGENTS.md,
 // Boundaries).  The layout is Race, Exchange, Improve's (Mexi & Rehfeldt,
 // arXiv:2609.05954, §3.2).  Engine-free, like the race.
 

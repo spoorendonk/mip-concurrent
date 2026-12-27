@@ -53,7 +53,7 @@ OriginalModel interleaved(std::size_t n) {
                    std::move(is_integer));
 }
 
-// Every case runs on a fixed seed, as CLAUDE.md requires of heuristic tests.
+// Every case runs on a fixed seed, as AGENTS.md requires of heuristic tests.
 // Taking it as a parameter keeps bugprone-random-generator-seed, armed
 // against predictable seeds in production code, from reading the test's
 // intended determinism as a finding.

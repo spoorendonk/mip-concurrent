@@ -101,7 +101,7 @@ endif()
 # ThreadSanitizer build, for the race's concurrency tests.  Set before any
 # dependency is fetched, so HiGHS, mip-heuristics and Catch2 are instrumented
 # too: an uninstrumented library hides the accesses TSan needs to see.  Use a
-# build directory of its own (CLAUDE.md, Build & Test).
+# build directory of its own (AGENTS.md, Build & Test).
 option(MIP_CONCURRENT_TSAN "Build every target with ThreadSanitizer" OFF)
 if(MIP_CONCURRENT_TSAN)
     add_compile_options(-fsanitize=thread -g)
@@ -296,7 +296,7 @@ endif()
 # solver, run on a caller-owned `HighsLp`.  It fetches and patches HiGHS
 # itself; the HiGHS switches it sets stay in its own directory scope.  The
 # worker adapter and the tests link them; `mip_concurrent` links the core
-# privately and its headers include no HiGHS header (CLAUDE.md, CMake).
+# privately and its headers include no HiGHS header (AGENTS.md, CMake).
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
@@ -636,7 +636,7 @@ if(MIP_CONCURRENT_TSAN)
 endif()
 
 # Two registrations partitioning the suite on the reserved `[serial]` tag (see
-# CLAUDE.md, Testing): timing-dependent cases run alone, everything else in
+# AGENTS.md, Testing): timing-dependent cases run alone, everything else in
 # parallel.  The specs are complements, so every case is registered once.
 #
 # Every case finishes in seconds; the timeout makes a case that ignores the
