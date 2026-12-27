@@ -71,8 +71,8 @@ The hooks read the blocks here by tag: keep them executable as written. On a sha
 ```tools
 # Lint tools, once per checkout.  `.venv/bin` is the exact path cmake/Lint.cmake
 # searches; without it the gates are unregistered and ctest is green having
-# linted nothing.  Made by uv: pre-commit's `uv run` replaces a venv uv did
-# not create, dropping the tools.  3.10.12 is bench's minimum (configure).
+# linted nothing.  No `uv sync` after it: that removes these tools, which
+# pyproject.toml does not declare.  3.10.12 is bench's minimum (configure).
 uv venv --python '>=3.10.12' .venv
 uv pip install --python .venv/bin/python clang-format==22.1.8 clang-tidy==22.1.8 ruff==0.16.3
 # The docs site's tools, for the docs_build gate (dev/docs-site.md).

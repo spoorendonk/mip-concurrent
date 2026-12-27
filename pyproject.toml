@@ -49,8 +49,8 @@ MIP_CONCURRENT_PYTHON = "ON"
 MIP_CONCURRENT_BUILD_TESTS = "OFF"
 MIP_CONCURRENT_INSTALL_GIT_HOOKS = "OFF"
 
-# The hooks run ruff through `uv run`, which would otherwise build and
-# install this project, HiGHS and all, into the lint venv.
+# A plain `uv run` in the checkout would otherwise build and install this
+# project, HiGHS and all, into the lint venv.
 [tool.uv]
 package = false
 

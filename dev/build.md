@@ -61,7 +61,7 @@ A changed patch there can move every benchmark here.
 
 ## The wheel
 
-scikit-build-core over this `CMakeLists.txt` with `MIP_CONCURRENT_PYTHON` on (position-independent code for every target, HiGHS's included) and `MIP_CONCURRENT_BUILD_TESTS` off, installing component `python` alone. `[tool.uv] package = false` stays: without it the hooks' `uv run ruff` would build the whole project into the lint venv.
+scikit-build-core over this `CMakeLists.txt` with `MIP_CONCURRENT_PYTHON` on (position-independent code for every target, HiGHS's included) and `MIP_CONCURRENT_BUILD_TESTS` off, installing component `python` alone. `[tool.uv] package = false` stays: without it a plain `uv run` in the checkout would build the whole project into the lint venv.
 
 The test build builds the wheel (target `mip_concurrent_wheel`, into `build/python`, from the sources the main tree fetched and patched), so its compile runs in the build step and not under a ctest timeout. `python_smoke` (label `python`) installs it into a clean venv, `build/python/venv`, with pytest and runs `tests/python`. Neither the wheel nor the consumer runs under TSan.
 
