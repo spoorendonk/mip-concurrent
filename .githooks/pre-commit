@@ -1,96 +1,1103 @@
 #!/bin/sh
-# wcp: pre-commit base=c1bc4d446e37
+# managed-file: pre-commit base=9de902a116ff
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
-# what the `# wcp:` line above is for and why editing this is allowed. This is
-# the one hook that differs by project type: wcp installs the variant matching
+# what the provenance line above is for and why editing this is allowed. This is
+# the one hook that differs by project type: the variant here is the one for
 # the type recorded for this repository, and this is the union of the Python and
 # C++ ones rather than either.
 #
-# **Fails open, loudly.** git reads any non-zero exit as a refusal, so a hook
-# that insisted on a toolchain would refuse every commit in a clone that has not
-# run `uv sync`, or on a machine without clang — worse than an ungated commit,
-# and unfixable without the very commit it is refusing. Each missing tool, and
-# a clang-format of another major version than the project pins, is announced
-# on stderr and the commit proceeds. The push gate and the review still stand
-# behind it.
+# **Fails open, loudly, for a tool the project does not declare; closed for
+# one it does (#650).** git reads any non-zero exit as a refusal, so a hook that
+# insisted on a tool nobody asked to have installed would refuse every commit
+# in a clone without it, or on a machine without clang — worse than an ungated
+# commit. So a missing clang-format, one of another version than the project
+# pins, and a Python tool the project configures and does not declare (a fresh
+# scaffold configures ruff and mypy and installs neither) are
+# announced on stderr, and the commit proceeds. A Python tool it declares is
+# different: a clone that cannot run it, or not at its pin, has skipped the
+# `uv sync` that installs it, which needs no commit, and skipping the check let
+# commits land unchecked. That refuses the commit and says what to run, unless a
+# marker leaves the tool out on this host, where the sync would change nothing:
+# announced too (#652). A clang-format `.checking-tools` pins is closed too
+# (#1735): it has one place to be, its version's own directory, and the hook
+# prints the command that installs it there. The push gate and the review still
+# stand behind them all.
 #
-# **Format only, for C++ (#178).** clang-tidy runs in the push gate, where its
-# passes are cached and a changed header is tidied once, on its own; tidying
-# here as well ran a header's every includer at commit and again at push. The
-# gate, and the scheduled full lint, are where clang-tidy's findings block.
+# **Format only, for C++ (#178).** Tidying here ran a header's every includer at
+# commit and again at push. Where the project registers its `clang_tidy:` tests,
+# clang-tidy runs in the push gate, from the `ctest` of its `lint` block or, with
+# none, of its `test` block, where its passes are cached and a changed header is
+# tidied once, on its own; its findings block there and in the full lint,
+# `ctest -R '^clang_tidy:'` run uncached, on the project's schedule where it has
+# one, else by hand (#668). A project without them has no hook that runs
+# clang-tidy.
+#
+# **The formatters run first, and fix (#1423).** Before any check, a commit
+# has ruff's safe fixes and its format applied to the staged Python files, and
+# clang-format format the staged C++ ones where a `.clang-format` that git tracks,
+# in the file's directory or one above it, configures it, and says which it
+# changed: see "Fix what is staged" below. A precheck only checks. A C++ file no
+# such config covers is neither formatted nor checked (#2239).
 #
 # **Both halves run.** A binding is two languages that have to agree, and a
 # commit that formats one of them is a commit that half-checked itself. Neither
 # half's failure stops the other from being reported.
+#
+# **`--precheck` fails closed (#636).** The skip that suits a commit would let a
+# gate pass having checked nothing, so CLAUDE.md's `precheck` block runs this as
+# `sh .githooks/pre-commit --precheck`: a configured ruff or mypy that cannot be
+# run, a missing clang-format or one of another version than the pin is then a
+# failure, naming it. A tool the project does not configure is still skipped.
+# It takes its Python tools from an environment holding the locked dependencies
+# and not the project, so the project's extension is not compiled for it (a
+# workspace member or a path dependency still is: pass `--no-install-workspace`
+# or `--no-install-local` for that one; see "The
+# precheck's environment" below); any arguments after `--precheck` go to that
+# environment's `uv sync`, `--extra cpu` say (a `--locked` or `--frozen` there
+# replaces the `--frozen` it adds). git runs this hook with none.
+#
+# **A tool a marker leaves out fails a precheck too (#653).** A project that
+# excludes a host from a tool has excluded it from the gate. And `sync_installs`
+# can read a tool as left out when it is not: a commit can afford that, with this
+# gate behind it, and this gate cannot, with nothing behind it. A host that has
+# to push anyway does what the failure says.
 
 set -u
 
+precheck=''
+case ${1-} in
+--precheck)
+	precheck=1
+	shift
+	;;
+esac
+if [ -z "$precheck" ] && [ $# -gt 0 ]; then
+	printf 'pre-commit: unknown argument "%s"; the one this hook takes is --precheck, followed by any arguments for uv sync.\n' "$1" >&2
+	exit 2
+fi
+
+# A staged quick block moves whole-tree checks to the gate's precheck (#1085):
+# after the staged files are formatted (see "Fix what is staged" below), a
+# commit stops. Only the explicit --precheck invocation runs these checks in
+# every worktree.
+# Match the quick reader's universal newlines without changing other CI blocks.
+ci_block() {
+	printf '%s\n' "$staged_claude" |
+		awk -v tag="$1" '{ if (tag == "quick") { sub(/\r$/, ""); gsub(/\r/, "\n") } print }' |
+		sed -n -e '/^## Build & Test/,/^## /{' \
+			-e "/^\`\`\`$1\$/,/^\`\`\`\$/{ /^\`\`\`/d; p; }" \
+			-e '}'
+}
+
+has_ci_block() { ci_block "$1" | grep -q '[^[:space:]]'; }
+
+# The staged CLAUDE.md. Where it is a link, the staged file it leads to (#2218),
+# which git follows in a tree and not in the index; `git show` prints the link's
+# target. A link git cannot follow refuses the commit, as pre-push would.
+read_staged_claude() {
+	case $(git ls-files --stage -- CLAUDE.md 2>/dev/null) in
+	120000*) ;;
+	*)
+		git show :CLAUDE.md 2>/dev/null
+		return
+		;;
+	esac
+	tree=$(git write-tree 2>/dev/null) || return 1
+	found=$(printf '%s:CLAUDE.md\n' "$tree" |
+		git cat-file --batch-check --follow-symlinks 2>/dev/null)
+	case $found in
+	# What git says of a link it cannot follow, before a line of the link's own.
+	symlink\ * | dangling\ * | loop\ * | notdir\ *) return 3 ;;
+	*" blob "*) git cat-file blob "${found%% *}" ;;
+	*) return 3 ;;
+	esac
+}
+
+staged_claude=''
+if [ -z "$precheck" ]; then
+	staged_claude=$(read_staged_claude)
+	if [ $? = 3 ]; then
+		printf 'pre-commit: the staged CLAUDE.md is a link git cannot follow to a staged file, so its blocks are unknown. Stage the file it leads to, by a relative path not beginning `./` (`ln -sfn AGENTS.md CLAUDE.md`).\n' >&2
+		exit 1
+	fi
+fi
+
+if [ -n "$staged_claude" ] &&
+	has_ci_block quick &&
+	ci_block precheck | grep -Eq '^[[:space:]]*sh[[:space:]]+\.githooks/pre-commit[[:space:]]+--precheck([[:space:]]|$)' &&
+	{ has_ci_block build || has_ci_block test; }; then
+	deferred=1
+else
+	deferred=''
+fi
+
 status=0
+
+# What a linked worktree's precheck installs of the project: none of it. That
+# would compile its extension; ruff needs none of it and mypy only the
+# dependencies (commit a `.pyi` stub for an extension, and let mypy find the
+# package in the tree).
+sync_project=--no-install-project
 
 # ------------------------------------------------------------------- Python
 #
-# The whole tree, not the staged files: `ruff` and `mypy` are configured for the
-# project in `pyproject.toml`, and mypy in particular cannot type-check a file
-# without the modules it imports.
+# Only the tools the project configures: a `[tool.ruff]` or `[tool.mypy]` table
+# in `pyproject.toml`, or the tool's own config file. Without them it would run
+# with its defaults, which the code was never written to meet.
+#
+# The whole tree, not the staged files: mypy in particular cannot type-check a
+# file without the modules it imports. The tree the commit holds, though (see
+# "What the checks read").
+#
+# **An environment's own tools, never `uv run` and never PATH (#650).**
+# `uv run` syncs the project first, so after any change to `pyproject.toml` it
+# reinstalls it, and a project with a compiled extension rebuilt that inside
+# the hook, outside the host's build budget. Where that build failed, every
+# later commit retried it, and the failure read as a missing tool: ruff and
+# mypy were skipped and commits landed unchecked. And `uv run` falls back to
+# PATH, where a ruff or mypy of another version may be. So each tool is run as
+# a path, from the first of these that has it at its pin:
+#
+# - in a precheck that has an environment of its own, that alone (below);
+# - otherwise `$UV_PROJECT_ENVIRONMENT/bin` when that is set, as uv would;
+# - else this checkout's `.venv/bin`, then, from a linked worktree, the main
+#   checkout's: the directory holding the common git directory, when that is a
+#   `.git` (not a submodule's, or a bare repository elsewhere); then
+#   `$VIRTUAL_ENV/bin`, or `$CONDA_PREFIX/bin` without it, the environment a
+#   project without uv activates.
+#
+# A commit syncs nothing: `uv sync` keeps an environment current.
+#
+# **The pin** is the version `uv.lock` locks the tool at (any of them, where it
+# locks several), else the `X` of a `"NAME==X"` requirement in `pyproject.toml`
+# (`X.*` taking any release of `X`), else none; it is compared with the second
+# field of `NAME --version` (`ruff 0.9.1`, `mypy 1.14.1 (compiled: yes)`),
+# trailing `.0`s aside. A tool that reports no version does not run: it is
+# broken, a dead shebang say, and the next candidate may not be.
+#
+# **Declared** means a requirement in `pyproject.toml` (see `requirements`)
+# names the tool, or `uv.lock` locks it: then a tool that cannot be run here
+# refuses the commit, as the header says, where a sync would install it (see
+# `sync_installs`).
 
 run() {
 	printf 'pre-commit: %s\n' "$*" >&2
 	"$@" || status=1
 }
 
-# Can this tool be run at all?
-#
-# `command -v uv` says only that uv is here. A project scaffolded by `wcp init`
-# has `[tool.ruff]` and `[tool.mypy]` configured and neither tool installed —
-# which is the *default* state of a fresh scaffold, not an edge case — and there
-# `uv run ruff` exits 2 with "Failed to spawn". Read as a lint failure that
-# refuses every commit in the project, including the commit that would add the
-# dependency. Asked once per tool, so a missing one is a skip and a real failure
-# is still a failure.
-#
-# It cannot tell a missing tool from an environment uv will not build — an
-# unresolvable lock, an offline index, a local dependency that fails to
-# compile. The message below says so rather than sending the reader to `uv add`
-# for a problem that is not a missing dependency, and uv's own error is shown
-# once so the reader has something to act on.
-have() {
-	probe=$(uv run --quiet "$1" --version 2>&1)
-	if [ $? -eq 0 ]; then
+# **ruff's C901 is reported, never refused (#1427)**: complexity is the review's
+# to weigh, and it was a sixth of ruff's refusals. `$1`, the ruff found, checks
+# without it, and once that passes, again with refusals off, where all it can
+# say is what the first run left out. RUF100 goes with C901 from the first run:
+# with C901 off, it would call every `# noqa: C901` unused and refuse on that.
+# The report is ruff's stdout alone, its findings, not its warnings.
+lint() {
+	printf 'pre-commit: %s check --ignore C901,RUF100 .\n' "$1" >&2
+	if ! "$1" check --ignore C901,RUF100 .; then
+		status=1
+		return
+	fi
+	report=$("$1" check --exit-zero --quiet . 2>/dev/null)
+	[ -z "$report" ] || printf 'pre-commit: reported, not refused:\n%s\n' "$report" >&2
+}
+
+# Does the project configure this tool? `$1` is the tool, the rest its own
+# config files; `file:section` counts only when the file has that `[section]`.
+# A `[tool.<name>]` table, any of its subtables or an array of them counts,
+# spaces inside the brackets allowed; a quoted key or an inline table under
+# `[tool]` is not recognised, and the tool is then skipped, never wrongly run.
+configured() {
+	named=$1
+	shift
+	s='[[:space:]]*'
+	if [ -f pyproject.toml ] &&
+		grep -Eq "^$s\[\[?${s}tool$s\.$s$named$s[].]" pyproject.toml; then
 		return 0
 	fi
-	printf 'pre-commit: could not run %s: %s\n' "$1" "$(printf '%s' "$probe" | head -n 1)" >&2
+	for spec in "$@"; do
+		case $spec in
+		*:*) grep -q "^\[${spec#*:}\]" "${spec%%:*}" 2>/dev/null && return 0 ;;
+		*) [ -f "$spec" ] && return 0 ;;
+		esac
+	done
 	return 1
 }
 
-skipped() {
-	printf 'pre-commit: %s could not be run here; %s skipped.\n' "$1" "$2" >&2
+unconfigured() {
+	printf 'pre-commit: the project does not configure %s; %s skipped.\n' "$1" "$2" >&2
 }
 
-if ! command -v uv >/dev/null 2>&1; then
-	echo "pre-commit: uv is not on PATH; format, lint and type checks were skipped." >&2
-else
-	if have ruff; then
-		run uv run ruff format --check .
-		run uv run ruff check .
-	else
-		skipped ruff "the format and lint checks were"
+# The requirements `pyproject.toml` declares, one string per line: those of
+# `project.dependencies`, of each array under `project.optional-dependencies`
+# and `dependency-groups`, and of `tool.uv.dev-dependencies`. A walk over the
+# TOML, not over its lines: a requirement is a string in such an array, so a
+# name in a description, a keyword or a comment is none, a nested array is not
+# a table, an inline table is a table, and an `{ include-group = "x" }` entry
+# is passed over.
+requirements() {
+	[ -f pyproject.toml ] || return 0
+	awk -v sq="'" '
+		BEGIN {
+			wanted = "^(project\\.dependencies|project\\.optional-dependencies\\.[^.]*"
+			wanted = wanted "|dependency-groups\\.[^.]*|tool\\.uv\\.dev-dependencies)$"
+		}
+		{
+			sub(/\r$/, "")
+			i = 1
+			if (q == "" && !depth && !brace) {
+				if ($0 ~ /^[ \t]*\[/) {
+					t = $0
+					sub(/#.*/, "", t)
+					gsub(/[ \t"]/, "", t)
+					gsub(sq, "", t)
+					gsub(/\[/, "", t)
+					gsub(/\]/, "", t)
+					table = t "."
+					next
+				}
+				key = 1
+				path = table
+			}
+			for (; i <= length($0); i++) {
+				c = substr($0, i, 1)
+				if (q != "") {
+					if (c == "\\" && substr(q, 1, 1) != sq) {
+						s = s substr($0, i, 2)
+						i++
+					} else if (substr($0, i, length(q)) == q) {
+						i += length(q) - 1
+						q = ""
+						if (key)
+							path = path s
+						else if (keep && depth && !item)
+							print s
+					} else
+						s = s c
+				} else if (c == "#") {
+					break
+				} else if (c == "\"" || c == sq) {
+					q = substr($0, i, 3) == c c c ? c c c : c
+					i += length(q) - 1
+					s = ""
+				} else if (c == "}") {
+					key = 0
+					if (item)
+						item--
+					else if (brace)
+						path = under[brace--]
+				} else if (key) {
+					if (c == "=") {
+						key = 0
+						keep = path ~ wanted
+					} else if (c != " " && c != "\t") {
+						path = path c
+					}
+				} else if (c == "[") {
+					depth++
+				} else if (c == "]") {
+					depth--
+				} else if (c == "{") {
+					if (depth) {
+						item++
+					} else {
+						under[++brace] = path
+						path = path "."
+						key = 1
+					}
+				} else if (c == "," && brace && !depth) {
+					path = under[brace] "."
+					key = 1
+				}
+			}
+		}' pyproject.toml
+}
+
+# The versions `uv.lock` locks package `$1` at, one per line.
+locked() {
+	[ -f uv.lock ] || return 0
+	awk -v want="name = \"$1\"" '
+		{ sub(/\r$/, "") }
+		/^\[\[package\]\]/ { here = 0; next }
+		$0 == want { here = 1; next }
+		here && /^version = "/ {
+			v = $0
+			sub(/^version = "/, "", v)
+			sub(/".*/, "", v)
+			print v
+			here = 0
+		}' uv.lock
+}
+
+# The requirements of `pyproject.toml` that name tool `$1`.
+naming() {
+	requirements | grep -Ei "^[[:space:]]*$1([[:space:]=<>~!;@(]|\\[|\$)"
+}
+
+# Does the project declare tool `$1`?
+declared() {
+	[ -n "$(naming "$1")" ] || [ -n "$(locked "$1")" ]
+}
+
+# Would `uv sync` install declared tool `$1` on this host (#652)? If not, says
+# why in `absent`: a marker can leave a tool out, and then the sync succeeds and
+# changes nothing, so it is no fix to name. A requirement without a marker is
+# installed on any host. For one with a marker, or a tool only `uv.lock` names,
+# which it holds whatever its markers say, uv answers: it alone reads a lock's
+# markers against this host's interpreter and platform. `uv tree` lists what this
+# host takes of every workspace member, group and extra: a `uv sync --dry-run
+# --all-extras` fails on conflicting extras and on an extra this host cannot
+# install. `--locked` makes its exit 1 say the lock lags `pyproject.toml`: the
+# sync would relock, so the lock is no answer, and `uv sync` is a fix to name.
+# It writes nothing, uses no network and builds nothing, though a project with
+# dynamic metadata has its backend asked for that. Where uv cannot answer, for
+# want of a lock or of uv or by failing otherwise, a marker fails open: the host
+# may well be one it leaves out. A tool only a lock names stays refused. Says
+# in `remedy` what a host the tool does run on can do (#653).
+sync_installs() {
+	asked=$(naming "$1")
+	if [ -n "$asked" ] && printf '%s\n' "$asked" | grep -qv ';'; then
+		return 0
 	fi
-	if have mypy; then
-		run uv run mypy .
+	if [ -f uv.lock ] && command -v uv >/dev/null 2>&1; then
+		said=$(uv tree --locked --offline --no-python-downloads --color never --all-groups 2>/dev/null)
+		case $? in
+		0)
+			absent='`uv sync` would not install it on this host'
+			remedy='drop the marker'
+			[ -n "$asked" ] || remedy="declare it, with \`uv add --dev $1\`"
+			printf '%s\n' "$said" | grep -Eiq "[[:space:]]$1(\\[[^]]*\\])? v[0-9]"
+			return
+			;;
+		1) return 0 ;;
+		esac
+	fi
+	absent='its requirement has a marker, and uv could not say whether this host is one it covers'
+	remedy='install it, with `uv sync` and the extras or groups that hold it, or activate the environment that holds it'
+	[ -z "$synced" ] || remedy='pass the extras or groups that hold it after --precheck'
+	[ -z "$asked" ]
+}
+
+# Version `$1` without its trailing `.0`s: `==0.9` is 0.9.0's pin.
+released() {
+	printf '%s\n' "$1" | sed 's/\(\.0\)*$//'
+}
+
+# Is version `$1` one of the newline-separated pins `$2`? A subshell, so that its
+# `exit` cannot leave the hook under a shell that runs a pipeline's last stage in
+# the current process.
+at_pin() {
+	printf '%s\n' "$2" | (
+		while IFS= read -r p; do
+			case $p in
+			'') ;;
+			*.\*) case $1 in "${p%??}" | "${p%??}".*) exit 0 ;; esac ;;
+			*) [ "$(released "$1")" != "$(released "$p")" ] || exit 0 ;;
+			esac
+		done
+		exit 1
+	)
+}
+
+# The main checkout's `.venv/bin`, from a linked worktree; empty in the main
+# checkout itself, whose own comes first anyway.
+main_bin=''
+if common=$(git rev-parse --git-common-dir 2>/dev/null) &&
+	common=$(CDPATH='' cd -- "$common" 2>/dev/null && pwd) &&
+	[ "${common%/.git}" != "$common" ] && [ -d "${common%/.git}/.venv/bin" ] &&
+	[ "${common%/.git}" != "$PWD" ]; then
+	main_bin="${common%/.git}/.venv/bin"
+fi
+
+# Sets `tool` to `$1` in the first of the directories after it that reports a
+# version, at its pin; else says what it found, on stderr, and returns 1. An
+# environment `as_it_is` has no pin.
+find_tool() {
+	name=$1
+	shift
+	pins=$(locked "$name")
+	from='uv.lock locks it'
+	if [ -z "$pins" ]; then
+		pins=$(requirements | tr '[:upper:]' '[:lower:]' |
+			sed -n "s/^[[:space:]]*$name\(\[[^]]*\]\)\{0,1\}[[:space:]]*(\{0,1\}[[:space:]]*=\{2,3\}[[:space:]]*\([^;,)[:space:]]*\).*/\2/p")
+		from='pyproject.toml pins it'
+	fi
+	[ -z "$as_it_is" ] || pins=''
+	tool=''
+	places=''
+	rejected=''
+	for dir in "$@"; do
+		[ -n "$dir" ] || continue
+		places="${places:+$places or }$dir"
+		[ -x "$dir/$name" ] || continue
+		got=$("$dir/$name" --version 2>/dev/null | awk '{ print $2; exit }')
+		if [ -z "$got" ]; then
+			rejected="$rejected; $dir/$name does not report a version"
+		elif [ -z "$pins" ] || at_pin "$got" "$pins"; then
+			tool=$dir/$name
+			return 0
+		else
+			rejected="$rejected; $dir/$name is $got"
+		fi
+	done
+	if [ -z "$rejected" ]; then
+		printf 'pre-commit: could not run %s: there is none in %s\n' "$name" "${places:-no environment}" >&2
+	elif [ -z "$pins" ]; then
+		printf 'pre-commit: could not run %s: %s\n' "$name" "${rejected#; }" >&2
 	else
-		skipped mypy "the type check was"
+		printf 'pre-commit: could not run %s: none at %s, as %s%s\n' \
+			"$name" "$(printf '%s\n' "$pins" | tr '\n' ' ' | sed 's/ $//')" "$from" "$rejected" >&2
+	fi
+	return 1
+}
+
+# Sets `tool` to the tool `$1` this hook runs, or returns 1 having said why not.
+locate() {
+	if [ -n "$precheck_env" ]; then
+		find_tool "$1" "$precheck_env/bin"
+	elif [ -n "${UV_PROJECT_ENVIRONMENT:-}" ]; then
+		find_tool "$1" "$UV_PROJECT_ENVIRONMENT/bin"
+	else
+		active=${VIRTUAL_ENV:-${CONDA_PREFIX:-}}
+		active=${active:+$active/bin}
+		case $active in
+		"$PWD/.venv/bin" | "$main_bin") active='' ;;
+		esac
+		find_tool "$1" "$PWD/.venv/bin" "$main_bin" "$active"
+	fi
+}
+
+# A configured tool `$1` that could not be run; `$2` is what that leaves out.
+not_run() {
+	if [ -n "$precheck" ]; then
+		printf 'pre-commit: %s could not be run here, which fails a precheck; %s not run.\n' "$1" "$2" >&2
+		if ! declared "$1"; then
+			printf 'pre-commit: the project does not declare %s: `uv add --dev %s` installs it, or activate the environment that holds it.\n' "$1" "$1" >&2
+		elif ! sync_installs "$1"; then
+			printf 'pre-commit: the project declares %s, but %s: a precheck needs a host that runs it, so push from one. Where the tool does run on this host, %s; otherwise `git config hooks.localCi off` lets this clone push with its whole local CI off, tests included.\n' "$1" "$absent" "$remedy" >&2
+		elif [ -n "$synced" ]; then
+			printf 'pre-commit: the project declares %s: pass the extras or groups that hold it after --precheck.\n' "$1" >&2
+		else
+			printf 'pre-commit: the project declares %s: run `uv sync`, with the extras or groups that hold it.\n' "$1" >&2
+		fi
+		status=1
+	elif declared "$1" && sync_installs "$1"; then
+		printf 'pre-commit: %s could not be run here, and the project declares it, which refuses the commit; %s not run. Run `uv sync`, with the extras or groups that hold it, here or in the main checkout, and commit again; where that fails building the project, `uv sync --inexact --no-install-project` installs the tools without it. A project without uv activates the environment that holds the tool.\n' \
+			"$1" "$2" >&2
+		status=1
+	elif declared "$1"; then
+		printf 'pre-commit: %s could not be run here; %s skipped. The project declares it, but %s.\n' \
+			"$1" "$2" "$absent" >&2
+	else
+		printf 'pre-commit: %s could not be run here; %s skipped. The project configures it and does not declare it: `uv add --dev %s` installs it.\n' \
+			"$1" "$2" "$1" >&2
+	fi
+}
+
+# **The precheck's environment** (#636). A precheck runs the tools of an
+# environment holding the locked dependencies, with or without the project as
+# `sync_project` above says, and falls back on a commit's places where a sync
+# has no business:
+#
+# - `UV_PROJECT_ENVIRONMENT` when the caller sets one, as it is: not held to the
+#   pin either, since nothing here syncs it and a lock bump would wedge it;
+# - in a main checkout, a commit's places, as they are: the developer's, never
+#   synced here;
+# - in a linked worktree of a project not on uv, a commit's places too: with no
+#   `uv.lock`, either it declares no tool or there is no uv to sync with, and
+#   its tools are in the environment it activated (pip's, say);
+# - in any other linked worktree (the local CI's, a merge queue's, `git worktree add`),
+#   whose `.venv` is missing (it is untracked), stale (kept current only by the
+#   `test` block that runs after the precheck), or one of another flavour that
+#   must not be re-synced, an environment of the precheck's own in the
+#   worktree's git directory, which git removes with the worktree. Synced on
+#   every run (a fraction of a second from uv's cache), `--frozen` where there
+#   is a `uv.lock`, so its tools follow the commit's lock in a worktree kept
+#   between pushes; a sync that fails, or no uv to run it, fails the precheck.
+#
+# Made only when the project configures a Python tool. Sets `precheck_env`,
+# empty where a commit's places stand.
+precheck_env=''
+as_it_is=''
+synced=''
+precheck_environment() {
+	configured ruff ruff.toml .ruff.toml || configured mypy mypy.ini .mypy.ini setup.cfg:mypy || return 0
+	precheck_env=${UV_PROJECT_ENVIRONMENT:-}
+	if [ -n "$precheck_env" ]; then
+		as_it_is=1
+		return 0
+	fi
+	if ! gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) ||
+		! common=$(git rev-parse --git-common-dir 2>/dev/null) ||
+		! gitdir=$(CDPATH='' cd -- "$gitdir" 2>/dev/null && pwd -P) ||
+		! common=$(CDPATH='' cd -- "$common" 2>/dev/null && pwd -P); then
+		echo "pre-commit: git could not name this checkout's git directory, so the precheck has no environment." >&2
+		return 1
+	fi
+	[ "$gitdir" != "$common" ] || return 0
+	if [ ! -f uv.lock ]; then
+		command -v uv >/dev/null 2>&1 || return 0
+		declared ruff || declared mypy || return 0
+	fi
+	if ! command -v uv >/dev/null 2>&1; then
+		echo "pre-commit: uv is not on PATH, so a linked worktree's precheck has no environment." >&2
+		return 1
+	fi
+	precheck_env=$gitdir/precheck-venv
+	# The caller's `--locked` or `--frozen` stands instead: uv refuses either
+	# beside `--frozen`.
+	frozen=''
+	[ ! -f uv.lock ] || frozen=--frozen
+	for arg in "$@"; do
+		case $arg in
+		--locked | --frozen) frozen='' ;;
+		esac
+	done
+	printf 'pre-commit: uv sync%s%s%s, into %s\n' \
+		"${frozen:+ $frozen}" "${sync_project:+ $sync_project}" "${*:+ $*}" "$precheck_env" >&2
+	# shellcheck disable=SC2086 # `$frozen` and `$sync_project` are one word or none.
+	if ! UV_PROJECT_ENVIRONMENT=$precheck_env uv sync --quiet $frozen $sync_project "$@"; then
+		echo "pre-commit: uv sync failed, so the precheck has no environment." >&2
+		return 1
+	fi
+	synced=1
+}
+
+# ------------------------------------------------------- fix what is staged
+#
+# **The formatters run first, and fix (#1423).** A commit refused for its format
+# alone cost a turn to make again, and those were about half the refusals. So
+# before any check a commit formats the staged files a configured formatter
+# covers: a file staged whole in place, then added again; a partially staged
+# one from its index blob, the result written to the index alone
+# (`git hash-object -w`, `git update-index --cacheinfo`), so its unstaged part
+# stays as it is in the working tree. One line names what changed. A file a
+# formatter fails on is left as it was, with the command named, for the checks
+# after this, or the gate's, to report. Never under `--precheck`, whose
+# `--check` is the backstop, and never with a formatter the project does not
+# configure.
+#
+# `git commit <paths>` commits a temporary index that git made from HEAD and
+# those paths, and then installs the real one, which it holds locked as
+# `index.lock` beside it with the same paths added: the formatted files are
+# added to both, or the index would keep the unformatted ones staged.
+
+fixed=''
+fixed_index=''
+fix_tmp=''
+
+# The staged regular files that the pathspecs `$@` match, one per line: added,
+# copied, modified or retyped, never a link or a submodule. quotePath off, so a
+# non-ASCII path is listed as itself; one git quotes still, for a `"`, a `\` or
+# a control character in it, is named and left alone.
+staged_files() {
+	plain_git -c core.quotePath=false diff --cached --no-renames --diff-filter=ACMT --raw -- "$@" 2>/dev/null |
+		LC_ALL=C awk -F '\t' '{
+			split($1, m, " ")
+			if (m[2] != "100644" && m[2] != "100755") next
+			if (substr($2, 1, 1) == "\"") print "pre-commit: not formatted, as git quotes its name: " $2 | "cat >&2"
+			else print $2
+		}'
+}
+
+# git with its pathspecs read as written here, whatever `git --literal-pathspecs
+# commit` or the like exported to the hook.
+plain_git() {
+	GIT_LITERAL_PATHSPECS=0 GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 git "$@"
+}
+
+# The index entry of path `$1`: `TAG MODE BLOB STAGE\tPATH`.
+index_entry() {
+	plain_git --literal-pathspecs ls-files -v --stage -- "$1"
+}
+
+# The paths whose working-tree file can differ from the index, including
+# the fixed Git tags in `$1` that diff hides. Lowercase tags are
+# assume-unchanged, whether set explicitly or by core.ignoreStat.
+assume_tags=hsmrck
+unstaged() {
+	tags=$1
+	shift
+	plain_git -c core.quotePath=false diff --name-only --no-renames -- "$@" 2>/dev/null
+	plain_git -c core.quotePath=false ls-files -v -- "$@" 2>/dev/null | LC_ALL=C sed -n "s/^[$tags] //p"
+}
+
+# Batch a list with one path per line. Filter blank lines in the byte locale
+# and check that input remains before starting xargs, which on some hosts
+# runs the tool even with no input.
+each_path() {
+	LC_ALL=C awk 'length' | (
+		IFS= read -r first_path || exit 0
+		{
+			printf '%s\000' "$first_path"
+			LC_ALL=C tr '\n' '\000'
+		} | xargs -0 "$@"
+	)
+}
+
+# The lines of `$1` that are lines of `$2` (`$3` is `in`) or are not (`out`).
+# On stdin, `$2` then `$1`, an empty line between: no path is empty, and a list
+# of thousands of paths would pass the limit of one environment string.
+lines_of() {
+	{
+		printf '%s\n' "$2"
+		echo
+		printf '%s\n' "$1"
+	} | LC_ALL=C awk -v want="$3" '
+		!past && $0 == "" { past = 1; next }
+		!past { seen[$0] = 1; next }
+		$0 != "" && (($0 in seen) == (want == "in"))'
+}
+
+# Like plain_git, clear the exported pathspec modes before specifying literal.
+add_paths() {
+	printf '%s\n' "$@" |
+		GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 each_path git --literal-pathspecs add --
+}
+
+# `git add`s the paths `$@`, to the real index too where git commits a
+# temporary one (see above); refuses the commit where that fails.
+stage_again() {
+	if ! add_paths "$@"; then
+		printf 'pre-commit: git add failed, which refuses the commit; formatted but not staged again: %s\n' "$*" >&2
+		status=1
+		return 1
+	fi
+	case ${GIT_INDEX_FILE:-} in
+	*/next-index-*.lock)
+		real=${GIT_INDEX_FILE%/*}/index.lock
+		# A subshell: an assignment before a function call can outlive it.
+		if [ ! -f "$real" ] ||
+			! (GIT_INDEX_FILE=$real && export GIT_INDEX_FILE && add_paths "$@"); then
+			printf 'pre-commit: the index outside this commit still holds these as they were staged: %s\n' "$*" >&2
+		fi
+		;;
+	esac
+}
+
+# Newline-separated `$1`, space-separated.
+spaced() {
+	printf '%s\n' "$1" | tr '\n' ' ' | sed 's/ $//'
+}
+
+# A formatter's run `$1` that failed, its output `$2`.
+fix_failed() {
+	[ -z "$2" ] || printf '%s\n' "$2" >&2
+	printf 'pre-commit: %s failed; what it could not format is left as it was.\n' "$1" >&2
+}
+
+# Formats the staged files `$1`, one per line: those staged whole by running
+# `$2 PATH...` on the working tree and adding what changed, the partially
+# staged ones by running `$3 PATH IN OUT` on each index blob. `$4` is the
+# command that formats one file, to name when that fails.
+fix_staged() {
+	fix_files=$1
+	fix_tree=$2
+	fix_blob=$3
+	fix_by=$4
+	[ -n "$fix_files" ] || return 0
+	# Stat data that is merely stale would read as an unstaged change.
+	git update-index -q --refresh >/dev/null 2>&1
+	before=$(unstaged "${assume_tags}S")
+	whole=$(lines_of "$fix_files" "$before" out)
+	part=$(lines_of "$fix_files" "$before" in)
+	old_ifs=$IFS
+	set -f
+	if [ -n "$whole" ]; then
+		IFS='
+'
+		# shellcheck disable=SC2086 # one path per line
+		set -- $whole
+		IFS=$old_ifs
+		"$fix_tree" "$@"
+		changed=$(lines_of "$whole" "$(unstaged "$assume_tags")" in)
+		if [ -n "$changed" ]; then
+			IFS='
+'
+			# shellcheck disable=SC2086 # one path per line
+			set -- $changed
+			IFS=$old_ifs
+			# A formatter that writes a new file and renames it over the old
+			# one, as clang-format does, leaves its mode to the umask.
+			for path; do
+				case $(index_entry "$path") in
+				?\ 100755\ *) [ -x "$path" ] || chmod +x -- "$path" ;;
+				esac
+			done
+			! stage_again "$@" || fixed="${fixed:+$fixed }$(spaced "$changed")"
+		fi
+	fi
+	IFS='
+'
+	for path in $part; do
+		IFS=$old_ifs
+		fix_index "$path"
+	done
+	IFS=$old_ifs
+	set +f
+}
+
+# A private temporary directory, `$fix_tmp`, made once and removed on exit.
+need_tmp() {
+	[ -z "$fix_tmp" ] || return 0
+	if ! fix_tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit.XXXXXX"); then
+		fix_tmp=''
+		return 1
+	fi
+	trap 'rm -rf "$fix_tmp"' EXIT
+	# dash runs no EXIT trap for a signal that kills it: exit, which does.
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+}
+
+# Formats the index blob of partially staged `$1` with `$fix_blob`, and stages
+# what it makes in its place; the working tree is not touched.
+fix_index() {
+	entry=$(index_entry "$1")
+	tag=${entry%% *}
+	entry=${entry#* }
+	mode=${entry%% *}
+	blob=${entry#* }
+	blob=${blob%% *}
+	[ -n "$entry" ] || return 0
+	if ! need_tmp; then
+		printf 'pre-commit: mktemp failed, so %s was not formatted.\n' "$1" >&2
+		return 1
+	fi
+	if ! git cat-file blob "$blob" >"$fix_tmp/in"; then
+		printf 'pre-commit: could not read the staged %s, so it was not formatted.\n' "$1" >&2
+		return 1
+	fi
+	# A formatter that empties a file has failed, whatever it exits with.
+	if ! "$fix_blob" "$1" "$fix_tmp/in" "$fix_tmp/out" 2>"$fix_tmp/err" ||
+		{ [ ! -s "$fix_tmp/out" ] && [ -s "$fix_tmp/in" ]; }; then
+		fix_failed "$fix_by, on the staged part of $1," "$(cat "$fix_tmp/err")"
+		return 1
+	fi
+	if ! made=$(git hash-object -w --no-filters -- "$fix_tmp/out") ||
+		{ [ "$made" != "$blob" ] && ! update_blob "$tag" "$mode,$made,$1" "$1"; }; then
+		printf 'pre-commit: could not stage the formatted %s; it is left as staged.\n' "$1" >&2
+		return 1
+	fi
+	[ "$made" = "$blob" ] || fixed_index="${fixed_index:+$fixed_index }$1"
+}
+
+# Replacing an index entry clears its flags. Git's update-index cannot set
+# both bits on a path in one invocation: restore skip-worktree separately
+# for a lowercase s, and refuse the commit if that restoration fails.
+update_blob() {
+	case $1 in
+	S)
+		git update-index --cacheinfo "$2" --skip-worktree -- "$3" || return 1
+		;;
+	[$assume_tags])
+		git update-index --cacheinfo "$2" --assume-unchanged -- "$3" || return 1
+		;;
+	*)
+		git update-index --cacheinfo "$2" || return 1
+		;;
+	esac
+	if [ "$1" = s ] && ! git update-index --skip-worktree -- "$3"; then
+		printf 'pre-commit: could not restore skip-worktree on %s, which refuses the commit.\n' "$3" >&2
+		status=1
+	fi
+}
+
+# The one line naming what was formatted.
+report_fixed() {
+	if [ -n "$fixed_index" ]; then
+		printf 'pre-commit: formatted %s%sin the index alone, the working tree left as it was: %s\n' \
+			"$fixed" "${fixed:+; }" "$fixed_index" >&2
+	elif [ -n "$fixed" ]; then
+		printf 'pre-commit: formatted %s\n' "$fixed" >&2
+	fi
+}
+
+# ruff's safe fixes, then its format, as `fix_staged` runs them: on the working
+# tree, and on an index blob. `--force-exclude`, so a file the project excludes
+# is left alone although it is named; `--no-unsafe-fixes` whatever the
+# project's settings say. A fix that is left over is the check's to report.
+ruff_tree() {
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$ruff" check --fix-only --no-unsafe-fixes --force-exclude -- 2>&1); then
+		fix_failed "$ruff check --fix-only --no-unsafe-fixes" "$fix_said"
+	fi
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$ruff" format --force-exclude -- 2>&1); then
+		fix_failed "$ruff format" "$fix_said"
+	fi
+}
+ruff_blob() {
+	"$ruff" check --fix-only --no-unsafe-fixes --force-exclude --stdin-filename="$1" - <"$2" >"$3.fixed" &&
+		"$ruff" format --force-exclude --stdin-filename="$1" - <"$3.fixed" >"$3"
+}
+
+# Ruff's explicit filenames bypass its include settings. Discover notebooks
+# from the tree as Ruff normally does and intersect with the staged paths.
+# Select from the directory in which Ruff can discover every staged notebook.
+notebook_dir() {
+	while IFS= read -r name; do
+		[ -f "$name" ] && [ ! -L "$name" ] && continue
+		make_copy || return 1
+		notebook_root=$copy_dir
+		break
+	done <<EOF
+$1
+EOF
+}
+
+ruff_notebooks() (
+	notebook_ruff=$ruff
+	case $notebook_ruff in
+	/*) ;;
+	*) notebook_ruff=$PWD/$notebook_ruff ;;
+	esac
+	cd "$notebook_root" && root=$(pwd -P) &&
+		found=$("$notebook_ruff" check --show-files .) || return 1
+	selected=$(printf '%s\n' "$found" | while IFS= read -r name; do
+		case $name in
+		("$root"/*.ipynb) printf '%s\n' "${name#"$root"/}" ;;
+		esac
+	done)
+	lines_of "$1" "$selected" in
+)
+
+# ------------------------------------------------------ what the checks read
+#
+# **A commit checks what it commits (#1466, decided on #1484).** Where a file
+# the checks read (`*.py`, `*.pyi`, `*.ipynb`, and the config files) differs
+# from what the index holds, or an untracked one that git does not ignore is
+# there, ruff and mypy run in a copy of the index, made once under `$TMPDIR`
+# with `git checkout-index`; otherwise in place, as a precheck always does. So
+# an unstaged violation does not refuse a commit, an unstaged fix does not let
+# one through, and an untracked file is never checked. A check run in the copy
+# is run as it would be here: from its top, on `.`, by the same path.
+#
+# - ruff runs there without its cache, whose entries are this checkout's.
+# - mypy gets the git-ignored loose `.py` and `.pyi` files too (a generated
+#   `_version.py`, say; not a `.venv` or a `build/`, which git lists as a
+#   directory), and this checkout's cache, unless the project sets its own.
+#   A project with a submodule, which the copy has nothing of, or with this
+#   checkout's own path in its config, is not type-checked there: the copy
+#   cannot stand for it, and the gate's precheck does it.
+# - A finding there refuses the commit. A tool that fails there (2 and up), as
+#   one that could not make the copy, is named and left to the gate: the copy
+#   is not this checkout, and a commit refused for its difference would be
+#   refused for nothing.
+# - LFS objects come out of the index as their pointers. Where one the checks
+#   read is what the index holds, the working tree's file, its content, takes
+#   the pointer's place; where one is not, the copy cannot stand for the
+#   commit, as one that could not be made.
+# - Left as the working tree has them: which tools the config files configure,
+#   and a `cache_dir` mypy's section sets; a file a project adds by its own patterns
+#   (ruff's `extend-include`) beyond those above, and a skip-worktree file
+#   that is not also marked assume-unchanged, do not make a copy. An
+#   assume-unchanged file can have hidden edits, so a commit without deferred
+#   checks uses a copy even where core.ignoreStat set the flag automatically.
+
+copy_dir=''
+copy_failed=''
+
+# Is there a file the checks read whose working-tree copy is not what the
+# index holds, or an untracked one git does not ignore?
+tree_differs() {
+	set -- '*.py' '*.pyi' '*.ipynb' '*.toml' '*.ini' '*.cfg' '*.gitignore'
+	git update-index -q --refresh >/dev/null 2>&1
+	[ -n "$(unstaged "$assume_tags" "$@")" ] ||
+		[ -n "$(plain_git ls-files -o --exclude-standard -- "$@" 2>/dev/null)" ]
+}
+
+# Makes the copy of the index, `$copy_dir`, once; says so where it cannot.
+# ruff applies `.gitignore` only inside a git repository, so a tracked file
+# the project ignores, a vendored one say, would be checked there and not
+# here: a `.git` directory makes the copy one to it, with this clone's
+# `info/exclude`. Neither tool runs git, so it need hold nothing else.
+make_copy() {
+	[ -z "$copy_failed" ] || return 1
+	copy_version=index
+	# Notebook discovery can make a copy before formatting changes the index.
+	# It is reusable only while the staged contents still match.
+	[ -z "$fixed$fixed_index" ] || copy_version=index-formatted
+	[ -z "$copy_dir" ] || [ "$copy_dir" != "$fix_tmp/$copy_version" ] || return 0
+	copy_failed=1
+	if need_tmp; then
+		copy_target=$fix_tmp/$copy_version
+	fi
+	if [ -n "$fix_tmp" ] && mkdir "$copy_target" &&
+		plain_git -c filter.lfs.process= -c filter.lfs.smudge=cat -c filter.lfs.required=false checkout-index -a --prefix="$copy_target/" &&
+		mkdir -p "$copy_target/.git/info"; then
+		exclude=$(git rev-parse --git-path info/exclude 2>/dev/null) &&
+			[ -f "$exclude" ] && cp -- "$exclude" "$copy_target/.git/info/exclude"
+		if why=$(lfs_in_copy "$copy_target"); then
+			copy_dir=$copy_target
+			copy_failed=''
+			return 0
+		fi
+		printf 'pre-commit: %s; the Python checks were left to the gate.\n' "$why" >&2
+		return 1
+	fi
+	echo "pre-commit: could not copy the index to check what is staged; the Python checks were left to the gate." >&2
+	return 1
+}
+
+# Puts in the copy `$1`, in place of its pointer, each LFS file the checks
+# read whose working-tree file is what the index holds; names the first one
+# that is not, or cannot be put there.
+lfs_in_copy() {
+	IFS='
+'
+	set -f
+	differing=$(unstaged "$assume_tags" '*.py' '*.pyi' '*.ipynb')
+	for path in $(plain_git -c core.quotePath=false ls-files -- '*.py' '*.pyi' '*.ipynb' 2>/dev/null |
+		plain_git -c core.quotePath=false check-attr --cached --stdin filter 2>/dev/null | sed -n 's/: filter: lfs$//p'); do
+		case $path in
+		\"*)
+			echo "an LFS file the checks read has a name the copy of the index cannot take"
+			return 1
+			;;
+		esac
+		if printf '%s\n' "$differing" | grep -Fxq -- "$path"; then
+			echo "the LFS file $path is not what is staged, and the copy of the index holds only its pointer"
+			return 1
+		fi
+		if ! cp -p -- "$path" "$1/$path" 2>/dev/null; then
+			echo "the LFS file $path could not be put in the copy of the index"
+			return 1
+		fi
+	done
+}
+
+# Does mypy's own section of its config set `cache_dir`?
+mypy_sets_cache_dir() {
+	set --
+	for config in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+		[ ! -f "$config" ] || set -- "$@" "$config"
+	done
+	[ "$#" -gt 0 ] || return 1
+	awk '/^[[:space:]]*\[/ { in_mypy = ($0 ~ /^[[:space:]]*\[(tool[.])?mypy\][[:space:]]*$/) }
+		in_mypy && /^[[:space:]]*cache_dir[[:space:]]*=/ { found = 1 }
+		END { exit !found }' "$@" 2>/dev/null
+}
+
+# Why mypy cannot be run in the copy, if it cannot.
+copy_unfit() {
+	if plain_git ls-files --stage 2>/dev/null | grep -q '^160000 '; then
+		echo "the project has a submodule, which the copy of the index has nothing of"
+		return 0
+	fi
+	for config in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+		if [ -f "$config" ] && grep -Fq -- "$PWD" "$config"; then
+			echo "$config names this checkout's own path"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Copies the git-ignored loose `.py` and `.pyi` files into the copy.
+add_ignored() {
+	old_ifs=$IFS
+	IFS='
+'
+	set -f
+	for path in $(plain_git -c core.quotePath=false ls-files -o -i --exclude-standard --directory 2>/dev/null |
+		grep -E '[.]pyi?$'); do
+		IFS=$old_ifs
+		case $path in
+		\"*) continue ;;
+		*/*) mkdir -p -- "$copy_dir/${path%/*}" ;;
+		esac
+		cp -p -- "$path" "$copy_dir/$path" 2>/dev/null
+	done
+	IFS=$old_ifs
+	set +f
+}
+
+# Runs the check `$@` in the copy: a finding refuses the commit, a failure of
+# the tool there is named and left to the gate. Returns the check's status.
+run_in_copy() {
+	printf 'pre-commit: %s, on what is staged (a copy of the index)\n' "$*" >&2
+	checker=$1
+	shift
+	case $checker in
+	/*) ;;
+	*) checker=$PWD/$checker ;;
+	esac
+	(
+		cd "$copy_dir" 2>/dev/null || exit 2
+		"$checker" "$@"
+	)
+	checked=$?
+	case $checked in
+	0) ;;
+	1) status=1 ;;
+	*) printf 'pre-commit: %s failed in the copy of the index; that check was left to the gate.\n' "${checker##*/}" >&2 ;;
+	esac
+	return "$checked"
+}
+
+# `lint` in the copy: C901 and RUF100 are reported there too, never refused.
+lint_in_copy() {
+	run_in_copy "$1" check --no-cache --ignore C901,RUF100 . || return 0
+	report=$(cd "$copy_dir" 2>/dev/null && "$checker" check --no-cache --exit-zero --quiet . 2>/dev/null)
+	[ -z "$report" ] || printf 'pre-commit: reported, not refused:\n%s\n' "$report" >&2
+}
+
+python_ready=1
+if [ -n "$precheck" ] && ! precheck_environment "$@"; then
+	echo "pre-commit: the Python format, lint and type checks were not run." >&2
+	status=1
+	python_ready=''
+fi
+
+staged_python=''
+staged_notebooks=''
+if [ -z "$precheck" ]; then
+	staged_python=$(staged_files '*.py' '*.pyi')
+	staged_notebooks=$(staged_files '*.ipynb')
+fi
+
+# Looked up once, for the fix and the checks, and before the C++ half puts its
+# directories on PATH. A commit whose whole-tree checks are deferred looks it up
+# only to fix what it stages.
+ruff=''
+ruff_wanted=''
+if [ -n "$python_ready" ] && configured ruff ruff.toml .ruff.toml &&
+	{ [ -z "$deferred" ] || [ -n "$staged_python$staged_notebooks" ]; }; then
+	if [ -n "$deferred" ] && [ -z "$staged_python" ]; then
+		# Without Ruff, we cannot tell whether it includes any of these notebooks.
+		! locate ruff 2>/dev/null || ruff=$tool
+	else
+		ruff_wanted=1
+		! locate ruff || ruff=$tool
+	fi
+fi
+
+if [ -n "$staged_notebooks" ] && [ -n "$ruff" ]; then
+	notebook_root=$PWD
+	if notebook_dir "$staged_notebooks" && notebooks=$(ruff_notebooks "$staged_notebooks"); then
+		[ -z "$notebooks" ] || staged_python="${staged_python:+$staged_python
+}$notebooks"
+	else
+		echo "pre-commit: could not discover Ruff's notebooks; leaving them as staged." >&2
 	fi
 fi
 
 # ---------------------------------------------------------------------- C++
 #
-# Tracked files, not staged ones: a commit is checked as the tree it leaves.
+# The check reads what the commit holds (#1466): the tracked files, those whose
+# working-tree copy is what the index holds on disk in one process, the others
+# from their index blobs, so an unstaged violation does not refuse a commit and
+# an unstaged fix does not let one through. A precheck checks them all on disk.
 
-# Prefer the project's pinned clang tools in `.venv/bin`, when it has them, over
-# whatever is on PATH: clang-format's output changes between major versions. A
+# The precheck's environment holds what the commit's lock declares, a pinned
+# clang-format among it perhaps: after the `.venv`s below, before PATH.
+[ -z "$precheck_env" ] || PATH="$precheck_env/bin:$PATH"
+
+# Without a `.checking-tools` pin (below), prefer the project's clang tools in
+# `.venv/bin`, when it has them, over whatever is on PATH: clang-format's output
+# changes between major versions. A
 # linked worktree (`git worktree add`) has no `.venv` of its own, as it is
 # untracked, or one `uv run` made that holds only what the project declares, so
 # the main checkout's comes next: the directory holding the common git
@@ -103,56 +1110,315 @@ if common=$(git rev-parse --git-common-dir 2>/dev/null) &&
 fi
 [ ! -d .venv/bin ] || PATH="$PWD/.venv/bin:$PATH"
 
-# **The pinned major version, when the project declares one**: the first line
-# of `.clang-format-version`, `22` or `22.1.8`, of which only the major is
-# compared. A clang-format of another major formats differently and would
-# report violations in files the commit never touched, so it is not run: the
-# format check is skipped, loudly, as for a missing tool. Without the file,
+# **The pinned version, when the project declares one**: the version after
+# `clang-format` on the first line of `.checking-tools` that names it (#1734),
+# else, where that names none, the first line of `.clang-format-version`, the
+# pin before it (#616). Its leading `N[.N...]` is compared in as many
+# components as it names: `22` takes any 22.x, `22.1.8` only 22.1.8, not
+# 22.1.7 or 22.1.80. It is the version `clang-format --version` prints, not a
+# wheel's: `22.1.8.1` would match no clang-format at all. A clang-format of
+# another version formats differently and would report violations in files the
+# commit never touched, so it is not run: the format check is skipped, loudly,
+# as for a missing tool, and a precheck fails. The tidy runner holds
+# clang-tidy to its own pin, read the same way. Without either file,
 # whichever clang-format is found is used.
-pin_major=''
-if [ -f .clang-format-version ]; then
-	pin=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' .clang-format-version)
-	pin_major=${pin%%.*}
-	case $pin_major in
+#
+# **A `.checking-tools` pin names its binary too (#1735)**: the clang-format in
+# `clang-format/<pin>/bin` under this host's pinned tools (`tools` below), never
+# `.venv/bin` or PATH, so a session and the queue's runner, on Linux or macOS,
+# check a commit with the same one. Missing, or of another version, it fails
+# the check, commit and precheck alike, naming the plain `uv` command that
+# installs it there (`install_command`).
+cf=clang-format
+cf_dir=''
+pin=''
+pin_file=''
+line=''
+if [ -f .checking-tools ]; then
+	line=$(sed -n 's/^[[:space:]]*clang-format[[:space:]][[:space:]]*\([^[:space:]#][^[:space:]#]*\).*/\1/p' .checking-tools | sed -n 1p)
+	[ -z "$line" ] || pin_file=.checking-tools pin_what='the clang-format pin of .checking-tools'
+fi
+if [ -z "$pin_file" ] && [ -f .clang-format-version ]; then
+	line=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' .clang-format-version)
+	pin_file=.clang-format-version pin_what=.clang-format-version
+fi
+if [ -n "$pin_file" ]; then
+	case ${line%%.*} in
 	'' | *[!0-9]*)
-		printf 'pre-commit: .clang-format-version does not begin with a version ("%s"); the clang-format version was not checked.\n' \
-			"$pin" >&2
-		pin_major=''
+		printf 'pre-commit: %s does not begin with a version ("%s"); the clang-format version was not checked.\n' \
+			"$pin_what" "$line" >&2
 		;;
+	*) pin=$(printf '%s\n' "$line" | sed 's/^\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/') ;;
 	esac
 fi
-# The major version of the clang-format on PATH, or nothing when its
+if [ -n "$pin" ] && [ "$pin_file" = .checking-tools ]; then
+	# The host's helper file, outside any repository, says where the pinned tools
+	# are; a host without one has them under a directory of the hooks' own (#2232).
+	# A relative XDG directory is ignored, as the XDG spec says: it would name one
+	# inside each checkout or gate worktree.
+	config_home=${XDG_CONFIG_HOME:-}
+	case $config_home in /*) ;; *) config_home="${HOME:-}/.config" ;; esac
+	data_home=${XDG_DATA_HOME:-}
+	case $data_home in /*) ;; *) data_home="${HOME:-}/.local/share" ;; esac
+	tools=$("$config_home/managed-gate/host" tools 2>/dev/null) || tools=''
+	case $tools in /*) ;; *) tools="$data_home/managed-gate/tools" ;; esac
+	cf_dir="$tools/clang-format/$pin"
+	cf="$cf_dir/bin/clang-format"
+fi
+# The version of the clang-format the hook runs, `22.1.8`, or nothing when its
 # `--version` line cannot be read.
-format_major() {
-	clang-format --version 2>/dev/null |
-		sed -n 's/.*clang-format version \([0-9][0-9]*\).*/\1/p' | sed -n 1p
+format_version() {
+	"$cf" --version 2>/dev/null |
+		sed -n 's/.*clang-format version \([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/p' | sed -n 1p
+}
+# Is version `$1` pin `$2`, in every component the pin names?
+pinned() {
+	case $1 in "$2" | "$2".*) return 0 ;; esac
+	return 1
+}
+# What to install for pin `$1`: always a wildcard, as `==22` would take 22.0.0
+# alone, and `==22.1.8` no wheel re-released as 22.1.8.1 (#1735).
+pin_spec() { printf '%s.*' "$1"; }
+# The command that installs pinned clang-format in `$cf_dir`: plain uv, so a
+# machine with nothing else can run it. Its own tool directory keeps it apart from
+# the user's uv tools, and from every other version. Each word is quoted, so
+# it pastes into zsh too, whose NOMATCH refuses an unquoted `==22.*`.
+install_command() {
+	printf 'UV_TOOL_DIR=%s UV_TOOL_BIN_DIR=%s uv tool install %s' "$(shell_quote "$cf_dir")" \
+		"$(shell_quote "$cf_dir/bin")" "$(shell_quote "clang-format==$(pin_spec "$pin")")"
+}
+# `$1` in single quotes, each `'` in it as `'\''`.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# **Only a config git tracks counts (#2239).** An untracked one is this clone's
+# alone, written there by the tool that wrote this hook, say: it would impose a
+# style the project never chose, and one the gate, which checks a commit's own
+# files, does not see. The directories that hold a tracked config, `./` and
+# `./src/`, one per line; in each clang-format reads `.clang-format` before
+# `_clang-format`, so an untracked one of the first hides a tracked second.
+config_dirs=$(plain_git -c core.quotePath=false ls-files -- .clang-format '*/.clang-format' _clang-format '*/_clang-format' 2>/dev/null |
+	while IFS= read -r config; do
+		dir=${config%"${config##*/}"}
+		[ -f "$config" ] || continue
+		[ "${config##*/}" = .clang-format ] || [ ! -f "$dir.clang-format" ] || continue
+		printf './%s\n' "$dir"
+	done)
+
+# The files of `$1`, one per line, in or under a directory of `config_dirs`.
+covered() {
+	{
+		printf '%s\n' "$config_dirs"
+		echo
+		printf '%s\n' "$1"
+	} | LC_ALL=C awk '
+		!past && $0 == "" { past = 1; next }
+		!past { dirs[$0] = 1; next }
+		$0 != "" {
+			dir = "./" $0
+			while (dir != "") {
+				sub(/[^\/]*$/, "", dir)
+				if (dir in dirs) { print; next }
+				sub(/\/$/, "", dir)
+			}
+		}'
 }
 
-# Newline-separated paths on stdin, run as `xargs -0 ARGS... PATHS`: a path
-# with a space in it stays one path. `-0` is in POSIX since 2024, and GNU, BSD
-# and busybox have long had it.
-each_path() { grep -v '^$' | tr '\n' '\000' | xargs -0 "$@"; }
-
 # quotePath off, so a non-ASCII path is listed as itself rather than C-quoted.
-sources=$(git -c core.quotePath=false ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' 2>/dev/null)
-headers=$(git -c core.quotePath=false ls-files -- '*.h' '*.hh' '*.hpp' '*.hxx' 2>/dev/null)
-formattable=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
+# Module units (`.cppm`, `.ixx`, `.mxx`) count as sources; inline and template
+# bodies (`.inl`, `.ipp`, `.tpp`, `.tcc`) and CUDA headers as headers. Not
+# `.inc` or `.def`: those are often X-macro tables, which clang-format mangles.
+sources=$(plain_git -c core.quotePath=false ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' 2>/dev/null)
+headers=$(plain_git -c core.quotePath=false ls-files -- '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh' 2>/dev/null)
+cpp_files=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
+formattable=$(covered "$cpp_files")
 
-if ! command -v clang-format >/dev/null 2>&1; then
-	echo "pre-commit: clang-format is not on PATH; the format check was skipped." >&2
-elif [ -z "$formattable" ]; then
-	: # nothing to format
-elif [ -n "$pin_major" ] && found=$(format_major) && [ "$found" != "$pin_major" ]; then
-	printf 'pre-commit: %s is clang-format %s, not %s as .clang-format-version pins; the format check was skipped. Put clang-format %s first on PATH, or in .venv/bin.\n' \
-		"$(command -v clang-format)" "${found:-of an unknown version}" "$pin_major" "$pin_major" >&2
-else
-	echo "pre-commit: clang-format --dry-run -Werror" >&2
-	# One process over every tracked file (xargs splits only at the argument
-	# limit): about a second for a whole tree.
-	printf '%s\n' "$formattable" | each_path clang-format --dry-run -Werror -- || status=1
+# A format check that cannot be run, for the reason `$1`, with the advice `$2`:
+# skipped, saying so; under `--precheck` a failure, when there is a file to
+# check (#636), as at commit for a clang-format `.checking-tools` pins (#1735).
+format_not_run() {
+	if [ -n "$precheck" ] && [ -n "$formattable" ]; then
+		printf 'pre-commit: %s, which fails a precheck; the format check was not run.%s\n' "$1" "$2" >&2
+		status=1
+	elif [ -n "$cf_dir" ] && [ -n "$formattable" ]; then
+		printf 'pre-commit: %s, which fails the commit; the format check was not run.%s\n' "$1" "$2" >&2
+		status=1
+	else
+		printf 'pre-commit: %s; the format check was skipped.%s\n' "$1" "$2" >&2
+	fi
+}
+
+# Can the clang-format the hook runs be run, at the pin? If not, says why in
+# `cf_problem`, and what to do in `cf_advice`. Asked once, when there is a file
+# to format.
+cf_asked=''
+cf_problem=''
+cf_advice=''
+clang_format_usable() {
+	if [ -z "$cf_asked" ]; then
+		cf_asked=1
+		if [ -n "$cf_dir" ] && [ ! -x "$cf" ]; then
+			cf_problem="clang-format $pin, as .checking-tools pins, is not installed at $cf"
+			cf_advice=" Install it: $(install_command)"
+		elif ! command -v "$cf" >/dev/null 2>&1; then
+			cf_problem="clang-format is not on PATH"
+		elif [ -n "$pin" ] && found=$(format_version) && ! pinned "$found" "$pin"; then
+			cf_problem="$(command -v "$cf") is clang-format ${found:-of an unknown version}, not $pin as $pin_file pins"
+			if [ -n "$cf_dir" ]; then
+				cf_advice=" Install it again: $(install_command) --force"
+			else
+				cf_advice=" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
+			fi
+		fi
+	fi
+	[ -z "$cf_problem" ]
+}
+
+# clang-format, as `fix_staged` runs it: on the working tree, and on an index
+# blob. `--fallback-style=none`, so a file no `.clang-format` covers is left
+# as it is.
+clang_tree() {
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$cf" -i --style=file --fallback-style=none -- 2>&1); then
+		fix_failed "clang-format -i --style=file --fallback-style=none" "$fix_said"
+	fi
+}
+clang_blob() {
+	"$cf" --style=file --fallback-style=none --assume-filename="$1" <"$2" >"$3" || return
+	# A file `.clang-format-ignore` names comes back empty: it is left as it is.
+	[ -s "$3" ] || cat "$2" >"$3"
+}
+
+# The format check of the index blob of `$1`, for a file whose working-tree
+# copy differs from it. A link or a submodule is the working tree's to check.
+check_blob() {
+	entry=$(index_entry "$1")
+	case $entry in
+	?\ 100644\ * | ?\ 100755\ *) ;;
+	'')
+		printf 'pre-commit: not checked, as git quotes its name: %s\n' "$1" >&2
+		return 0
+		;;
+	*) return 0 ;;
+	esac
+	blob=${entry#* }
+	blob=${blob#* }
+	blob=${blob%% *}
+	if ! need_tmp || ! git cat-file blob "$blob" >"$fix_tmp/check"; then
+		printf 'pre-commit: could not read the staged %s; its format check was left to the gate.\n' "$1" >&2
+		return 0
+	fi
+	"$cf" --dry-run -Werror --assume-filename="$1" <"$fix_tmp/check"
+}
+
+# ------------------------------------------------------------------ the run
+
+if [ -n "$staged_python" ] && [ -n "$ruff" ]; then
+	fix_staged "$staged_python" ruff_tree ruff_blob \
+		"$ruff check --fix-only --no-unsafe-fixes, then $ruff format"
+elif [ -z "$ruff" ] && [ -n "$ruff_wanted" ] && [ -n "$deferred" ]; then
+	echo "pre-commit: the staged Python files were not formatted." >&2
 fi
 
-if [ "$status" -ne 0 ]; then
+staged_cpp=''
+[ -n "$precheck" ] ||
+	staged_cpp=$(staged_files '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' \
+		'*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh')
+
+all_staged=$staged_cpp
+staged_cpp=$(covered "$all_staged")
+[ "$staged_cpp" = "$all_staged" ] ||
+	echo "pre-commit: the staged C++ files that no tracked .clang-format covers were not formatted." >&2
+
+if [ -n "$staged_cpp" ] && clang_format_usable; then
+	fix_staged "$staged_cpp" clang_tree clang_blob "clang-format --style=file --fallback-style=none"
+elif [ -n "$staged_cpp" ] && [ -n "$deferred" ] && [ -n "$cf_dir" ]; then
+	printf 'pre-commit: %s, which fails the commit; the staged C++ files were not formatted.%s\n' \
+		"$cf_problem" "$cf_advice" >&2
+	status=1
+elif [ -n "$staged_cpp" ] && [ -n "$deferred" ]; then
+	printf 'pre-commit: %s; the staged C++ files were not formatted.%s\n' "$cf_problem" "$cf_advice" >&2
+fi
+report_fixed
+
+if [ -n "$deferred" ]; then
+	echo "pre-commit: whole-tree checks run in the gate's precheck." >&2
+	[ "$status" -eq 0 ] || echo "Commit blocked: fix the failures above and commit again." >&2
+	exit "$status"
+fi
+
+if [ -n "$python_ready" ]; then
+	in_copy=''
+	if [ -z "$precheck" ] && { [ -n "$ruff" ] || configured mypy mypy.ini .mypy.ini setup.cfg:mypy; } &&
+		tree_differs; then
+		in_copy=1
+	fi
+	if ! configured ruff ruff.toml .ruff.toml; then
+		unconfigured ruff "the format and lint checks were"
+	elif [ -z "$ruff" ]; then
+		not_run ruff "the format and lint checks were"
+	elif [ -z "$in_copy" ]; then
+		run "$ruff" format --check .
+		lint "$ruff"
+	elif make_copy; then
+		run_in_copy "$ruff" format --check --no-cache .
+		lint_in_copy "$ruff"
+	fi
+	if ! configured mypy mypy.ini .mypy.ini setup.cfg:mypy; then
+		unconfigured mypy "the type check was"
+	elif ! locate mypy; then
+		not_run mypy "the type check was"
+	elif [ -z "$in_copy" ]; then
+		run "$tool" .
+	elif unfit=$(copy_unfit); then
+		printf 'pre-commit: mypy was not run on what is staged, as %s; the gate runs it.\n' "$unfit" >&2
+	elif make_copy; then
+		mypy=$tool
+		add_ignored
+		if [ -n "${MYPY_CACHE_DIR:-}" ] || mypy_sets_cache_dir; then
+			run_in_copy "$mypy" .
+		else
+			run_in_copy "$mypy" --cache-dir="$PWD/.mypy_cache" .
+		fi
+	fi
+fi
+
+[ "$formattable" = "$cpp_files" ] ||
+	echo "pre-commit: the C++ files that no tracked .clang-format covers were not checked." >&2
+if [ -z "$formattable" ] && command -v "$cf" >/dev/null 2>&1; then
+	: # nothing to format
+elif ! clang_format_usable; then
+	format_not_run "$cf_problem" "$cf_advice"
+else
+	echo "pre-commit: clang-format --dry-run -Werror" >&2
+	# A commit checks what it commits: a file whose working-tree copy is not
+	# what the index holds is checked from its index blob, one by one.
+	in_place=$formattable
+	from_index=''
+	if [ -z "$precheck" ]; then
+		git update-index -q --refresh >/dev/null 2>&1
+		differ=$(unstaged "${assume_tags}S")
+		in_place=$(lines_of "$formattable" "$differ" out)
+		from_index=$(lines_of "$formattable" "$differ" in)
+	fi
+	# One process over every other tracked file (xargs splits only at the
+	# argument limit): about a second for a whole tree.
+	if [ -n "$in_place" ]; then
+		printf '%s\n' "$in_place" | each_path "$cf" --dry-run -Werror -- || status=1
+	fi
+	old_ifs=$IFS
+	IFS='
+'
+	set -f
+	for path in $from_index; do
+		IFS=$old_ifs
+		check_blob "$path" || status=1
+	done
+	IFS=$old_ifs
+	set +f
+fi
+
+if [ "$status" -ne 0 ] && [ -n "$precheck" ]; then
+	echo "Precheck failed: fix the failures above." >&2
+elif [ "$status" -ne 0 ]; then
 	echo "Commit blocked: fix the failures above and commit again." >&2
 fi
 exit "$status"

@@ -1,17 +1,4 @@
-<!-- wcp: CLAUDE.md base=c7223b05ddd0 type=cpp-python -->
-<!-- wcp-declined: a6e5ec6d33d8 CLAUDE.md Discipline -->
-<!-- wcp-declined: 1a2483f6e234 Plan Adherence -->
-<!-- wcp-declined: e1a2b49b4c80 Reference Correctness -->
-<!-- wcp-declined: 027569c8a6fc Common Mistakes -->
-<!-- wcp-declined: e9feadcddcb5 Testing (GoogleTest) -->
-<!-- wcp-declined: a87ec66c5246 Python -->
-<!-- wcp-declined: cc3df5ee540d Testing (pytest) -->
-<!-- wcp-declined: 004504610dd6 Dependencies -->
-<!-- wcp-declined: 69dc0f786da4 nanobind Bindings -->
-<!-- wcp-declined: c4fc130d1235 Ownership and Lifetime -->
-<!-- wcp-declined: cf8d0fc1773f Type Conversions -->
-<!-- wcp-declined: 7e7de94f1273 Testing Bindings -->
-<!-- wcp-declined: 9070a09f6181 LSP -->
+<!-- managed-file: CLAUDE.md base=c7223b05ddd0 type=cpp-python -->
 # Project: mip-concurrent
 
 Concurrent MIP solving: diversified HiGHS solvers race the same model, exchange solutions and variable bounds through shared pools without a coordinator thread, and heuristic workers (local search, LNS) improve the shared solutions. The design follows *Race, Exchange, Improve* (Mexi & Rehfeldt, [arXiv:2609.05954](https://arxiv.org/abs/2609.05954)). C++23, a Python module (pybind11), HiGHS with the heuristics of [mip-heuristics](https://github.com/spoorendonk/mip-heuristics) compiled in.
@@ -145,6 +132,14 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_CONCURRENT_REQUIRE_LINT=ON && cm
 
 ```test
 ctest --test-dir build --output-on-failure -j"$(nproc)"
+```
+
+A push of documentation alone skips the gate, except for the site's sources, which `docs_build` and `options_doc` check:
+
+```ci-code
+^docs/
+^README\.md$
+^bench/README\.md$
 ```
 
 The first build compiles the whole HiGHS tree, so install ccache, with `base_dir` covering the push gate's worktree too (`dev/build.md`). GCC 14 or later: GCC 13 has no `<print>`.
