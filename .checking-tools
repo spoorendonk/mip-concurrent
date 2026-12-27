@@ -1,7 +1,7 @@
 # The versions this repository's checking tools are pinned at, one `name version`
-# per line. The git hooks check clang-format and clang-tidy at these versions.
-# The same pins as the `tools` block under Build & Test, which installs them:
-# change both together.
+# per line. pre-commit formats with this clang-format; clang-tidy and ruff run
+# from .venv, where the `tools` block under Build & Test installs the same
+# versions: change both together.
 
 ruff         0.16.3
 clang-format 22.1.8

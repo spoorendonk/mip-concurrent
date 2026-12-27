@@ -7,7 +7,7 @@ Concurrent MIP solving: diversified HiGHS solvers race the same model, exchange 
 
 | Before you | Read |
 |---|---|
-| add or change a test, chase a flaky or slow one, or change shared state or how the race stops | `dev/testing.md` |
+| add or change a test, chase a flaky or slow one, or change shared state, how the race stops or where HiGHS solves (an LNS sub-solve) | `dev/testing.md` |
 | run, judge or change a benchmark, tune a constant, or change the live table or the result lines | `dev/benchmarks.md`, then `bench/README.md` by section |
 | add or change a flag, an option, a result field or the C++ API, or touch `python/` | `dev/python.md` |
 | bump the mip-heuristics pin, edit the HiGHS patch, add a target or dependency, or touch the hooks, the lint configuration, packaging, the wheel, a release, ccache, CUDA, macOS or arm64 | `dev/build.md` |
@@ -37,7 +37,7 @@ build/mip-concurrent build/_deps/highs-src/check/instances/flugpl.mps --threads 
 - **Match references exactly.** Implementing from a paper (ReXi, Local-MIP, FJ, LNS) allows no shortcut that changes behaviour. Where it is ambiguous, take a reading and record the ambiguity in a comment beside the code.
 - Don't invent APIs: verify that functions, options and callbacks exist in the pinned HiGHS.
 - **Performance matters**, but profile before micro-optimising. Exchange overhead must stay far below 1% of solve time.
-- `bench/stages.py`, `bench/README.md`, `.githooks/` and `CMakeLists.txt` are large: search them and read by section. clangd reads `build/compile_commands.json`.
+- `bench/stages.py`, `bench/README.md`, `.githooks/` and `CMakeLists.txt` are large: search them and read by section. Bound every command's output. clangd reads `build/compile_commands.json`.
 
 ## Boundaries
 

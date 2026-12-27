@@ -37,7 +37,7 @@ Pass it options as normal variables set before `FetchContent_MakeAvailable`, as 
 1. Have a commit on mip-heuristics' main tagged there, through the hub. If the hub says not to wait for a tag, leave `MIP_HEURISTICS_TAG` empty and re-pin to the tag once there is one.
 2. Set `MIP_HEURISTICS_TAG` to the tag and `MIP_HEURISTICS_SHA` to the commit's full SHA (`git ls-remote <repo> 'refs/tags/<tag>*'`: the `^{}` line for an annotated tag, else the plain one).
 3. Run the clean, build and test blocks.
-4. Commit the bump alone, naming the mip-heuristics commits it takes in, with whatever the new pin makes the gate need.
+4. Commit the bump alone, naming the mip-heuristics commits it takes in, with whatever the new pin makes the gate need, and announce it through the hub.
 
 A changed patch there can move every benchmark here.
 

@@ -101,7 +101,7 @@ endif()
 # ThreadSanitizer build, for the race's concurrency tests.  Set before any
 # dependency is fetched, so HiGHS, mip-heuristics and Catch2 are instrumented
 # too: an uninstrumented library hides the accesses TSan needs to see.  Use a
-# build directory of its own (AGENTS.md, Build & Test).
+# build directory of its own (dev/testing.md, ThreadSanitizer).
 option(MIP_CONCURRENT_TSAN "Build every target with ThreadSanitizer" OFF)
 if(MIP_CONCURRENT_TSAN)
     add_compile_options(-fsanitize=thread -g)
