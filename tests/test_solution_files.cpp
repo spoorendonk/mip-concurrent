@@ -247,14 +247,16 @@ TEST_CASE("a race writes a file per incumbent, the last its reported solution",
         // dcmulti minimises.
         CHECK(objective <= previous);
         previous = objective;
-        // Dated in order, and no earlier than the time it records.
+        // Dated in order, and no earlier than the time it records.  In double
+        // parentheses, so that Catch2 prints no date: libc++'s file clock
+        // counts in __int128, which it cannot print.
         const auto date = std::filesystem::last_write_time(path);
-        CHECK(date >= previous_date);
+        CHECK((date >= previous_date));
         previous_date = date;
         const auto recorded =
             before + std::chrono::duration_cast<std::chrono::system_clock::duration>(
                          std::chrono::duration<double>(time_s));
-        CHECK(std::chrono::file_clock::to_sys(date) + kFileClockSlack >= recorded);
+        CHECK((std::chrono::file_clock::to_sys(date) + kFileClockSlack >= recorded));
         last = x;
     }
     CHECK(previous == result->objective);
