@@ -18,7 +18,7 @@ Where your session has rules of its own for issues, reviews, pushing, scratch an
 
 ## Quick reference
 
-You need GCC 14 or later (macOS: Apple clang), CMake 3.25 or later, uv, ccache and Python 3.10.12 or later with its headers (Ubuntu 24.04: `g++-14` and `python3-dev`, with `CC=gcc-14 CXX=g++-14` exported). Once per checkout, run the `tools` block under Build & Test: it puts the pinned lint and docs tools into `.venv`.
+You need GCC 14 or later (macOS: Apple clang), CMake 3.25 or later, uv, ccache and Python 3.10.12 or later with its headers (Ubuntu 24.04: `g++-14` and `python3-dev`, with `CC=gcc-14 CXX=g++-14` exported). Once per checkout, run the `tools` block under Build & Test: it puts the pinned lint and docs tools into `.venv`. `pre-commit` wants its own copy of clang-format, once per user: without it a commit is refused with the `uv` command to run.
 
 ```bash
 # After the build block: the fast loop without the lint gates.
@@ -45,7 +45,7 @@ build/mip-concurrent build/_deps/highs-src/check/instances/flugpl.mps --threads 
 - **All exchanged state lives in the original model's space** (solutions, objective values, bounds). Mapping into a worker's presolved space is the adapter's job.
 - **mip-heuristics is never copied.** Consume it through its library targets at the pin. Changes it needs are issues in that repository, limited to its own heuristic and build code, and must leave it working on its own at the head of main.
 - **HiGHS is changed only through `cmake/highs_patch/apply_patch.cmake`**. Never edit a fetched tree by hand. Bump `PATCH_VERSION` whenever inserted text changes.
-- **Benchmarks:** never change a suite's instances, limit, seeds, worker count or arms without the hub, and never `git push` during a timed run: the gate loads every core.
+- **Benchmarks:** never change a suite's instances, limit, seeds, worker count or arms without the hub. Never `git push` during a timed run, any session's: the gate loads every core. A timed run holds a `flock` on `$BENCH_LOCK` (default `/tmp/bench.lock`), so check that first.
 
 ## C++
 
