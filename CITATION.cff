@@ -1,3 +1,5 @@
+# Zenodo takes a release's record from .zenodo.json, not from this file: keep the
+# abstract, authors, license, keywords and references of the two in step.
 cff-version: 1.2.0
 title: "mip-concurrent"
 type: software
