@@ -87,10 +87,11 @@ bool holds_solution_files(const std::filesystem::path& dir);
 // is the trace's; it holds `mutex_` for a push_back and a notify, no I/O.
 // The writer thread takes the queue under `mutex_` and writes outside it,
 // one file after another, so the files' dates are non-decreasing in their
-// numbers.  Once no thread records any more, the driver calls `post_reported`,
-// which queues the reported solution when the last file is not it, and then
-// `finish`, which waits for the writer.  `error_` and `failures_` are the
-// writer's alone until it is joined.
+// numbers.  Once the trace is finished, the driver calls `finish`, which
+// waits for the writer.  A file is a trace entry's and nothing else: the
+// reported solution can be the last entry found again, another vector or an
+// ulp better (`IncumbentTrace::finish`), and is then `--solution-file`'s
+// alone.  `error_` and `failures_` are the writer's alone until it is joined.
 class SolutionFiles {
 public:
     // `dir` exists.  `model` and `names` outlive this.
@@ -107,18 +108,6 @@ public:
     void post(std::size_t number, const Incumbent& entry,
               std::shared_ptr<const std::vector<double>> solution);
 
-    // Once nothing posts any more: queues `solution`, the race's reported
-    // one, of `objective` and reported by `worker`, as the next file unless
-    // the last file is that vector of that objective already.  It is not
-    // when the race reports the trace's last entry found again, within the
-    // trace's margin, as another vector or an ulp better: its file then
-    // gives `time_s`, the last entry's time, which its date is after.
-    // Without exchange (tests only: `solve_race` always exchanges) the
-    // final re-check can refuse the trace's last entry, and this file is
-    // then worse than the one before it.
-    void post_reported(double time_s, double objective, std::size_t worker,
-                       std::span<const double> solution);
-
     // Waits until every queued file is written.  Why one failed, and how
     // many did, if any did.  Call once, after the last post.
     [[nodiscard]] std::optional<std::string> finish();
@@ -130,9 +119,6 @@ private:
         std::shared_ptr<const std::vector<double>> solution;
     };
 
-    // Queues under `mutex_`, which the caller holds.
-    void push_locked(std::size_t number, const Incumbent& entry,
-                     std::shared_ptr<const std::vector<double>> solution);
     // The writer thread: writes what is queued until `finish` closes it.
     void write_queued();
     void write(const Queued& queued);
@@ -146,10 +132,6 @@ private:
     std::mutex mutex_;
     std::condition_variable ready_;
     std::vector<Queued> queue_;
-    // The last solution queued, its objective and its number; under `mutex_`.
-    std::shared_ptr<const std::vector<double>> last_;
-    double last_objective_ = 0.0;
-    std::size_t last_number_ = 0;
     bool closed_ = false;
 
     // The writer's own: the batch it writes, the first error (or, when the

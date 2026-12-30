@@ -1,12 +1,13 @@
 // Solution files (`solution_files.h`, `--solution-file`, `--solution-dir`):
 // HiGHS's own reader reads them back exactly; a race with several seats
 // writes a file per trace entry, each feasible, in the trace's order and
-// objectives, dated no earlier than its time, the last the reported
-// solution; a directory holding an earlier race's files is refused; and
-// files posted from several threads through a trace are numbered in its
-// order.
+// objectives, dated no earlier than its time; the last incumbent found again
+// gets no second file, a better reported solution its own; a directory
+// holding an earlier race's files is refused; and files posted from several
+// threads through a trace are numbered in its order.
 
 #include "api.h"
+#include "exchange_pool.h"
 #include "feasibility.h"
 #include "Highs.h"
 #include "highs_api.h"
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <charconv>
 #include <chrono>
@@ -185,8 +187,7 @@ TEST_CASE("a file without a solution says None, as HiGHS's does", "[solution_fil
     CHECK(lines[4] == "None");
 }
 
-TEST_CASE("a race writes a file per incumbent, the last its reported solution",
-          "[solution_files][highs][race]") {
+TEST_CASE("a race writes a file per trace entry and no other", "[solution_files][highs][race]") {
     const std::string model_path = kInstancesDir + "/dcmulti.mps";
     const HighsLp model = read(model_path);
     const std::filesystem::path dir = fresh_dir("race") / "sols";
@@ -214,13 +215,11 @@ TEST_CASE("a race writes a file per incumbent, the last its reported solution",
     while (std::filesystem::exists(dir / mip_concurrent::solution_file_name(files + 1))) {
         ++files;
     }
-    // The reported vector is one more file when it is not the last entry's.
-    REQUIRE((files == trace.size() || files == trace.size() + 1));
+    REQUIRE(files == trace.size());
     CHECK_FALSE(mip_concurrent::holds_solution_files(dir / "missing"));
 
     double previous = std::numeric_limits<double>::infinity();
     auto previous_date = std::filesystem::file_time_type::min();
-    std::vector<double> last;
     for (std::size_t n = 1; n <= files; ++n) {
         const std::filesystem::path path = dir / mip_concurrent::solution_file_name(n);
         INFO(path.string());
@@ -237,13 +236,11 @@ TEST_CASE("a race writes a file per incumbent, the last its reported solution",
         REQUIRE(lines[5].starts_with("Objective "));
         const double objective = number(std::string_view(lines[5]).substr(10));
         const double time_s = number(field(comment, "time_s"));
-        if (n <= trace.size()) {
-            // Exact: the file's text reads back as the trace's double.
-            CHECK(objective == trace[n - 1].objective);
-            CHECK(time_s == trace[n - 1].time_s);
-            CHECK(count(field(comment, "worker")) == trace[n - 1].worker);
-            CHECK(field(comment, "source") == std::string(1, trace[n - 1].source));
-        }
+        // Exact: the file's text reads back as the trace's double.
+        CHECK(objective == trace[n - 1].objective);
+        CHECK(time_s == trace[n - 1].time_s);
+        CHECK(count(field(comment, "worker")) == trace[n - 1].worker);
+        CHECK(field(comment, "source") == std::string(1, trace[n - 1].source));
         // dcmulti minimises.
         CHECK(objective <= previous);
         previous = objective;
@@ -257,10 +254,11 @@ TEST_CASE("a race writes a file per incumbent, the last its reported solution",
             before + std::chrono::duration_cast<std::chrono::system_clock::duration>(
                          std::chrono::duration<double>(time_s));
         CHECK((std::chrono::file_clock::to_sys(date) + kFileClockSlack >= recorded));
-        last = x;
     }
-    CHECK(previous == result->objective);
-    CHECK(last == result->solution);
+    // The reported solution can be the last entry found again, within the
+    // trace's margin: only `solution_file` has that vector.
+    CHECK(std::abs(previous - result->objective) <=
+          mip_concurrent::kImportMargin * std::max(1.0, std::abs(result->objective)));
     CHECK(read_back(model, final_file) == result->solution);
     const std::vector<std::string> final_lines = lines_of(final_file);
     REQUIRE(final_lines.size() > 1);
@@ -306,28 +304,58 @@ TEST_CASE("the probe touches neither the file nor leaves its temporary", "[solut
     CHECK_THAT(refused.error(), Catch::Matchers::ContainsSubstring("a directory"));
 }
 
-TEST_CASE("the reported solution is one more file only when it is another",
-          "[solution_files][highs]") {
+TEST_CASE("the last incumbent found again gets no second file", "[solution_files][highs]") {
     const HighsLp model = read(kInstancesDir + "/egout.mps");
     const OriginalModel original = original_of(model);
-    const std::filesystem::path dir = fresh_dir("reported");
-    const auto x =
-        std::make_shared<const std::vector<double>>(static_cast<std::size_t>(model.num_col_), 0.0);
+    const std::filesystem::path dir = fresh_dir("found_again");
+    const std::vector<double> x(static_cast<std::size_t>(model.num_col_), 0.0);
+    std::vector<double> other = x;
+    other.front() = 1.0;
+    // The race reports the last entry as another worker has it: the same
+    // vector an ulp better, or another vector of the same objective.
+    const bool ulp_better = GENERATE(true, false);
+    INFO("ulp better " << ulp_better);
+    const double reported = ulp_better ? std::nextafter(2.0, 0.0) : 2.0;
+    std::vector<Incumbent> entries;
     {
         SolutionFiles files(dir, original, names_of(model));
-        files.post(1, {.time_s = 0.5, .objective = 2.0, .worker = 1, .source = 'T'}, x);
-        // The same vector of the same objective: no file.
-        files.post_reported(0.5, 2.0, 3, *x);
-        // The same vector an ulp better: its own file, of the last time.
-        files.post_reported(0.5, std::nextafter(2.0, 0.0), 3, *x);
+        IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now(), {},
+                             &files);
+        trace.record(1, 2.0, 'T', std::make_shared<const std::vector<double>>(x));
+        entries = trace.finish(reported, 3, ulp_better ? x : other);
         REQUIRE_FALSE(files.finish().has_value());
     }
-    REQUIRE(std::filesystem::exists(dir / mip_concurrent::solution_file_name(2)));
+    REQUIRE(entries.size() == 1);
+    CHECK_FALSE(std::filesystem::exists(dir / mip_concurrent::solution_file_name(2)));
+    const std::filesystem::path path = dir / mip_concurrent::solution_file_name(1);
+    CHECK(read_back(model, path) == x);
+    CHECK(lines_of(path).at(5) == "Objective 2");
+}
+
+TEST_CASE("a better reported solution gets its entry's file", "[solution_files][highs]") {
+    const HighsLp model = read(kInstancesDir + "/egout.mps");
+    const OriginalModel original = original_of(model);
+    const std::filesystem::path dir = fresh_dir("reported_better");
+    const std::vector<double> x(static_cast<std::size_t>(model.num_col_), 0.0);
+    std::vector<double> better = x;
+    better.front() = 1.0;
+    std::vector<Incumbent> entries;
+    {
+        SolutionFiles files(dir, original, names_of(model));
+        IncumbentTrace trace(OriginalModel::Sense::kMinimize, IncumbentTrace::Clock::now(), {},
+                             &files);
+        trace.record(1, 2.0, 'T', std::make_shared<const std::vector<double>>(x));
+        entries = trace.finish(1.0, 3, better);
+        REQUIRE_FALSE(files.finish().has_value());
+    }
+    REQUIRE(entries.size() == 2);
     CHECK_FALSE(std::filesystem::exists(dir / mip_concurrent::solution_file_name(3)));
-    const std::vector<std::string> lines = lines_of(dir / mip_concurrent::solution_file_name(2));
-    REQUIRE(lines.size() > 5);
-    CHECK(lines[2] == "# sequence=2 time_s=0.5 worker=3 source=*");
-    CHECK(lines[5] == std::format("Objective {}", std::nextafter(2.0, 0.0)));
+    const std::filesystem::path path = dir / mip_concurrent::solution_file_name(2);
+    CHECK(read_back(model, path) == better);
+    const std::vector<std::string> lines = lines_of(path);
+    CHECK(lines.at(2) ==
+          std::format("# sequence=2 time_s={} worker=3 source=*", entries.back().time_s));
+    CHECK(lines.at(5) == "Objective 1");
 }
 
 TEST_CASE("files posted from several threads are numbered in the trace's order",

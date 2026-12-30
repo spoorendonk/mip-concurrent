@@ -666,14 +666,8 @@ double loosest_of(std::span<const double> tolerances) {
 // to the entry's finder.  The last entry can also be better than the
 // reported objective by more: without exchange, a worker's incumbent is
 // traced before the race checks it, and the check may refuse it.
-// `files`, when set, gets the reported solution as its last file, from the
-// worker that reported it.
-void close_trace(RaceResult& result, IncumbentTrace& trace, SolutionFiles* files) {
-    result.trace = trace.finish(result.objective, result.winner);
-    if (files != nullptr && result.winner && !result.trace.empty()) {
-        files->post_reported(result.trace.back().time_s, result.objective, *result.winner,
-                             result.solution);
-    }
+void close_trace(RaceResult& result, IncumbentTrace& trace) {
+    result.trace = trace.finish(result.objective, result.winner, result.solution);
     if (result.winner && !result.trace.empty() &&
         std::abs(result.trace.back().objective - result.objective) <=
             kImportMargin * std::max(1.0, std::abs(result.objective))) {
@@ -975,7 +969,7 @@ RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> config
     }
     RaceResult result = summarize(std::move(run.workers), shared, original, board, run.timed_out);
     report_root_lp_race(side_race, start, result);
-    close_trace(result, trace, solution_files);
+    close_trace(result, trace);
     if (live != nullptr) {
         // What came since the last tick, and the entry `finish` may add.
         live->incumbents(std::span(result.trace).subspan(live->rows()), board.best_dual(),

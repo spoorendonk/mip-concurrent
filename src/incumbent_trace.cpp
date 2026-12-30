@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -75,10 +76,16 @@ std::vector<Incumbent> IncumbentTrace::since(std::size_t first) const {
     return {std::next(entries_.begin(), static_cast<std::ptrdiff_t>(first)), entries_.end()};
 }
 
-std::vector<Incumbent> IncumbentTrace::finish(double objective, std::optional<std::size_t> winner) {
+std::vector<Incumbent> IncumbentTrace::finish(double objective, std::optional<std::size_t> winner,
+                                              std::span<const double> solution) {
+    // Copied for the files only.
+    std::shared_ptr<const std::vector<double>> kept;
+    if (keeps_solutions() && !solution.empty()) {
+        kept = std::make_shared<const std::vector<double>>(solution.begin(), solution.end());
+    }
     const std::scoped_lock lock(mutex_);
     if (winner) {
-        append_locked(*winner, objective, kUnknownSource, {});
+        append_locked(*winner, objective, kUnknownSource, std::move(kept));
     }
     return std::move(entries_);
 }

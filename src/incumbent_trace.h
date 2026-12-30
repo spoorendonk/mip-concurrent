@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace mip_concurrent {
@@ -76,12 +77,14 @@ public:
     // last entry, by the margin `record` takes, it is appended at the current
     // time: the race may report a worker's own final solution that no publish
     // ranked, a pool refusal or a solution HiGHS never passed through its
-    // callback, so its source is unknown, and the trace's last entry is the
-    // reported objective, up to the margin, in every other case.  Without a winner nothing is
-    // appended.  It gets no file: the driver posts the reported solution to
-    // the files itself (`SolutionFiles::post_reported`).
-    [[nodiscard]] std::vector<Incumbent> finish(double objective,
-                                                std::optional<std::size_t> winner);
+    // callback, so its source is unknown.  `solution`, the reported one, goes
+    // to the solution files with that entry, as in `record`.  Otherwise
+    // nothing is appended and no file written: with exchange the last entry
+    // is then the reported objective up to the margin, found again perhaps
+    // as another vector; without it, the entry can also be better, one the
+    // race's check refused.  Without a winner nothing is appended.
+    [[nodiscard]] std::vector<Incumbent> finish(double objective, std::optional<std::size_t> winner,
+                                                std::span<const double> solution = {});
 
 private:
     // Minimisation form, so lower is better in either sense.

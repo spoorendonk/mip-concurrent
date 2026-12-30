@@ -281,9 +281,9 @@ double heuristic_tolerance(std::span<const WorkerConfig> configs);
 // on the calling thread: while it waits for the workers, and the last ones
 // before it returns.  Its header is the caller's to write first.
 // `output.dir`, when set, is an existing directory that gets a file per trace
-// entry (`SolutionFiles`), the last the reported solution; `output.file`,
-// when set, the reported solution once the race is over.  A file that cannot
-// be written is one line of the result's `solution_file_errors`.
+// entry and no other (`SolutionFiles`); `output.file`, when set, the reported
+// solution once the race is over.  A file that cannot be written is one line
+// of the result's `solution_file_errors`.
 RaceResult race_highs(const HighsLp& model, std::span<const WorkerConfig> configs,
                       double time_limit_s, std::stop_source stop, bool exchange = true,
                       GapLimits gaps = {}, BoundSharing bound_sharing = BoundSharing::kAll,

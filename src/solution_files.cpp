@@ -179,38 +179,11 @@ SolutionFiles::~SolutionFiles() {
     stop_writer();
 }
 
-void SolutionFiles::push_locked(std::size_t number, const Incumbent& entry,
-                                std::shared_ptr<const std::vector<double>> solution) {
-    last_ = solution;
-    last_objective_ = entry.objective;
-    last_number_ = number;
-    queue_.push_back({.number = number, .entry = entry, .solution = std::move(solution)});
-}
-
 void SolutionFiles::post(std::size_t number, const Incumbent& entry,
                          std::shared_ptr<const std::vector<double>> solution) {
     {
         const std::scoped_lock lock(mutex_);
-        push_locked(number, entry, std::move(solution));
-    }
-    ready_.notify_one();
-}
-
-void SolutionFiles::post_reported(double time_s, double objective, std::size_t worker,
-                                  std::span<const double> solution) {
-    if (solution.empty()) {
-        return;
-    }
-    {
-        const std::scoped_lock lock(mutex_);
-        if (last_ != nullptr && last_objective_ == objective &&
-            std::ranges::equal(*last_, solution)) {
-            return;
-        }
-        push_locked(
-            last_number_ + 1,
-            {.time_s = time_s, .objective = objective, .worker = worker, .source = kUnknownSource},
-            std::make_shared<const std::vector<double>>(solution.begin(), solution.end()));
+        queue_.push_back({.number = number, .entry = entry, .solution = std::move(solution)});
     }
     ready_.notify_one();
 }

@@ -70,9 +70,9 @@ usage: mip-concurrent <model> [--time-limit s] [--threads t] [--seed s]
                   dir/sol-<n>.sol, n from 0001, in the same style, its third
                   line '# sequence=n time_s=t worker=w source=c', the time in
                   seconds since the race started, and its Objective line the
-                  table's objective; the last file is the reported solution,
-                  one more, of the last row's time, when the race reports
-                  another vector of the last row's objective.
+                  table's objective.  One file per incumbent row: when the race
+                  reports the last one's objective found again, by another
+                  solution or in the last digits, only --solution-file has it.
                   A thread of its own writes them in order once the race has
                   recorded each, so a file's date trails its time by its own
                   write and those of the files queued before it: milliseconds

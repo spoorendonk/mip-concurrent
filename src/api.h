@@ -150,7 +150,7 @@ struct Options {
     // the race is over; empty writes none.
     std::string solution_file;
     // `--solution-dir`: the directory each new incumbent is written to, a
-    // file each; empty writes none.
+    // file per trace entry; empty writes none.
     std::string solution_dir;
     // `--mip-rel-gap`, `--mip-abs-gap`.
     GapLimits gaps;
