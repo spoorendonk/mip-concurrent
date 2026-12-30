@@ -118,10 +118,10 @@ Cite the paper for the design and this repository for the code. GitHub's *Cite t
 
 ```bibtex
 @software{spoorendonk2026mipconcurrent,
-  title     = {mip-concurrent},
+  title     = {mip-concurrent: a concurrent mixed-integer programming solver},
   author    = {Spoorendonk, Simon},
   year      = {2026},
-  version   = {0.1.1},
+  version   = {0.1.2},
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.25057945},
   url       = {https://doi.org/10.5281/zenodo.25057945}

@@ -1,7 +1,7 @@
 # Zenodo takes a release's record from .zenodo.json, not from this file: keep the
-# abstract, authors, license, keywords and references of the two in step.
+# title, abstract, authors, license, keywords and references of the two in step.
 cff-version: 1.2.0
-title: "mip-concurrent"
+title: "mip-concurrent: a concurrent mixed-integer programming solver"
 type: software
 message: "If you use this software, please cite it as below, and the paper whose design it follows."
 authors:
@@ -12,8 +12,8 @@ abstract: "A concurrent mixed-integer programming solver: diversified HiGHS solv
 repository-code: "https://github.com/spoorendonk/mip-concurrent"
 url: "https://spoorendonk.dk/mip-concurrent/"
 license: MIT
-version: 0.1.1
-date-released: 2026-12-16
+version: 0.1.2
+date-released: 2026-12-30
 # doi: the Zenodo concept DOI, which always resolves to the latest version;
 # each release's version DOI goes in identifiers, newest first.
 doi: 10.5281/zenodo.25057945
